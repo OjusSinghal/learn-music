@@ -27,6 +27,11 @@ run_js_module() {
 
 echo "=== [1/5] Compiling Python files & Auditing Static Aesthetic / DOM / Docs Invariants ==="
 python3 -m py_compile "$APP_DIR/server.py" "$APP_DIR/scripts/calibrate_and_benchmark.py" "$APP_DIR/scripts/calibrate_ukulele.py"
+for sh in "$APP_DIR/scripts/macos/launch.sh" "$APP_DIR/scripts/macos/build_app.sh"; do
+  [ -x "$sh" ] || { echo "FAIL: $sh missing or not executable" >&2; exit 1; }
+  bash -n "$sh"
+done
+[ -f "$APP_DIR/scripts/macos/AppIcon.png" ] || { echo "FAIL: scripts/macos/AppIcon.png missing" >&2; exit 1; }
 
 python3 - "$APP_DIR" << 'PYEOF'
 import re

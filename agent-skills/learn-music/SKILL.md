@@ -100,6 +100,7 @@ Read [Architecture, Schemas & API Reference](./references/architecture-and-forma
 1. Check `lsof -i :8080`.
 2. Start as daemon: `cd /Users/ojus/official/piano-app && python3 server.py 8080`.
 3. Verify HTTP `200` via Python `urllib.request` on `http://127.0.0.1:8080/`.
+4. **One-click macOS app**: `/Applications/Learn Music.app` (Dock tile + `~/Desktop/Learn Music` alias) runs `scripts/macos/launch.sh` — starts `/usr/bin/python3 server.py 8080` via `nohup` if not already answering `200`, logs to `~/Library/Logs/LearnMusic/server.log`, then `open http://localhost:8080/`. `launch.sh --stop` kills the `:8080` listener. Rebuild/reinstall with `bash scripts/macos/build_app.sh [--no-dock] [--no-desktop]` (bakes the repo path, generates `AppIcon.icns` from `scripts/macos/AppIcon.png`, ad-hoc signs, adds Dock tile idempotently). Re-run the build after editing `launch.sh` (the bundle carries its own copy).
 
 ### 5. Building & Testing the Android App (`android/`)
 The native Kotlin Android app (`com.ojussinghal.learnmusic`, `minSdk 26`, `targetSdk 35`) packages the exact repo web app via Gradle's `syncWebAssets` task and runs an embedded `127.0.0.1:18080` server (`LocalAppServer.kt`), on-device 8192-FFT calibrator (`AcousticCalibrator.kt`), native USB/BLE MIDI bridge (`AndroidMidiBridge.kt`), and native `FileProvider` share/camera/file pickers (`MainActivity.kt`):

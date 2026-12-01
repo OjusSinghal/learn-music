@@ -272,7 +272,11 @@ piano-app/
 │
 ├── scripts/
 │   ├── calibrate_and_benchmark.py    # Pure-Python 61-key Piano calibration & LOOCV benchmark
-│   └── calibrate_ukulele.py          # Pure-Python Ukulele synthetic ablation & real-WAV calibrator
+│   ├── calibrate_ukulele.py          # Pure-Python Ukulele synthetic ablation & real-WAV calibrator
+│   └── macos/
+│       ├── launch.sh                 # One-click launcher: start server.py :8080 if needed, wait for 200, open browser (--stop to stop)
+│       ├── build_app.sh              # Builds/installs "Learn Music.app" (+ Dock tile & Desktop alias)
+│       └── AppIcon.png               # 1024² Obsidian & Ivory app icon (→ AppIcon.icns)
 │
 ├── js/                               # 36 Zero-Dependency Vanilla ES Modules
 │   ├── app.js                        # Multi-instrument PianoApp router, Studio & Gamification controller
@@ -404,6 +408,17 @@ cd /Users/ojus/official/piano-app
 python3 server.py 8080
 ```
 Open **`http://localhost:8080`**, plug in **headphones**, and switch seamlessly between **Piano** and **Ukulele** in the top bar.
+
+#### One-Click macOS App (Dock / Desktop / Applications)
+`Learn Music.app` starts the server (if it isn't already running), waits for HTTP `200`, and opens `http://localhost:8080/` in the default browser. Build/reinstall it with:
+```bash
+bash /Users/ojus/official/piano-app/scripts/macos/build_app.sh   # --no-dock / --no-desktop to skip those
+```
+- Installs to `/Applications/Learn Music.app` (falls back to `~/Applications`), ad-hoc signed, with the `AppIcon.icns` built from `scripts/macos/AppIcon.png`.
+- Adds a persistent **Dock** tile and a **Desktop** alias (`~/Desktop/Learn Music`).
+- The app runs `scripts/macos/launch.sh` with `/usr/bin/python3`; server output is appended to `~/Library/Logs/LearnMusic/server.log`. The server keeps running after the app exits.
+- Stop the server: `bash /Users/ojus/official/piano-app/scripts/macos/launch.sh --stop`. If port `8080` is held by another program, the app shows a dialog instead of opening.
+- Re-run `build_app.sh` if the repo is moved (the repo path is baked into the app bundle).
 
 ### 13.2 Offline Calibration & Benchmark Suites
 ```bash

@@ -103,7 +103,7 @@ export class GameEngine {
             leftHand: this.activeHands.left,
             rightHand: this.activeHands.right,
             onHit: (note, status, color, delta) => this.handleHit(note, status, color, delta),
-            onMiss: (pitch, status, color, note) => this.handleMiss(pitch, status, color, note),
+            onMiss: (pitch, status, color, note, extraMeta) => this.handleMiss(pitch, status, color, note, extraMeta),
             onScoreUpdate: (score, streak, mult) => this.handleScoreUpdate(score, streak, mult),
             onWaitTargetChange: (target, chord) => this.handleWaitTarget(target, chord)
         });
@@ -122,6 +122,9 @@ export class GameEngine {
         this.onWaitStatusChange = options.onWaitStatusChange || null;
         this.onHandChange = options.onHandChange || null;
         this.onSongComplete = options.onSongComplete || null;
+        this.onPlayStateChange = options.onPlayStateChange || null;
+        this.onEvaluatorEvent = options.onEvaluatorEvent || null;
+        this.onSeek = options.onSeek || null;
     }
 
     _isUkuleleMode() {
@@ -574,6 +577,30 @@ export class GameEngine {
     }
 
     /**
+     * Returns a lightweight snapshot of currently enabled score notes & their final hit states
+     * for post-session diagnostic telemetry.
+     */
+    getEvaluatorNotesSnapshot() {
+        if (!this.evaluator || !Array.isArray(this.evaluator.notes)) return [];
+        return this.evaluator.notes
+            .filter((n) => this.evaluator.isNoteHandEnabled(n) && n.state !== "skipped")
+            .map((n) => ({
+                index: n.index,
+                pitch: n.pitch,
+                time: n.time,
+                duration: n.duration,
+                string: n.string,
+                fret: n.fret,
+                hand: NoteEvaluator.getNoteHand(n),
+                lane: n.lane || null,
+                chordSymbol: n.chordSymbol || null,
+                state: n.state,
+                hitTime: n.hitTime,
+                hitQuality: n.hitQuality
+            }));
+    }
+
+    /**
      * Supplies active score target MIDI notes to CalibratedPolyphonicDetector
      * for Score-Informed Harmonic Verification during Flow or Wait gameplay.
      */
@@ -602,10 +629,14 @@ export class GameEngine {
 
         this.isPlaying = true;
         this.lastFrameTime = _nowMs();
+        if (typeof this.onPlayStateChange === "function") {
+            this.onPlayStateChange(true, this.currentTime);
+        }
         this.gameLoop();
     }
 
     pause() {
+        const wasPlaying = this.isPlaying;
         this.isPlaying = false;
         if (this.animFrameId !== null) {
             _cancelFrame(this.animFrameId);
@@ -622,9 +653,12 @@ export class GameEngine {
         }
         this.updateKeyboardTargetHighlights();
         this.renderCurrentFrame();
+        if (wasPlaying && typeof this.onPlayStateChange === "function") {
+            this.onPlayStateChange(false, this.currentTime);
+        }
     }
 
-    seek(timeSec) {
+    seek(timeSec, options = {}) {
         const prevTime = this.currentTime;
         const minTime = this.startTime || 0;
         this.currentTime = Math.max(minTime, Math.min(this.songDuration || 10, timeSec));
@@ -669,6 +703,9 @@ export class GameEngine {
         if (this.onTimeUpdate) {
             this.onTimeUpdate(this.currentTime, this.songDuration);
         }
+        if (typeof this.onSeek === "function") {
+            this.onSeek(this.currentTime, { isRestart: Boolean(options && options.isRestart) });
+        }
     }
 
     restart() {
@@ -678,26 +715,52 @@ export class GameEngine {
         if (this.renderer && typeof this.renderer.resetEffects === "function") {
             this.renderer.resetEffects();
         }
-        this.seek(this.startTime || 0);
+        this.seek(this.startTime || 0, { isRestart: true });
         this.evaluator.reset();
         this.updateKeyboardTargetHighlights();
         this.renderCurrentFrame();
     }
 
     /**
-     * Single-note input wrapper (mouse click / WebMIDI note-on)
+     * Single-note input wrapper (mouse click / WebMIDI note-on / fretboard click)
      */
-    handleUserInputNote(midi, isOnset = true) {
-        this.handleUserInputNotes([midi], isOnset);
+    handleUserInputNote(midi, isOnset = true, inputMeta = null) {
+        const options = inputMeta ? { noteDetails: [{ midi, ...inputMeta }] } : null;
+        this.handleUserInputNotes([midi], isOnset, options);
+    }
+
+    _buildInputPosMeta(midi, inputMetaByMidi) {
+        const meta = inputMetaByMidi ? inputMetaByMidi.get(midi) : null;
+        if (!meta) return null;
+        const string = Number.isInteger(meta.string)
+            ? meta.string
+            : (Number.isInteger(meta.detectedString) ? meta.detectedString : null);
+        const fret = Number.isInteger(meta.fret)
+            ? meta.fret
+            : (Number.isInteger(meta.detectedFret) ? meta.detectedFret : null);
+        if (string === null || fret === null) return null;
+        return { string, fret };
     }
 
     /**
      * Polyphonic Input Handler: Evaluates 1..N simultaneously detected MIDI notes
      * @param {number[]} midis - Array of MIDI pitches detected on this strike
      * @param {boolean} isOnset - True if new hammer attack
+     * @param {Object|null} options - Optional { noteDetails: [{ midi, detectedString, detectedFret, ... }] }
      */
-    handleUserInputNotes(midis, isOnset = true) {
+    handleUserInputNotes(midis, isOnset = true, options = null) {
         if (!Array.isArray(midis) || midis.length === 0) return;
+
+        let inputMetaByMidi = null;
+        if (options && Array.isArray(options.noteDetails) && options.noteDetails.length > 0) {
+            inputMetaByMidi = new Map();
+            for (let i = 0; i < options.noteDetails.length; i++) {
+                const d = options.noteDetails[i];
+                if (d && Number.isFinite(d.midi)) {
+                    inputMetaByMidi.set(Math.round(d.midi), d);
+                }
+            }
+        }
 
         // Free-play preview when paused (and not actively waiting at a note), during empty count-in beats,
         // or when both hands are toggled off
@@ -706,7 +769,8 @@ export class GameEngine {
         if (bothHandsDisabled || (!this.isPlaying && !(this.mode === "wait" && !inPreRoll)) || inPreRoll) {
             if (this.keyboard) {
                 midis.forEach((midi) => {
-                    this.keyboard.pressKey(midi);
+                    const posMeta = this._buildInputPosMeta(midi, inputMetaByMidi);
+                    this.keyboard.pressKey(midi, null, "playing", posMeta);
                     setTimeout(() => {
                         if (this.keyboard) {
                             this.keyboard.releaseKey(midi);
@@ -720,7 +784,7 @@ export class GameEngine {
 
         if (!isOnset) return;
 
-        const batchResult = this.evaluator.evaluatePlayedNotes(midis, this.currentTime);
+        const batchResult = this.evaluator.evaluatePlayedNotes(midis, this.currentTime, inputMetaByMidi);
         if (batchResult && batchResult.results.length > 0) {
             if (this.evaluator.streak > this.maxStreak) {
                 this.maxStreak = this.evaluator.streak;
@@ -760,7 +824,11 @@ export class GameEngine {
                         }
                     }, 240);
                 } else {
+                    const wrongPos = Number.isInteger(res.playedString) && Number.isInteger(res.playedFret)
+                        ? { string: res.playedString, fret: res.playedFret }
+                        : this._buildInputPosMeta(midi, inputMetaByMidi);
                     this.keyboard.pressKey(midi, "#8B95A5", "wrong", {
+                        ...(wrongPos || {}),
                         lightColor: "#A6B0BF",
                         darkColor: "#647082"
                     });
@@ -777,7 +845,8 @@ export class GameEngine {
             if (this.keyboard) {
                 midis.forEach((midi) => {
                     if (!evaluatedMidis.has(midi)) {
-                        this.keyboard.pressKey(midi);
+                        const posMeta = this._buildInputPosMeta(midi, inputMetaByMidi);
+                        this.keyboard.pressKey(midi, null, "playing", posMeta);
                         setTimeout(() => {
                             if (this.keyboard) this.keyboard.releaseKey(midi);
                         }, 200);
@@ -794,7 +863,8 @@ export class GameEngine {
             }
         } else if (this.keyboard) {
             midis.forEach((midi) => {
-                this.keyboard.pressKey(midi);
+                const posMeta = this._buildInputPosMeta(midi, inputMetaByMidi);
+                this.keyboard.pressKey(midi, null, "playing", posMeta);
                 setTimeout(() => {
                     if (this.keyboard) this.keyboard.releaseKey(midi);
                 }, 200);
@@ -819,8 +889,22 @@ export class GameEngine {
             this.maxStreak = this.evaluator.streak;
         }
         if (!this.activeHands.left && !this.activeHands.right) return;
-        if (!this.renderer || typeof this.renderer.addHitFeedback !== "function") return;
         const pitch = note ? note.pitch : 60;
+        if (typeof this.onEvaluatorEvent === "function") {
+            this.onEvaluatorEvent({
+                kind: "hit",
+                status,
+                playedMidi: pitch,
+                noteIndex: note && Number.isInteger(note.index) ? note.index : null,
+                notePitch: note ? note.pitch : null,
+                noteTime: note && typeof note.time === "number" ? note.time : null,
+                deltaMs: typeof delta === "number" ? Math.round(delta * 1000) : 0,
+                string: note && Number.isInteger(note.string) ? note.string : null,
+                fret: note && Number.isInteger(note.fret) ? note.fret : null,
+                songTimeSec: this.currentTime
+            });
+        }
+        if (!this.renderer || typeof this.renderer.addHitFeedback !== "function") return;
         const isTreble = this._resolveFeedbackStaff(pitch, note);
         const hand = note ? NoteEvaluator.getNoteHand(note) : (isTreble ? "right" : "left");
         this.renderer.addHitFeedback(status, color, isTreble, {
@@ -833,17 +917,37 @@ export class GameEngine {
         });
     }
 
-    handleMiss(pitch, status, color, note = null) {
+    handleMiss(pitch, status, color, note = null, extraMeta = null) {
         if (!this.activeHands.left && !this.activeHands.right) return;
+        const isUnplayedPass = note !== null && note.state === "wrong";
+        const resolvedString = note && Number.isInteger(note.string)
+            ? note.string
+            : (extraMeta && Number.isInteger(extraMeta.string) ? extraMeta.string : null);
+        const resolvedFret = note && Number.isInteger(note.fret)
+            ? note.fret
+            : (extraMeta && Number.isInteger(extraMeta.fret) ? extraMeta.fret : null);
+        if (typeof this.onEvaluatorEvent === "function") {
+            this.onEvaluatorEvent({
+                kind: isUnplayedPass ? "missed" : "wrong",
+                status,
+                playedMidi: pitch,
+                noteIndex: note && Number.isInteger(note.index) ? note.index : null,
+                notePitch: note ? note.pitch : null,
+                noteTime: note && typeof note.time === "number" ? note.time : null,
+                deltaMs: null,
+                string: resolvedString,
+                fret: resolvedFret,
+                songTimeSec: this.currentTime
+            });
+        }
         if (!this.renderer || typeof this.renderer.addHitFeedback !== "function") return;
         const isTreble = this._resolveFeedbackStaff(pitch, note);
-        const isUnplayedPass = note !== null && note.state === "wrong";
         const hand = note ? NoteEvaluator.getNoteHand(note) : (isTreble ? "right" : "left");
         this.renderer.addHitFeedback(status, color, isTreble, {
             kind: isUnplayedPass ? "missed" : "wrong",
             note,
             pitch,
-            string: note && Number.isInteger(note.string) ? note.string : null,
+            string: resolvedString,
             hand
         });
     }

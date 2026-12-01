@@ -1,6 +1,6 @@
 # 🎹🎸 Yousician Piano & Ukulele (Personal Conservatory & Studio Edition) — Architecture & Developer Guide
 
-A zero-dependency, real-time interactive **Piano & Ukulele** conservatory and play-along web application engineered to replicate and extend **Yousician** — supporting both a **5-octave, 61-key Piano (`C2` to `C7`, MIDI `36..96`)** and a **Standard High-G Re-Entrant Ukulele (`G4–C4–E4–A4`, frets `0..12`, MIDI `60..81`, with Low-G `G3` DSP extensibility)** with seamless global `Piano | Ukulele` switching, **stereo headphone backing accompaniment**, **Levels 1–9 Structured Curricula for both instruments (`72` lessons · `216` playable Solo/Chords/Combined parts · `17,013` curriculum notes)**, **Universal Song Play-Alongs (`8` built-in/server songs + MIDI/MusicXML/Gemini OMR/QuickComposer imports automatically arranged for both instruments)**, **Isolated Gamified Mastery Progression**, and **Calibrated Polyphonic Acoustic DSP + 28-Step Data Trainers** for both Piano and Ukulele.
+A zero-dependency, real-time interactive **Piano & Ukulele** conservatory and play-along web application engineered to replicate and extend **Yousician** — supporting both a **5-octave, 61-key Piano (`C2` to `C7`, MIDI `36..96`)** and a **Standard High-G Re-Entrant Ukulele (`G4–C4–E4–A4`, frets `0..12`, MIDI `60..81`, with Low-G `G3` DSP extensibility)** with seamless global `Piano | Ukulele` switching, **stereo headphone backing accompaniment**, **Levels 1–9 Structured Curricula for both instruments (`72` lessons · `216` playable Solo/Chords/Combined parts · `17,013` curriculum notes)**, **Universal Song Play-Alongs (`8` built-in/server songs + MIDI/MusicXML/Gemini OMR/QuickComposer imports automatically arranged for both instruments)**, **Isolated Gamified Mastery Progression**, and **Calibrated Polyphonic Acoustic DSP + Data Trainers** (`28`-step Piano + `31`-step Ukulele incl. Same-Pitch String Position calibration).
 
 ---
 
@@ -12,7 +12,7 @@ A zero-dependency, real-time interactive **Piano & Ukulele** conservatory and pl
 5. [Stereo Headphone Backing Band vs. Play-Along Guide Toggle](#5-stereo-headphone-backing-band-vs-play-along-guide-toggle)
 6. [61-Key Piano & High-G Ukulele Pitch / Coordinate Mapping](#6-61-key-piano--high-g-ukulele-pitch--coordinate-mapping)
 7. [Calibrated Polyphonic Audio DSP & Quantitative Benchmarks (Piano + Ukulele)](#7-calibrated-polyphonic-audio-dsp--quantitative-benchmarks-piano--ukulele)
-8. [28-Step Acoustic Data Trainers & Live Recalibration (Piano + Ukulele)](#8-28-step-acoustic-data-trainers--live-recalibration-piano--ukulele)
+8. [Acoustic Data Trainers & Live Recalibration (28-Step Piano + 31-Step Ukulele)](#8-acoustic-data-trainers--live-recalibration-28-step-piano--31-step-ukulele)
 9. [Practice Modes, Polyphonic Scoring, Finger Colors & Visual Engine](#9-practice-modes-polyphonic-scoring-finger-colors--visual-engine)
 10. [Score Ingestion & OMR Pipeline](#10-score-ingestion--omr-pipeline)
 11. [Project Structure & HTTP API Reference](#11-project-structure--http-api-reference)
@@ -198,7 +198,9 @@ Calibrated from the user's **28 lossless `48 kHz` WAV recordings** in `audio_dat
 
 ### 7.2 Nylon-String Ukulele Polyphonic DSP (`js/audio/ukulele_detector.js`, [`docs/UKULELE_ACOUSTIC_RESEARCH.md`](./docs/UKULELE_ACOUSTIC_RESEARCH.md))
 Calibrated from the user's **28 lossless `48 kHz` WAV recordings** in `audio_dataset/ukulele/samples/` (`version: "2.0.0-ukulele-calibrated"`, `calibrated: true`) and engineered for nylon/fluorocarbon ukulele acoustics (real soundbox body-thump mode `~349–372 Hz`, `10–25 ms` pluck click, `+5..22¢` tension bend, `20–105 ms` staggered strums, and unison string beating in 6 of 8 core chords `Am, F, G, Dm, Em, D`) with Low-G (`G3 = 55`) extensibility:
-- **7-Stage v2.0.0 Pipeline**: Tuning-adaptive HPF (`180 Hz` High-G / `135 Hz` Low-G) + dual raw & **window-centered RMS / right-edge attack transient gate (`winRMS/rawRMS >= 0.70`)** → `8192`-pt Blackman-Harris FFT + room noise subtraction (`<= 8.5 kHz`) → Spectral Flatness (`SFM`) / HNR pluck-click gate → Asymmetric `[-30¢, +40¢]` peak gate + parabolic sub-cent `G-C-E-A` tuner → 22-iter nylon KL-NMF (`MIDI 60..84` / `55..84`) + **unison-resilient reference scaling** + **symmetric adjacent-semitone skirt guard** + **two-ratio (`h2/h1` + `h4/h1`) template-residual octave verifier** + 4-string voice cap → **2-frame `h1`-jump unison-beating onset guard** + **Persistence-Verified `122 ms` Strum-Aggregation Window** (prunes 1–3 frame wooden body-thump ghosts at flush while bypassing single-note melody picking at `28.9 ms`) → Score-Informed priors + `identifyUkuleleChord()`.
+- **7-Stage v2.0.0 Pipeline**: Tuning-adaptive HPF (`180 Hz` High-G / `135 Hz` Low-G) + dual raw & **window-centered RMS / right-edge attack transient gate (`winRMS/rawRMS >= 0.70`)** → `8192`-pt Blackman-Harris FFT + room noise subtraction (`<= 8.5 kHz`) → Spectral Flatness (`SFM`) / HNR pluck-click gate → Asymmetric `[-30¢, +40¢]` peak gate + parabolic sub-cent `G-C-E-A` tuner → 22-iter nylon KL-NMF (`MIDI 60..84` / `55..84`) + **unison-resilient reference scaling** + **symmetric adjacent-semitone skirt guard** + **two-ratio (`h2/h1` + `h4/h1`) template-residual octave verifier** + 4-string voice cap → **2-frame `h1`-jump unison-beating & continuous-play decaying-ring/overtone onset guard** + **Persistence-Verified `122 ms` Strum-Aggregation Window** (never resurrects 1–2 frame wooden body-thump ghosts when empty; bypasses single-note targets at `28.9 ms` while keeping 4-frame unexpected-distractor suppression) → **Empirically Calibrated Acoustic String-Position Classifier (`stringProfiles`, `calibrated: true`)** for all 3 High-G same-pitch overlaps (`E·f3` vs `G·O` on `G4=67`, `G·f2` vs `A·O` on `A4=69`, `C·f4` vs `E·O` on `E4=64`), using an asymmetric one-sided open-vs-fretted log-harmonic envelope (`logR2`, `logR3`, `h3/h2`, `MAX_OPEN_SPAN = 0.85`), decay-tail EMA freeze (`p1 < 28%` peak), and settled steady-state inharmonicity $B$ — achieving **`6/6` (`100%`) Frame-1 calibration accuracy (`conf >= 0.994`)** and **`17/17` (`100%`) live open-string accuracy** with zero false rejections → Score-Informed priors + `identifyUkuleleChord()`.
+- **Same-Pitch String Routing & Evaluation**: Live `UkuleleFretboard` highlights, open-string nut tuner dots (suppressed whenever `detectedFret > 0`), tuner readout (`G4 · E·f3` vs `G4 · G·O`), on-screen clicks, computer keyboard shortcuts, and `NoteEvaluator` solo-note matching all honor physical `(string, fret)` metadata. Explicit clicks/keys and empirically calibrated acoustic detections (`stringCalibrated: true`, `stringConfidence >= 0.78`) enforce exact solo string matching (`10/10` real-WAV cross-checks passing).
+- **Continuous-Play Open-String Verification**: On a full 25-note continuous real-WAV playthrough of Ukulele Level 1 Lesson 1 Part 1 (*Four Strings Awake*), v2.0.0 achieves **`100.0%` accuracy (`25/25` Perfect, `0` Wrong, `0` Missed)** in both Flow and Wait mode, classifying all `17/17` live Open `G4`, `E4`, and `A4` plucks to their exact open string on Frame 1.
 
 Evaluated via `python3 scripts/calibrate_ukulele.py` (strict zero-leakage LOOCV on 14 single-note anchors `steps 02–15`, zero-shot on silence, dynamics, dyads, unisons & 8 strummed chords):
 
@@ -214,20 +216,24 @@ Evaluated via `python3 scripts/calibrate_ukulele.py` (strict zero-leakage LOOCV 
 
 ---
 
-## 8. 28-Step Acoustic Data Trainers & Live Recalibration (Piano + Ukulele)
+## 8. Acoustic Data Trainers & Live Recalibration (28-Step Piano + 31-Step Ukulele)
 
 `SoundCollectionTrainer` (`js/trainer/trainer.js`) and `DatasetStorage` (`js/trainer/storage.js`) dynamically adapt to the active instrument while keeping Piano and Ukulele datasets **100% isolated**:
 - **Piano 28-Step Trainer (`js/trainer/curriculum.js` → `audio_dataset/samples/`)**: Room silence, 7 bass + 12 treble anchors (`C2–C7`), soft/loud dynamics, octave & fifth dyads, C/G/Am triads, and Yousician Groove `B2+B4`; renders mini 61-key preview and recalibrates via `POST /api/dataset/recalibrate` (`scripts/calibrate_and_benchmark.py`).
-- **Ukulele 28-Step Trainer (`js/trainer/ukulele_curriculum.js` → `audio_dataset/ukulele/samples/`)**: Room silence (`3s`), 4 open strings (`G4, C4, E4, A4`), 10 fretboard anchors up to fret 12 (`D4..A5`), soft pluck vs hard forte strum dynamics, 3 dyads + `A4+A4` unison beating check, and 8 essential chords (`C, Am, F, G, G7` up-strum, `Dm, Em` slow arpeggio, `D`); renders a clickable **mini 4-string chord diagram in player's view** (`G` top row = chin side → `C` → `E` → `A` bottom row = floor side, matching the "closest to your chin / floor" instructions and `G → A` down-strums; sliding 5-fret window up to fret 12 — Studio tab canvas & fretboard keep standard tab order with `A` on top), plays staggered `playStrum` references, and recalibrates via `POST /api/dataset/ukulele/recalibrate` (`scripts/calibrate_ukulele.py --real-wavs`), hot-reloading `js/audio/ukulele_profile.js` (`calibrated: true`) directly into `PianoMicrophone`.
+- **Ukulele 31-Step Trainer (`js/trainer/ukulele_curriculum.js` → `audio_dataset/ukulele/samples/`)**: Room silence (`3s`), 4 open strings (`G4, C4, E4, A4`), 10 fretboard anchors up to fret 12 (`D4..A5`), soft pluck vs hard forte strum dynamics, 3 dyads + `A4+A4` unison beating check, 8 essential chords (`C, Am, F, G, G7` up-strum, `Dm, Em` slow arpeggio, `D`), and **3 Same-Pitch String Position steps (`Steps 29–31`: `E-String Fret 3 — G4`, `G-String Fret 2 — A4`, `C-String Fret 4 — E4`)** to empirically calibrate `stringProfiles` (`calibrated: true`) alongside physics-extrapolated defaults; renders a clickable **mini 4-string chord diagram in player's view** (`G` top row = chin side → `C` → `E` → `A` bottom row = floor side, matching the "closest to your chin / floor" instructions and `G → A` down-strums; sliding 5-fret window up to fret 12 — Studio tab canvas & fretboard keep standard tab order with `A` on top), plays staggered `playStrum` references, and recalibrates via `POST /api/dataset/ukulele/recalibrate` (`scripts/calibrate_ukulele.py --real-wavs`), hot-reloading `js/audio/ukulele_profile.js` (`calibrated: true`) directly into `PianoMicrophone`.
 
 ---
 
 ## 9. Practice Modes, Polyphonic Scoring, Finger Colors & Visual Engine
 
 - **Count-In Lead-In**: Automatic 1–2 bar empty count-in (`startTime < 0`) with metronome ticks, gentle preparatory backing harmony, opening target previews on keys/fretboard, and free-play immunity.
-- **Flow Mode & Wait Mode (`js/engine/evaluator.js`)**:
-  - Flow: `±140 ms` Perfect (`#6EE7B7`), `±280 ms` Early/Late (`#E2C98A`), plus **`95 ms` strum-stagger tolerance** for multi-string ukulele chords.
+- **Flow Mode, Wait Mode & Accuracy Breakdown (`js/engine/evaluator.js`, `js/engine/game.js`)**:
+  - Flow: `±140 ms` Perfect (`#6EE7B7`, `1.0` credit), `±280 ms` Early/Late (`#E2C98A`, `0.85` credit), plus **`95 ms` strum-stagger tolerance** for multi-string ukulele chords.
   - Wait: Pauses on each enabled-hand chord cluster (`<= 55 ms`), cleanly releases backing voices, and in Ukulele mode **auto-credits simultaneous High-G unison sibling strings** (e.g., dual `A4=69` in `F [2,0,1,0]`, `Am`, `G`, `D`) on a single detected strike so chords never stall.
+  - **Accuracy Formula**: `(perfect + 0.85 × earlyLate) ÷ (max(totalActiveNotes, perfect + earlyLate + missed) + 0.5 × extraWrong) × 100`. The end-of-piece Completion Modal transparently surfaces `Perfect`, `Early/Late`, `Missed` (when > 0), and `Extra` (when > 0) alongside hover explanations.
+- **Automatic Last-Session Audio & Telemetry Recording (`js/audio/session_recorder.js`, `scripts/analyze_session.py`)**:
+  - Whenever you finish a full playthrough of any lesson part or song with the microphone enabled, `PracticeSessionRecorder` automatically saves the gapless 16-bit PCM WAV plus a synchronized JSON telemetry log (every detector onset, evaluator hit/wrong/miss event, clock anchors, and per-note timing delta) to `session_recordings/<instrument>/<session_id>.{wav,json}` (gitignored; overwrites only that lesson/song's prior completed run).
+  - Inspect any recorded session offline with `python3 scripts/analyze_session.py [--list | --latest | <piano|ukulele> <session_id>]`.
 - **Independent Lane / Hand Toggles (`L` / `R`)**:
   - **Piano**: `L Left` (Bass) / `R Right` (Treble) with optical frosted staff blur and register-safe single-hand filtering.
   - **Ukulele**: `L Chords` / `R Melody` dimming the inactive lane while disabling piano's pitch-register split heuristic (since ukulele melody & chords share `C4–A5`).
@@ -251,7 +257,7 @@ Click **Import** on Home, Songs, or Studio to ingest external music — every im
 
 ```text
 piano-app/
-├── index.html                        # Multi-view SPA shell (163 DOM IDs, Piano|Ukulele switch)
+├── index.html                        # Multi-view SPA shell (164 DOM IDs, Piano|Ukulele switch)
 ├── style.css                         # Studio Obsidian & Acoustic Ivory UI, 61-key & 4×12 ukulele styles
 ├── server.py                         # Pure-Python 3 ThreadingTCPServer(q=128) HTTP & REST API server
 ├── README.md                         # Living architecture, curriculum, DSP & developer guide
@@ -273,21 +279,23 @@ piano-app/
 ├── scripts/
 │   ├── calibrate_and_benchmark.py    # Pure-Python 61-key Piano calibration & LOOCV benchmark
 │   ├── calibrate_ukulele.py          # Pure-Python Ukulele synthetic ablation & real-WAV calibrator
+│   ├── analyze_session.py            # Offline analyzer for saved last-completed practice sessions
 │   └── macos/
 │       ├── launch.sh                 # One-click launcher: start server.py :8080 if needed, wait for 200, open browser (--stop to stop)
 │       ├── build_app.sh              # Builds/installs "Learn Music.app" (+ Dock tile & Desktop alias)
 │       └── AppIcon.png               # 1024² Obsidian & Ivory app icon (→ AppIcon.icns)
 │
-├── js/                               # 36 Zero-Dependency Vanilla ES Modules
+├── js/                               # 37 Zero-Dependency Vanilla ES Modules
 │   ├── app.js                        # Multi-instrument PianoApp router, Studio & Gamification controller
 │   ├── audio/
 │   │   ├── backing_track.js          # Stereo headphone accompaniment engine & chord analyzer
 │   │   ├── calibrated_profile.js     # Calibrated 61-key Piano acoustic dictionary
 │   │   ├── polyphonic_detector.js    # 61-key Piano 8192-FFT + KL-NMF polyphonic detector
 │   │   ├── ukulele_profile.js        # Ukulele nylon acoustic profile (MIDI 55..84, High-G & Low-G)
-│   │   ├── ukulele_detector.js       # 7-stage Ukulele KL-NMF + 98ms Strum-Agg + G-C-E-A tuner
+│   │   ├── ukulele_detector.js       # 7-stage Ukulele KL-NMF + 122ms Strum-Agg + G-C-E-A tuner
 │   │   ├── piano_worklet.js          # Off-main-thread AudioWorkletProcessor (4096/1024 hop)
 │   │   ├── mic.js                    # Instrument-aware Mic + 52/180/135Hz HPF + dual detector bridge
+│   │   ├── session_recorder.js       # Automatic last-completed-session PCM WAV + telemetry recorder
 │   │   ├── pitch.js                  # Legacy monophonic YIN baseline detector
 │   │   ├── synth.js                  # Multi-harmonic Web Audio Piano synth & wooden metronome
 │   │   ├── ukulele_synth.js          # Warm nylon-string Ukulele synth & 14ms staggered strum engine
@@ -314,7 +322,7 @@ piano-app/
 │   ├── songs/{library,storage}.js
 │   └── trainer/
 │       ├── curriculum.js             # Piano 28-step calibration steps
-│       ├── ukulele_curriculum.js     # Ukulele 28-step calibration steps (open/frets/unison/chords)
+│       ├── ukulele_curriculum.js     # Ukulele 31-step calibration steps (open/frets/unison/chords/same-pitch)
 │       ├── recorder.js               # 16-bit PCM WAV recorder & peak analyzer
 │       ├── storage.js                # Instrument-isolated DatasetStorage (Piano vs Ukulele)
 │       └── trainer.js                # Multi-instrument Data Trainer modal (61-key & 4-string diagrams)
@@ -356,6 +364,11 @@ piano-app/
   - `GET  /api/dataset/ukulele/zip` (`ukulele_acoustic_dataset.zip`)
   - `POST /api/dataset/ukulele/recalibrate` (executes `scripts/calibrate_ukulele.py --real-wavs` on desktop or `AcousticCalibrator.kt` on Android; returns HTTP `400` if 0 WAVs recorded)
   - `POST /api/dataset/ukulele/reset` (clears ONLY `audio_dataset/ukulele/`)
+- **Last-Session Practice Recordings (`session_recordings/`, gitignored, one latest WAV + telemetry JSON per lesson/song)**:
+  - `POST /api/sessions/recording/audio?instrument=<piano|ukulele>&sessionId=<id>` (raw 16-bit PCM `audio/wav` upload)
+  - `POST /api/sessions/recording/meta` (synchronized telemetry JSON + `session_recordings/index.json` update)
+  - `GET  /api/sessions/recordings` (optional `?instrument=piano|ukulele` filter)
+  - `GET  /api/sessions/recordings/<piano|ukulele>/<id>.json` & `GET /session_recordings/<piano|ukulele>/<id>.wav`
 
 ---
 
@@ -363,7 +376,7 @@ piano-app/
 
 The repository includes a full-featured native Android application (`com.ojussinghal.learnmusic`, `minSdk 26` / Android 8.0 through `targetSdk 35` / Android 15) under [`android/`](./android/) that supports **100% of web features completely offline** (with optional internet access for Gemini Vision OMR) using the exact same single-source-of-truth web codebase:
 
-- **Single-Source-of-Truth Packaging**: Gradle's `syncWebAssets` task automatically bundles `index.html`, `style.css`, all `36` ES modules under `js/`, `assets/`, `songs_data/`, `samples/`, and `audio_dataset/calibrated_profile.json` into APK `assets/www/` at build time — zero code duplication and zero npm bundler dependencies.
+- **Single-Source-of-Truth Packaging**: Gradle's `syncWebAssets` task automatically bundles `index.html`, `style.css`, all `37` ES modules under `js/`, `assets/`, `songs_data/`, `samples/`, and `audio_dataset/calibrated_profile.json` into APK `assets/www/` at build time — zero code duplication and zero npm bundler dependencies.
 - **Embedded Secure-Context Server (`LocalAppServer.kt`)**: Runs a multi-threaded `127.0.0.1:18080` HTTP/1.1 loopback server inside the APK so Chromium WebView gets a full W3C Secure Context (`<script type="module">`, `AudioWorklet`, `getUserMedia`, HTTP `Range` WAV audio playback, and stable persistent `localStorage`) plus 100% `/api/*` REST parity with `server.py`.
 - **On-Device Acoustic Calibration (`AcousticCalibrator.kt`)**: Pure-Kotlin 4096-window Blackman-Harris -> 8192-point Radix-2 FFT calibration engine for both **61-key Piano** (10-harmonic templates) and **High-G/Low-G Ukulele** (8-harmonic nylon templates), persisting recalibrated profiles to internal app storage and auto-hydrating them into `PianoMicrophone` on launch.
 - **Native Hardware & Platform Integrations**:
@@ -455,7 +468,7 @@ rsync -a --delete --exclude='.DS_Store' --exclude='__pycache__' \
 ```
 
 ### Automated 5-Stage Verification Suite (`verify_piano_app.sh`)
-Validates Python compilation (`server.py`, `calibrate_and_benchmark.py`, `calibrate_ukulele.py`), `ThreadingTCPServer(q=128)`, zero harsh red/alert invariants across all `38` files, `163/163` DOM ID bindings, `.app-header`/`.studio-toolbar`/2-row `.control-dock` layout, all **`36` ES modules** + Studio sub-bar mutual exclusion (JavaScriptCore on macOS or Node.js fallback on Linux), `6/6` Piano WAV fixtures, all **`116` Piano pieces (`8,525` notes)**, all **`8` Ukulele-arranged songs + `108` Ukulele curriculum parts (`9,090` notes)**, `UkulelePolyphonicDetector` single-note/tuner/strum DSP, Piano↔Ukulele hot-swap + unison `F` chord + headphone split, dual `ProgressManager` isolation, concurrent `:8080` HTTP routes (incl. `/api/dataset/ukulele/summary`), and **`README.md` + Global Skill + Repo `agent-skills/` byte-for-byte mirror sync**:
+Validates Python compilation (`server.py`, `calibrate_and_benchmark.py`, `calibrate_ukulele.py`, `analyze_session.py`), `ThreadingTCPServer(q=128)`, zero harsh red/alert invariants across all `39` files, `164/164` DOM ID bindings, `.app-header`/`.studio-toolbar`/2-row `.control-dock` layout, all **`37` ES modules** + Studio sub-bar mutual exclusion (JavaScriptCore on macOS or Node.js fallback on Linux), `6/6` Piano WAV fixtures, all **`116` Piano pieces (`8,525` notes)**, all **`8` Ukulele-arranged songs + `108` Ukulele curriculum parts (`9,090` notes)**, `UkulelePolyphonicDetector` single-note/tuner/strum/`stringProfiles` (`E·f3`/`G·f2`/`C·f4` vs open strings) DSP + `13/13` real WAV fixtures, `UkuleleFretboard` & `NoteEvaluator` string-position enforcement, `PracticeSessionRecorder` WAV/telemetry verification, Piano↔Ukulele hot-swap + unison `F` chord + headphone split, dual `ProgressManager` isolation, concurrent `:8080` HTTP routes, and **`README.md` + Global Skill + Repo `agent-skills/` byte-for-byte mirror sync**:
 ```bash
 bash ~/.gemini/config/skills/learn-music/scripts/verify_piano_app.sh
 # Or directly from the repo mirror:
@@ -468,7 +481,7 @@ bash agent-skills/learn-music/scripts/verify_piano_app.sh
 
 | Area | Current State | Next-Step Enhancement |
 | :--- | :--- | :--- |
-| **Ukulele Real-Instrument Profile** | Ships with physically modeled High-G/Low-G nylon profile (`97.09%` blind / `100%` hybrid synthetic F1) + full 28-step WAV Trainer & `calibrate_ukulele.py`. | Record 28 real WAVs on the user's ukulele via the Ukulele Data Trainer and click **Recalibrate Ukulele Detector** for personalized `calibrated: true` templates. |
+| **Ukulele Real-Instrument Profile** | Ships fully calibrated (`version: "2.0.0-ukulele-calibrated"`, `calibrated: true`) from 31 real WAVs (`97.96%` all-28 / `100%` strummed F1, `0` OctErr, plus empirically calibrated `stringProfiles` across all 3 same-pitch pairs at `100%` Frame-1 accuracy). | Re-record any step in the 31-step Ukulele Data Trainer and click **Recalibrate Ukulele Detector** whenever switching strings or instruments. |
 | **Low-G Toggle in UI** | `UkulelePolyphonicDetector` and `PianoMicrophone` support `'high-g'` (`180 Hz`) and `'low-g'` (`135 Hz`, `MIDI 55..84`). | Add a `High-G | Low-G` tuning selector pill inside Ukulele Studio toolbar & fretboard nut. |
 | **Headphone vs. Open-Speaker Mode** | Optimized for headphones (`Backing` always ON + `Play-Along` guide toggle). | Feed Web Audio synth/backing buses as reference loopback channels into an adaptive echo subtractor inside `piano_worklet.js`. |
 | **Practice Analytics & Offline OMR** | Isolated Stars, XP, 6 Ranks, Daily Streak, 8 Achievements, and Gemini Vision OMR (`gemini-2.5-flash`). | Add `A–B` measure-looping brackets on Canvas and an offline WASM/ONNX sheet OMR model. |

@@ -1084,9 +1084,17 @@ export class UkuleleFretboard {
         }
         if (!tunerData || tunerData.active === false) return;
 
+        // If the acoustic detector classified a fretted same-pitch position (e.g. E-string fret 3 = G4),
+        // never falsely light up an open-string nut tuner dot!
+        if (Number.isInteger(tunerData.detectedFret) && tunerData.detectedFret > 0) {
+            return;
+        }
+
         let stringIdx = Number.isInteger(tunerData.stringIdx) && tunerData.stringIdx >= 0 && tunerData.stringIdx <= 3
             ? tunerData.stringIdx
-            : null;
+            : (Number.isInteger(tunerData.detectedString) && tunerData.detectedString >= 0 && tunerData.detectedString <= 3 && tunerData.detectedFret === 0
+                ? tunerData.detectedString
+                : null);
         if (stringIdx === null && Number.isFinite(tunerData.midi)) {
             const rounded = Math.round(tunerData.midi);
             for (let s = 0; s < 4; s++) {

@@ -655,15 +655,77 @@ export const UKULELE_TRAINING_CURRICULUM = [
         ],
         tip: "Verifies tight 3-finger fretting clarity and major/minor F#4 vs F4 discrimination against Dm.",
         quickEssential: false
+    },
+
+    // ========================================================================
+    // 7. SAME-PITCH STRING POSITION DISCRIMINATION (Steps 29–31)
+    // ========================================================================
+    {
+        id: "uku_step_29_e_fret3_g4",
+        order: 29,
+        category: "string_positions",
+        categoryLabel: "Same-Pitch String Positions",
+        title: "Same-Pitch G4: E-String, Fret 3",
+        subtitle: "String 2 (E) · Fret 3 · MIDI 67 · 392.00 Hz (vs Open G4)",
+        targetStrings: [1],
+        targetFrets: [-1, -1, 3, -1],
+        expectedMidis: [67],
+        strumType: "pluck",
+        durationSec: 2.2,
+        recordDurationSec: 2.2,
+        instructions: "Press the E-string (3rd row down from chin) firmly at Fret 3 with your Ring finger (3) and pluck ONLY the E-string — do not touch the open G-string.",
+        instruction: "Press the E-string (3rd row down from chin) firmly at Fret 3 with your Ring finger (3) and pluck ONLY the E-string — do not touch the open G-string.",
+        targetNotes: [{ midi: 67, name: "G4", freq: 392.00, string: 1, fret: 3, finger: 3, clef: "treble" }],
+        tip: "Calibrates the warmer timbre & higher inharmonicity of E-string Fret 3 against Open G4 (Step 2) so the detector tells them apart.",
+        quickEssential: true
+    },
+    {
+        id: "uku_step_30_g_fret2_a4",
+        order: 30,
+        category: "string_positions",
+        categoryLabel: "Same-Pitch String Positions",
+        title: "Same-Pitch A4: G-String, Fret 2",
+        subtitle: "String 4 (High-G) · Fret 2 · MIDI 69 · 440.00 Hz (vs Open A4)",
+        targetStrings: [3],
+        targetFrets: [2, -1, -1, -1],
+        expectedMidis: [69],
+        strumType: "pluck",
+        durationSec: 2.2,
+        recordDurationSec: 2.2,
+        instructions: "Press the top G-string (closest to your chin) firmly at Fret 2 with your Middle finger (2) and pluck ONLY the G-string — do not touch the open A-string.",
+        instruction: "Press the top G-string (closest to your chin) firmly at Fret 2 with your Middle finger (2) and pluck ONLY the G-string — do not touch the open A-string.",
+        targetNotes: [{ midi: 69, name: "A4", freq: 440.00, string: 3, fret: 2, finger: 2, clef: "treble" }],
+        tip: "Calibrates fretted G-string Fret 2 against Open A4 (Step 5) for same-pitch A4 string identification.",
+        quickEssential: false
+    },
+    {
+        id: "uku_step_31_c_fret4_e4",
+        order: 31,
+        category: "string_positions",
+        categoryLabel: "Same-Pitch String Positions",
+        title: "Same-Pitch E4: C-String, Fret 4",
+        subtitle: "String 3 (C) · Fret 4 · MIDI 64 · 329.63 Hz (vs Open E4)",
+        targetStrings: [2],
+        targetFrets: [-1, 4, -1, -1],
+        expectedMidis: [64],
+        strumType: "pluck",
+        durationSec: 2.2,
+        recordDurationSec: 2.2,
+        instructions: "Press the C-string (2nd row down from chin) firmly at Fret 4 with your Ring or Pinky finger and pluck ONLY the C-string — do not touch the open E-string.",
+        instruction: "Press the C-string (2nd row down from chin) firmly at Fret 4 with your Ring or Pinky finger and pluck ONLY the C-string — do not touch the open E-string.",
+        targetNotes: [{ midi: 64, name: "E4", freq: 329.63, string: 2, fret: 4, finger: 4, clef: "treble" }],
+        tip: "Calibrates thick fretted C-string Fret 4 against Open E4 (Step 4) for same-pitch E4 string identification.",
+        quickEssential: false
     }
 ];
 
 export const UKULELE_CATEGORIES = [
-    { id: "all", label: "All Ukulele Steps (28)" },
-    { id: "quick", label: "Quick 13 Essential" },
+    { id: "all", label: "All Ukulele Steps (31)" },
+    { id: "quick", label: "Quick 14 Essential" },
     { id: "silence", label: "Silence (1)" },
     { id: "open_strings", label: "Open Strings (4)" },
     { id: "fretboard_anchors", label: "Fretboard Anchors (10)" },
+    { id: "string_positions", label: "Same-Pitch Strings (3)" },
     { id: "dynamics", label: "Dynamics (2)" },
     { id: "intervals", label: "Dyads & Unison (3)" },
     { id: "chords", label: "Essential Chords (8)" }

@@ -311,18 +311,51 @@ export class NoteEvaluator {
     /**
      * Backward-compatible single-note evaluation entry point
      */
-    evaluatePlayedNote(playedMidi, currentTime) {
-        const res = this.evaluatePlayedNotes([playedMidi], currentTime);
+    evaluatePlayedNote(playedMidi, currentTime, inputMeta = null) {
+        const metaMap = inputMeta ? new Map([[playedMidi, inputMeta]]) : null;
+        const res = this.evaluatePlayedNotes([playedMidi], currentTime, metaMap);
         return res && res.results && res.results.length > 0 ? res.results[0] : null;
+    }
+
+    /**
+     * Checks whether a solo ukulele pluck clearly came from a different physical string than
+     * the target tab note (e.g. Open G4 vs E-string Fret 3, both MIDI 67).
+     * Never rejects multi-note chords or uncalibrated low-confidence estimates.
+     */
+    _resolveInputMeta(playedMidi, inputMetaByMidi) {
+        if (!inputMetaByMidi) return null;
+        if (inputMetaByMidi instanceof Map) return inputMetaByMidi.get(playedMidi) || null;
+        return inputMetaByMidi[playedMidi] || null;
+    }
+
+    _isStringPositionMismatch(match, playedMidi, playedCount, inputMetaByMidi) {
+        if (!this.isUkuleleSong() || !match || playedCount !== 1) return false;
+        if (!Number.isInteger(match.string) || this._isUkuleleStrumNote(match)) return false;
+        const meta = this._resolveInputMeta(playedMidi, inputMetaByMidi);
+        if (!meta) return false;
+
+        if (meta.explicitPosition && Number.isInteger(meta.string)) {
+            return meta.string !== match.string;
+        }
+        if (
+            meta.stringCalibrated === true &&
+            Number.isInteger(meta.detectedString) &&
+            typeof meta.stringConfidence === "number" &&
+            meta.stringConfidence >= 0.78
+        ) {
+            return meta.detectedString !== match.string;
+        }
+        return false;
     }
 
     /**
      * Polyphonic Multi-Note Evaluation: Evaluates an array of simultaneously detected MIDI pitches
      * @param {number[]} playedMidis - Array of MIDI note numbers detected on this onset/frame
      * @param {number} currentTime - Song timestamp in seconds
+     * @param {Map|Object|null} inputMetaByMidi - Optional per-MIDI string/fret metadata
      * @returns {Object|null} - { results, hitMidis, wrongMidis, chordCompleted }
      */
-    evaluatePlayedNotes(playedMidis, currentTime) {
+    evaluatePlayedNotes(playedMidis, currentTime, inputMetaByMidi = null) {
         if (!this.notes || this.notes.length === 0 || !Array.isArray(playedMidis) || playedMidis.length === 0) {
             return null;
         }
@@ -333,9 +366,9 @@ export class NoteEvaluator {
 
         const uniqueMidis = Array.from(new Set(playedMidis));
         if (this.mode === "wait") {
-            return this.evaluateWaitModeMulti(uniqueMidis, currentTime);
+            return this.evaluateWaitModeMulti(uniqueMidis, currentTime, inputMetaByMidi);
         }
-        return this.evaluateFlowModeMulti(uniqueMidis, currentTime);
+        return this.evaluateFlowModeMulti(uniqueMidis, currentTime, inputMetaByMidi);
     }
 
     /**
@@ -392,7 +425,7 @@ export class NoteEvaluator {
      * Matches each detected pitch in `playedMidis` against the frozen chord/beat cluster
      * of currently enabled hands. Unfreezes playback once all enabled-hand notes in the beat are hit!
      */
-    evaluateWaitModeMulti(playedMidis, currentTime) {
+    evaluateWaitModeMulti(playedMidis, currentTime, inputMetaByMidi = null) {
         const target =
             (this.currentWaitNote && this.isNoteHandEnabled(this.currentWaitNote) ? this.currentWaitNote : null) ||
             this.notes.find((n) => n.state === "pending" && this.isNoteHandEnabled(n));
@@ -408,7 +441,13 @@ export class NoteEvaluator {
 
         for (const playedMidi of playedMidis) {
             const pendingAtBeat = simultaneousNotes.filter((n) => n.state === "pending");
-            const matchedNote = pendingAtBeat.find((n) => n.pitch === playedMidi);
+            let matchedNote = pendingAtBeat.find((n) => n.pitch === playedMidi);
+            const inMeta = this._resolveInputMeta(playedMidi, inputMetaByMidi);
+            let hadStringMismatch = false;
+            if (matchedNote && this._isStringPositionMismatch(matchedNote, playedMidi, playedMidis.length, inputMetaByMidi)) {
+                hadStringMismatch = true;
+                matchedNote = null;
+            }
 
             if (matchedNote) {
                 const toCredit = [matchedNote];
@@ -444,14 +483,23 @@ export class NoteEvaluator {
                 }
             } else {
                 // Ignore if already hit at this chord beat, ringing from previous hit, or belonging to a disabled hand
-                const alreadyHitAtBeat = simultaneousNotes.some((n) => n.pitch === playedMidi);
+                const alreadyHitAtBeat = simultaneousNotes.some((n) => n.state === "correct" && n.pitch === playedMidi);
                 if (
-                    alreadyHitAtBeat ||
-                    this._isSustainedPreviousHit(playedMidi, currentTime) ||
-                    this._shouldIgnoreDisabledHandInput(playedMidi, currentTime)
+                    !hadStringMismatch && (
+                        alreadyHitAtBeat ||
+                        this._isSustainedPreviousHit(playedMidi, currentTime) ||
+                        this._shouldIgnoreDisabledHandInput(playedMidi, currentTime)
+                    )
                 ) {
                     continue;
                 }
+
+                const wrongString = inMeta && Number.isInteger(inMeta.string)
+                    ? inMeta.string
+                    : (inMeta && Number.isInteger(inMeta.detectedString) ? inMeta.detectedString : null);
+                const wrongFret = inMeta && Number.isInteger(inMeta.fret)
+                    ? inMeta.fret
+                    : (inMeta && Number.isInteger(inMeta.detectedFret) ? inMeta.detectedFret : null);
 
                 this.streak = 0;
                 this.multiplier = 1;
@@ -461,13 +509,15 @@ export class NoteEvaluator {
                     status: "WRONG NOTE",
                     color: "#94A3B8",
                     playedMidi,
+                    playedString: wrongString,
+                    playedFret: wrongFret,
                     targetMidi: target.pitch,
                     isCorrect: false
                 };
                 results.push(itemRes);
                 wrongMidis.push(playedMidi);
 
-                if (this.onMiss) this.onMiss(playedMidi, "WRONG NOTE", "#94A3B8", null);
+                if (this.onMiss) this.onMiss(playedMidi, "WRONG NOTE", "#94A3B8", null, { string: wrongString, fret: wrongFret });
             }
         }
 
@@ -504,13 +554,14 @@ export class NoteEvaluator {
      * Polyphonic Flow Mode Evaluation:
      * Simultaneously scores played pitches against enabled-hand pending notes inside the timing window.
      */
-    evaluateFlowModeMulti(playedMidis, currentTime) {
+    evaluateFlowModeMulti(playedMidis, currentTime, inputMetaByMidi = null) {
         const results = [];
         const hitMidis = [];
         const wrongMidis = [];
         const isUku = this.isUkuleleSong();
 
         for (const playedMidi of playedMidis) {
+            const inMeta = this._resolveInputMeta(playedMidi, inputMetaByMidi);
             const candidateNotes = this.notes.filter((n) => {
                 if (n.state !== "pending") return false;
                 if (!this.isNoteHandEnabled(n)) return false;
@@ -542,8 +593,13 @@ export class NoteEvaluator {
             // Match closest pending note of this exact pitch
             let match = null;
             let bestAbsDiff = Infinity;
+            let hadStringMismatch = false;
             for (const cand of candidateNotes) {
                 if (cand.pitch === playedMidi) {
+                    if (this._isStringPositionMismatch(cand, playedMidi, playedMidis.length, inputMetaByMidi)) {
+                        hadStringMismatch = true;
+                        continue;
+                    }
                     const d = Math.abs(currentTime - cand.time);
                     if (d < bestAbsDiff) {
                         bestAbsDiff = d;
@@ -612,11 +668,20 @@ export class NoteEvaluator {
             } else {
                 // Ignore sustained notes from earlier hits, duplicate chord detections, or disabled-hand notes
                 if (
-                    this._isSustainedPreviousHit(playedMidi, currentTime) ||
-                    this._shouldIgnoreDisabledHandInput(playedMidi, currentTime)
+                    !hadStringMismatch && (
+                        this._isSustainedPreviousHit(playedMidi, currentTime) ||
+                        this._shouldIgnoreDisabledHandInput(playedMidi, currentTime)
+                    )
                 ) {
                     continue;
                 }
+
+                const wrongString = inMeta && Number.isInteger(inMeta.string)
+                    ? inMeta.string
+                    : (inMeta && Number.isInteger(inMeta.detectedString) ? inMeta.detectedString : null);
+                const wrongFret = inMeta && Number.isInteger(inMeta.fret)
+                    ? inMeta.fret
+                    : (inMeta && Number.isInteger(inMeta.detectedFret) ? inMeta.detectedFret : null);
 
                 this.streak = 0;
                 this.multiplier = 1;
@@ -626,12 +691,14 @@ export class NoteEvaluator {
                     status: "WRONG NOTE",
                     color: "#94A3B8",
                     playedMidi,
+                    playedString: wrongString,
+                    playedFret: wrongFret,
                     isCorrect: false
                 };
                 results.push(itemRes);
                 wrongMidis.push(playedMidi);
 
-                if (this.onMiss) this.onMiss(playedMidi, "WRONG NOTE", "#94A3B8", null);
+                if (this.onMiss) this.onMiss(playedMidi, "WRONG NOTE", "#94A3B8", null, { string: wrongString, fret: wrongFret });
             }
         }
 

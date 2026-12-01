@@ -34,12 +34,16 @@ class AppDataStore(
     val ukuleleManifestFile = File(ukuleleDatasetDir, "manifest.json")
     val ukuleleProfileFile = File(ukuleleDatasetDir, "calibrated_profile.json")
 
+    val sessionRecordingsDir = File(baseDir, "session_recordings")
+    val sessionIndexFile = File(sessionRecordingsDir, "index.json")
+
     private val lock = Any()
 
     init {
         songsDir.mkdirs()
         pianoSamplesDir.mkdirs()
         ukuleleSamplesDir.mkdirs()
+        sessionRecordingsDir.mkdirs()
         seedBundledSongs()
     }
 
@@ -278,5 +282,159 @@ class AppDataStore(
     private fun sanitizeFileStem(raw: String): String {
         val cleaned = raw.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return cleaned.trimStart('.').ifEmpty { "song_${System.currentTimeMillis()}" }
+    }
+
+    private fun normalizeSessionInstrument(raw: String?): String =
+        if (raw.equals("ukulele", ignoreCase = true)) "ukulele" else "piano"
+
+    private fun sanitizeSessionId(raw: String?): String {
+        val cleaned = (raw ?: "session").trim()
+            .replace(Regex("[^a-zA-Z0-9_-]+"), "_")
+            .trim('_')
+            .take(96)
+        return cleaned.ifEmpty { "session" }
+    }
+
+    fun saveSessionRecordingAudio(instrument: String?, rawSessionId: String?, wavBytes: ByteArray): JSONObject =
+        synchronized(lock) {
+            if (wavBytes.size < 44 || String(wavBytes, 0, 4, Charsets.US_ASCII) != "RIFF") {
+                throw IllegalArgumentException("Invalid or empty WAV payload")
+            }
+            val inst = normalizeSessionInstrument(instrument)
+            val sid = sanitizeSessionId(rawSessionId)
+            val instDir = File(sessionRecordingsDir, inst).apply { mkdirs() }
+            val filename = "$sid.wav"
+            val outFile = File(instDir, filename)
+            val tmpFile = File(instDir, "$filename.tmp")
+            tmpFile.writeBytes(wavBytes)
+            if (!tmpFile.renameTo(outFile)) {
+                outFile.writeBytes(wavBytes)
+                tmpFile.delete()
+            }
+            JSONObject()
+                .put("success", true)
+                .put("instrument", inst)
+                .put("sessionId", sid)
+                .put("filename", filename)
+                .put("audio_url", "/session_recordings/$inst/$filename")
+                .put("file_size_bytes", wavBytes.size)
+        }
+
+    fun saveSessionRecordingMeta(telemetry: JSONObject): JSONObject = synchronized(lock) {
+        val inst = normalizeSessionInstrument(telemetry.optString("instrument", "piano"))
+        val rawId = telemetry.optString("sessionId")
+            .ifEmpty { telemetry.optString("partId") }
+            .ifEmpty { telemetry.optString("songId") }
+            .ifEmpty { "session" }
+        val sid = sanitizeSessionId(rawId)
+        val savedAt = Instant.now().toString()
+
+        telemetry.put("instrument", inst)
+        telemetry.put("sessionId", sid)
+        telemetry.put("savedAt", savedAt)
+        val audioInfo = telemetry.optJSONObject("audio") ?: JSONObject().also { telemetry.put("audio", it) }
+        if (!audioInfo.has("filename")) audioInfo.put("filename", "$sid.wav")
+        if (!audioInfo.has("audioUrl")) audioInfo.put("audioUrl", "/session_recordings/$inst/$sid.wav")
+
+        val instDir = File(sessionRecordingsDir, inst).apply { mkdirs() }
+        File(instDir, "$sid.json").writeText(telemetry.toString(2), Charsets.UTF_8)
+
+        val acc = telemetry.optJSONObject("accuracyBreakdown") ?: JSONObject()
+        val pb = telemetry.optJSONObject("playback") ?: JSONObject()
+        val entry = JSONObject()
+            .put("key", "$inst:$sid")
+            .put("instrument", inst)
+            .put("sessionType", telemetry.optString("sessionType", "song"))
+            .put("sessionId", sid)
+            .put("partId", telemetry.opt("partId") ?: JSONObject.NULL)
+            .put("songId", telemetry.opt("songId") ?: JSONObject.NULL)
+            .put("pieceTitle", telemetry.optString("pieceTitle", sid))
+            .put("lessonTitle", telemetry.opt("lessonTitle") ?: JSONObject.NULL)
+            .put("level", telemetry.opt("level") ?: JSONObject.NULL)
+            .put("partNumber", telemetry.opt("partNumber") ?: JSONObject.NULL)
+            .put("mode", pb.optString("mode", "flow"))
+            .put("bpm", pb.opt("bpm") ?: JSONObject.NULL)
+            .put("tempoMultiplier", pb.optDouble("tempoMultiplier", 1.0))
+            .put("accuracy", acc.optDouble("accuracy", 0.0))
+            .put("perfectCount", acc.optInt("perfectCount", 0))
+            .put("goodCount", acc.optInt("goodCount", 0))
+            .put("missedCount", acc.optInt("missedCount", 0))
+            .put("wrongCount", acc.optInt("wrongCount", 0))
+            .put("totalActiveNotes", acc.optInt("totalActiveNotes", 0))
+            .put("durationSec", audioInfo.optDouble("durationSec", 0.0))
+            .put("fileSizeBytes", audioInfo.optLong("fileSizeBytes", 0L))
+            .put("audioUrl", "/session_recordings/$inst/$sid.wav")
+            .put("telemetryUrl", "/api/sessions/recordings/$inst/$sid.json")
+            .put("completedAt", telemetry.optString("completedAt", savedAt))
+            .put("savedAt", savedAt)
+
+        val existingIndex = readSessionIndex()
+        val existingArr = existingIndex.optJSONArray("recordings") ?: JSONArray()
+        val entries = mutableListOf<JSONObject>()
+        for (i in 0 until existingArr.length()) {
+            val obj = existingArr.optJSONObject(i) ?: continue
+            if (obj.optString("key") != "$inst:$sid") entries.add(obj)
+        }
+        entries.add(entry)
+        entries.sortByDescending { it.optString("completedAt", it.optString("savedAt", "")) }
+        val newArr = JSONArray()
+        entries.forEach { newArr.put(it) }
+        val updatedIndex = JSONObject()
+            .put("recordings", newArr)
+            .put("updated_at", savedAt)
+        sessionIndexFile.writeText(updatedIndex.toString(2), Charsets.UTF_8)
+
+        JSONObject()
+            .put("success", true)
+            .put("entry", entry)
+            .put("telemetry_url", entry.optString("telemetryUrl"))
+            .put("total_recordings", entries.size)
+    }
+
+    fun listSessionRecordings(instrumentFilter: String? = null): JSONObject = synchronized(lock) {
+        val index = readSessionIndex()
+        val arr = index.optJSONArray("recordings") ?: JSONArray()
+        val filtered = JSONArray()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            if (instrumentFilter.isNullOrEmpty() || obj.optString("instrument") == instrumentFilter) {
+                filtered.put(obj)
+            }
+        }
+        JSONObject()
+            .put("recordings", filtered)
+            .put("total_recordings", filtered.length())
+            .put("updated_at", index.opt("updated_at") ?: JSONObject.NULL)
+            .put("recordings_dir", sessionRecordingsDir.absolutePath)
+    }
+
+    fun getSessionRecordingMeta(instrument: String, rawSessionId: String): JSONObject? = synchronized(lock) {
+        val inst = normalizeSessionInstrument(instrument)
+        val sid = sanitizeSessionId(rawSessionId)
+        val file = File(File(sessionRecordingsDir, inst), "$sid.json")
+        if (!file.exists() || !file.isFile) return@synchronized null
+        try {
+            JSONObject(file.readText(Charsets.UTF_8))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun getSessionRecordingWavFile(instrument: String, filename: String): File? {
+        val inst = normalizeSessionInstrument(instrument)
+        val safeName = File(filename).name
+        if (safeName.isEmpty() || safeName.contains("..")) return null
+        val file = File(File(sessionRecordingsDir, inst), safeName)
+        return if (file.exists() && file.isFile) file else null
+    }
+
+    private fun readSessionIndex(): JSONObject {
+        if (sessionIndexFile.exists() && sessionIndexFile.isFile) {
+            try {
+                return JSONObject(sessionIndexFile.readText(Charsets.UTF_8))
+            } catch (_: Exception) {
+            }
+        }
+        return JSONObject().put("recordings", JSONArray()).put("updated_at", JSONObject.NULL)
     }
 }

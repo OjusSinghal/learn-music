@@ -1,7 +1,7 @@
 {
   "version": "2.0.0-ukulele-calibrated",
   "calibrated": true,
-  "generatedAt": "2026-12-01T14:18:26Z",
+  "generatedAt": "2026-12-01T18:27:15Z",
   "instrument": {
     "type": "ukulele",
     "defaultTuning": "high-g",
@@ -1051,6 +1051,113 @@
     "82": 0.00055,
     "83": 0.00055,
     "84": 0.00055
+  },
+  "stringProfiles": {
+    "67": {
+      "midi": 67,
+      "note": "G4",
+      "calibrated": true,
+      "positions": [
+        {
+          "string": 3,
+          "fret": 0,
+          "label": "G\u00b7O",
+          "r2": 0.2615,
+          "r3": 0.2911,
+          "r4": 0.0339,
+          "logR2": -1.2854,
+          "logR3": -1.1837,
+          "logR4": -3.0182,
+          "h3ToH2Log": 0.1017,
+          "inharmonicityB": 5e-05,
+          "source": "measured"
+        },
+        {
+          "string": 1,
+          "fret": 3,
+          "label": "E\u00b7f3",
+          "r2": 0.0534,
+          "r3": 0.0423,
+          "r4": 0.0168,
+          "logR2": -2.6823,
+          "logR3": -2.8601,
+          "logR4": -3.4475,
+          "h3ToH2Log": -0.1778,
+          "inharmonicityB": 5e-05,
+          "source": "measured"
+        }
+      ]
+    },
+    "69": {
+      "midi": 69,
+      "note": "A4",
+      "calibrated": true,
+      "positions": [
+        {
+          "string": 0,
+          "fret": 0,
+          "label": "A\u00b7O",
+          "r2": 0.6068,
+          "r3": 0.3723,
+          "r4": 0.1898,
+          "logR2": -0.4752,
+          "logR3": -0.9485,
+          "logR4": -1.5858,
+          "h3ToH2Log": -0.4733,
+          "inharmonicityB": 0.000748,
+          "source": "measured"
+        },
+        {
+          "string": 3,
+          "fret": 2,
+          "label": "G\u00b7f2",
+          "r2": 0.0739,
+          "r3": 0.1418,
+          "r4": 0.0396,
+          "logR2": -2.4207,
+          "logR3": -1.8526,
+          "logR4": -2.9071,
+          "h3ToH2Log": 0.5681,
+          "inharmonicityB": 5e-05,
+          "source": "measured"
+        }
+      ]
+    },
+    "64": {
+      "midi": 64,
+      "note": "E4",
+      "calibrated": true,
+      "positions": [
+        {
+          "string": 1,
+          "fret": 0,
+          "label": "E\u00b7O",
+          "r2": 0.7392,
+          "r3": 0.1784,
+          "r4": 0.1101,
+          "logR2": -0.2821,
+          "logR3": -1.6428,
+          "logR4": -2.0784,
+          "h3ToH2Log": -1.3607,
+          "inharmonicityB": 0.000535,
+          "source": "measured"
+        },
+        {
+          "string": 2,
+          "fret": 4,
+          "label": "C\u00b7f4",
+          "r2": 0.0762,
+          "r3": 0.0002,
+          "r4": 0.0143,
+          "logR2": -2.3952,
+          "logR3": -4.1834,
+          "logR4": -3.5306,
+          "h3ToH2Log": -1.7882,
+          "inharmonicityB": 0.0009,
+          "source": "measured"
+        }
+      ]
+    }
   },
   "benchmarkSummary": {
     "mode": "real_wav",

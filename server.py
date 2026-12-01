@@ -18,6 +18,8 @@ import zipfile
 import time
 import subprocess
 import sys
+import re
+import threading
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -31,6 +33,40 @@ UKULELE_DATASET_DIR = os.path.join(DATASET_DIR, "ukulele")
 UKULELE_SAMPLES_DIR = os.path.join(UKULELE_DATASET_DIR, "samples")
 UKULELE_MANIFEST_PATH = os.path.join(UKULELE_DATASET_DIR, "manifest.json")
 UKULELE_PROFILE_PATH = os.path.join(UKULELE_DATASET_DIR, "calibrated_profile.json")
+
+# Last-completed-session practice recordings (audio WAV + synchronized telemetry JSON per lesson/song)
+SESSION_RECORDINGS_DIR = os.path.join(BASE_DIR, "session_recordings")
+SESSION_INDEX_PATH = os.path.join(SESSION_RECORDINGS_DIR, "index.json")
+SESSION_INDEX_LOCK = threading.Lock()
+
+
+def _sanitize_session_instrument(raw):
+    return "ukulele" if str(raw or "").strip().lower() == "ukulele" else "piano"
+
+
+def _sanitize_session_id(raw):
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(raw or "session").strip()).strip("_")[:96]
+    return cleaned or "session"
+
+
+def _atomic_write_bytes(path, data_bytes):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp_path = f"{path}.tmp.{threading.get_ident()}"
+    with open(tmp_path, "wb") as f:
+        f.write(data_bytes)
+    os.replace(tmp_path, path)
+
+
+def _load_session_index():
+    if os.path.exists(SESSION_INDEX_PATH):
+        try:
+            with open(SESSION_INDEX_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("recordings"), list):
+                return data
+        except Exception:
+            pass
+    return {"recordings": [], "updated_at": None}
 
 os.makedirs(SONGS_DIR, exist_ok=True)
 os.makedirs(SAMPLES_DIR, exist_ok=True)
@@ -856,6 +892,50 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(json.dumps({"error": "No calibrated ukulele profile available"}).encode("utf-8"))
             return
 
+        elif parsed.path == "/api/sessions/recordings":
+            qs = urllib.parse.parse_qs(parsed.query)
+            inst_filter = qs.get("instrument", [None])[0]
+            with SESSION_INDEX_LOCK:
+                index_data = _load_session_index()
+            recs = list(index_data.get("recordings", []))
+            if inst_filter in ("piano", "ukulele"):
+                recs = [r for r in recs if r.get("instrument") == inst_filter]
+            recs.sort(key=lambda r: r.get("completedAt") or r.get("savedAt") or "", reverse=True)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({
+                "recordings": recs,
+                "total_recordings": len(recs),
+                "updated_at": index_data.get("updated_at"),
+                "recordings_dir": SESSION_RECORDINGS_DIR,
+            }).encode("utf-8"))
+            return
+
+        elif parsed.path.startswith("/api/sessions/recordings/"):
+            rel = parsed.path[len("/api/sessions/recordings/"):].strip("/")
+            parts = rel.split("/")
+            if len(parts) == 2 and parts[0] in ("piano", "ukulele") and parts[1].endswith(".json"):
+                inst = _sanitize_session_instrument(parts[0])
+                sid = _sanitize_session_id(parts[1][:-5])
+                meta_path = os.path.join(SESSION_RECORDINGS_DIR, inst, f"{sid}.json")
+                if os.path.exists(meta_path):
+                    try:
+                        with open(meta_path, "r", encoding="utf-8") as f:
+                            meta_data = json.load(f)
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(json.dumps(meta_data).encode("utf-8"))
+                        return
+                    except Exception:
+                        pass
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": "Session recording metadata not found"}).encode("utf-8"))
+            return
+
         super().do_GET()
 
     def do_POST(self):
@@ -1148,6 +1228,109 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/sessions/recording/audio":
+            try:
+                qs = urllib.parse.parse_qs(parsed.query)
+                inst = _sanitize_session_instrument(qs.get("instrument", ["piano"])[0])
+                sid = _sanitize_session_id(qs.get("sessionId", ["session"])[0])
+                if not post_body or len(post_body) < 44 or post_body[:4] != b"RIFF":
+                    raise ValueError("Invalid or empty WAV payload")
+                inst_dir = os.path.join(SESSION_RECORDINGS_DIR, inst)
+                filename = f"{sid}.wav"
+                wav_path = os.path.join(inst_dir, filename)
+                _atomic_write_bytes(wav_path, post_body)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "instrument": inst,
+                    "sessionId": sid,
+                    "filename": filename,
+                    "audio_url": f"/session_recordings/{inst}/{filename}",
+                    "file_size_bytes": len(post_body),
+                }).encode("utf-8"))
+            except Exception as e:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": f"Failed to save session audio: {str(e)}"}).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/sessions/recording/meta":
+            try:
+                telemetry = json.loads(post_body.decode("utf-8"))
+                inst = _sanitize_session_instrument(telemetry.get("instrument", "piano"))
+                sid = _sanitize_session_id(telemetry.get("sessionId") or telemetry.get("partId") or telemetry.get("songId") or "session")
+                saved_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+                telemetry["instrument"] = inst
+                telemetry["sessionId"] = sid
+                telemetry["savedAt"] = saved_at
+                audio_info = telemetry.setdefault("audio", {})
+                audio_info.setdefault("filename", f"{sid}.wav")
+                audio_info.setdefault("audioUrl", f"/session_recordings/{inst}/{sid}.wav")
+
+                inst_dir = os.path.join(SESSION_RECORDINGS_DIR, inst)
+                meta_path = os.path.join(inst_dir, f"{sid}.json")
+                _atomic_write_bytes(meta_path, json.dumps(telemetry, indent=2).encode("utf-8"))
+
+                acc = telemetry.get("accuracyBreakdown", {})
+                pb = telemetry.get("playback", {})
+                summary_entry = {
+                    "key": f"{inst}:{sid}",
+                    "instrument": inst,
+                    "sessionType": telemetry.get("sessionType", "song"),
+                    "sessionId": sid,
+                    "partId": telemetry.get("partId"),
+                    "songId": telemetry.get("songId"),
+                    "pieceTitle": telemetry.get("pieceTitle", sid),
+                    "lessonTitle": telemetry.get("lessonTitle"),
+                    "level": telemetry.get("level"),
+                    "partNumber": telemetry.get("partNumber"),
+                    "mode": pb.get("mode", "flow"),
+                    "bpm": pb.get("bpm"),
+                    "tempoMultiplier": pb.get("tempoMultiplier", 1.0),
+                    "accuracy": acc.get("accuracy", 0),
+                    "perfectCount": acc.get("perfectCount", 0),
+                    "goodCount": acc.get("goodCount", 0),
+                    "missedCount": acc.get("missedCount", 0),
+                    "wrongCount": acc.get("wrongCount", 0),
+                    "totalActiveNotes": acc.get("totalActiveNotes", 0),
+                    "durationSec": audio_info.get("durationSec", 0),
+                    "fileSizeBytes": audio_info.get("fileSizeBytes", 0),
+                    "audioUrl": f"/session_recordings/{inst}/{sid}.wav",
+                    "telemetryUrl": f"/api/sessions/recordings/{inst}/{sid}.json",
+                    "completedAt": telemetry.get("completedAt", saved_at),
+                    "savedAt": saved_at,
+                }
+
+                with SESSION_INDEX_LOCK:
+                    index_data = _load_session_index()
+                    recs = [r for r in index_data.get("recordings", []) if r.get("key") != summary_entry["key"]]
+                    recs.append(summary_entry)
+                    recs.sort(key=lambda r: r.get("completedAt") or r.get("savedAt") or "", reverse=True)
+                    index_data["recordings"] = recs
+                    index_data["updated_at"] = saved_at
+                    _atomic_write_bytes(SESSION_INDEX_PATH, json.dumps(index_data, indent=2).encode("utf-8"))
+                    total_recs = len(recs)
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "entry": summary_entry,
+                    "telemetry_url": summary_entry["telemetryUrl"],
+                    "total_recordings": total_recs,
+                }).encode("utf-8"))
+            except Exception as e:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": f"Failed to save session metadata: {str(e)}"}).encode("utf-8"))
             return
 
         self.send_response(404)

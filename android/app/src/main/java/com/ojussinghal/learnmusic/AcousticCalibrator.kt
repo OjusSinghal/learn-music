@@ -690,20 +690,26 @@ object AcousticCalibrator {
             }
         }
 
-        // Pass 2: single-note ukulele anchors
+        // Pass 2: single-note ukulele anchors (skip same-pitch alternate string steps so Open G/A/E anchors stay intact)
+        val wavByStepId = HashMap<String, WavData>()
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
             val fname = s.optString("filename", "")
             val cat = s.optString("category", "")
+            val id = s.optString("id", "")
             if (fname.isEmpty() || cat == "silence") continue
+            val f = File(samplesDir, File(fname).name)
+            if (!f.exists()) continue
             val expected = extractExpectedMidis(s)
             if (expected.size != 1) continue
             val midi = expected[0]
             if (midi !in UKU_MIN_MIDI..UKU_MAX_MIDI) continue
-            val f = File(samplesDir, File(fname).name)
-            if (!f.exists()) continue
             val wav = readWavMono(f)
             calSampleRate = wav.sampleRate
+            if (id.isNotEmpty()) wavByStepId[id] = wav
+            if (cat == "string_positions" || id.startsWith("uku_step_29") || id.startsWith("uku_step_30") || id.startsWith("uku_step_31")) {
+                continue
+            }
             extractAnchorTemplate(wav, midi, silenceStats, UKU_HARMONICS, isUkulele = true)?.let {
                 anchorMap[midi] = it
             }
@@ -823,6 +829,7 @@ object AcousticCalibrator {
             )
             .put("templates", templatesJson)
             .put("inharmonicity", inharmJson)
+            .put("stringProfiles", buildUkuleleStringProfiles(wavByStepId, silenceStats))
             .put(
                 "benchmarkSummary",
                 JSONObject()
@@ -867,4 +874,195 @@ object AcousticCalibrator {
     }
 
     fun midiToName(midi: Int): String = "${NOTE_NAMES[((midi % 12) + 12) % 12]}${(midi / 12) - 1}"
+
+    private fun extractStringPositionSig(
+        wav: WavData,
+        midi: Int,
+        silence: SilenceStats,
+        stringIdx: Int,
+        fret: Int,
+        label: String,
+        source: String
+    ): JSONObject? {
+        val frames = mutableListOf<Pair<Double, Int>>()
+        var start = 0
+        while (start + WIN_SIZE <= wav.samples.size) {
+            val rr = computeRms(wav.samples, start, WIN_SIZE)
+            val wr = computeWinRms(wav.samples, start)
+            if (wr >= rr * 0.78) frames.add(Pair(wr, start))
+            start += HOP_SIZE
+        }
+        if (frames.isEmpty()) return null
+        val peakWr = frames.maxOf { it.first }
+        val floor = max(silence.recommendedRmsGate * 1.6, peakWr * 0.28)
+        val above = frames.filter { it.first >= floor }
+        val steady = when {
+            above.size > 3 -> above.subList(1, min(11, above.size))
+            above.isNotEmpty() -> above.take(8)
+            else -> frames.sortedByDescending { it.first }.take(6)
+        }
+
+        val binHz = wav.sampleRate.toDouble() / FFT_SIZE
+        val f0Ideal = midiToFreq(midi)
+        val f1Lo = max(2, floor(f0Ideal * 2.0.pow(-45.0 / 1200.0) / binHz).toInt())
+        val f1Hi = min(HALF_FFT - 2, ceil(f0Ideal * 2.0.pow(50.0 / 1200.0) / binHz).toInt())
+
+        val r2List = mutableListOf<Double>()
+        val r3List = mutableListOf<Double>()
+        val r4List = mutableListOf<Double>()
+        val bList = mutableListOf<Double>()
+
+        for ((_, stOff) in steady) {
+            val mag = rfftMagnitude(wav.samples, stOff)
+            val clean = subtractNoiseSpectrum(mag, wav.sampleRate, silence, 180.0, 8500.0, 1.75)
+            var bk1 = -1
+            var bp1 = 0.0
+            for (k in f1Lo..f1Hi) {
+                if (clean[k] > bp1 && clean[k] >= clean[k - 1] && clean[k] >= clean[k + 1]) {
+                    bp1 = clean[k]
+                    bk1 = k
+                }
+            }
+            if (bk1 <= 1 || bp1 < 4.0) continue
+            val s0 = clean[bk1 - 1]
+            val s1 = clean[bk1]
+            val s2 = clean[bk1 + 1]
+            val denom = s0 - 2.0 * s1 + s2
+            val d1 = if (abs(denom) > 1e-9) (0.5 * (s0 - s2)) / denom else 0.0
+            val f1 = (bk1 + d1.coerceIn(-0.5, 0.5)) * binHz
+
+            val hPks = DoubleArray(5)
+            hPks[1] = bp1
+            var bNum = 0.0
+            var bDen = 0.0
+            for (h in 2..4) {
+                val fhNom = h * f1
+                if (fhNom >= 8200.0 || fhNom >= wav.sampleRate * 0.45) continue
+                val kLo = max(2, floor(fhNom * 2.0.pow(-30.0 / 1200.0) / binHz).toInt())
+                val kHi = min(HALF_FFT - 2, ceil(fhNom * 2.0.pow(55.0 / 1200.0) / binHz).toInt())
+                var bk = -1
+                var bp = 0.0
+                for (k in kLo..kHi) {
+                    if (clean[k] > bp && clean[k] >= clean[k - 1] && clean[k] >= clean[k + 1]) {
+                        bp = clean[k]
+                        bk = k
+                    }
+                }
+                hPks[h] = bp
+                if (bk > 1 && bp > bp1 * 0.025) {
+                    val hs0 = clean[bk - 1]
+                    val hs1 = clean[bk]
+                    val hs2 = clean[bk + 1]
+                    val hden = hs0 - 2.0 * hs1 + hs2
+                    val hd = if (abs(hden) > 1e-9) (0.5 * (hs0 - hs2)) / hden else 0.0
+                    val fhMeas = (bk + hd.coerceIn(-0.5, 0.5)) * binHz
+                    val ratio = fhMeas / (h * f1)
+                    val bh = ((ratio * ratio - 1.0) / (h * h - 1.0)).coerceIn(0.0, 0.0012)
+                    val wb = bp * (h * h - 1.0)
+                    bNum += wb * bh
+                    bDen += wb
+                }
+            }
+            r2List.add(hPks[2] / bp1)
+            r3List.add(hPks[3] / bp1)
+            r4List.add(hPks[4] / bp1)
+            if (bDen > 0.0) bList.add((bNum / bDen).coerceIn(0.00005, 0.00090))
+        }
+        if (r2List.isEmpty()) return null
+
+        fun med(vals: List<Double>, def: Double): Double =
+            if (vals.isEmpty()) def else vals.sorted()[vals.size / 2]
+
+        val r2 = med(r2List, 0.15)
+        val r3 = med(r3List, 0.05)
+        val r4 = med(r4List, 0.02)
+        val bVal = med(bList, 0.00020)
+        return JSONObject()
+            .put("string", stringIdx)
+            .put("fret", fret)
+            .put("label", label)
+            .put("r2", roundTo(r2, 4))
+            .put("r3", roundTo(r3, 4))
+            .put("r4", roundTo(r4, 4))
+            .put("logR2", roundTo(ln(r2 + 0.015), 4))
+            .put("logR3", roundTo(ln(r3 + 0.015), 4))
+            .put("logR4", roundTo(ln(r4 + 0.015), 4))
+            .put("h3ToH2Log", roundTo(ln((r3 + 0.015) / (r2 + 0.015)), 4))
+            .put("inharmonicityB", roundTo(bVal, 6))
+            .put("source", source)
+    }
+
+    private fun extrapolateFrettedSig(
+        neighbors: List<JSONObject?>,
+        stringIdx: Int,
+        fret: Int,
+        label: String,
+        bScale: Double
+    ): JSONObject? {
+        val valid = neighbors.filterNotNull()
+        if (valid.isEmpty()) return null
+        val r2 = valid.map { it.optDouble("r2", 0.15) }.average()
+        val r3 = valid.map { it.optDouble("r3", 0.03) }.average()
+        val r4 = valid.map { it.optDouble("r4", 0.02) }.average()
+        val bVal = (valid.map { it.optDouble("inharmonicityB", 0.0003) }.average() * bScale).coerceIn(0.00010, 0.00085)
+        return JSONObject()
+            .put("string", stringIdx)
+            .put("fret", fret)
+            .put("label", label)
+            .put("r2", roundTo(r2, 4))
+            .put("r3", roundTo(r3, 4))
+            .put("r4", roundTo(r4, 4))
+            .put("logR2", roundTo(ln(r2 + 0.015), 4))
+            .put("logR3", roundTo(ln(r3 + 0.015), 4))
+            .put("logR4", roundTo(ln(r4 + 0.015), 4))
+            .put("h3ToH2Log", roundTo(ln((r3 + 0.015) / (r2 + 0.015)), 4))
+            .put("inharmonicityB", roundTo(bVal, 6))
+            .put("source", "physics_extrapolated")
+    }
+
+    private fun buildUkuleleStringProfiles(wavByStepId: Map<String, WavData>, silence: SilenceStats): JSONObject {
+        fun sigFrom(stepId: String, midi: Int, sIdx: Int, fret: Int, label: String): JSONObject? {
+            val wav = wavByStepId[stepId] ?: return null
+            return extractStringPositionSig(wav, midi, silence, sIdx, fret, label, "measured")
+        }
+        val out = JSONObject()
+
+        val gOpen = sigFrom("uku_step_02_open_g4", 67, 3, 0, "G·O")
+        var eF3 = sigFrom("uku_step_29_e_fret3_g4", 67, 1, 3, "E·f3")
+        val eF3Cal = eF3 != null
+        if (eF3 == null) {
+            eF3 = extrapolateFrettedSig(
+                listOf(
+                    sigFrom("uku_step_07_fret_f4", 65, 1, 1, "E·f1"),
+                    sigFrom("uku_step_08_fret_fs4", 66, 1, 2, "E·f2")
+                ),
+                1, 3, "E·f3", 1.22
+            )
+        }
+        if (gOpen != null && eF3 != null) {
+            out.put("67", JSONObject().put("midi", 67).put("note", "G4").put("calibrated", eF3Cal).put("positions", JSONArray(listOf(gOpen, eF3))))
+        }
+
+        val aOpen = sigFrom("uku_step_05_open_a4", 69, 0, 0, "A·O")
+        var gF2 = sigFrom("uku_step_30_g_fret2_a4", 69, 3, 2, "G·f2")
+        val gF2Cal = gF2 != null
+        if (gF2 == null) {
+            gF2 = extrapolateFrettedSig(listOf(sigFrom("uku_step_09_fret_bb4", 70, 3, 3, "G·f3")), 3, 2, "G·f2", 0.88)
+        }
+        if (aOpen != null && gF2 != null) {
+            out.put("69", JSONObject().put("midi", 69).put("note", "A4").put("calibrated", gF2Cal).put("positions", JSONArray(listOf(aOpen, gF2))))
+        }
+
+        val eOpen = sigFrom("uku_step_04_open_e4", 64, 1, 0, "E·O")
+        var cF4 = sigFrom("uku_step_31_c_fret4_e4", 64, 2, 4, "C·f4")
+        val cF4Cal = cF4 != null
+        if (cF4 == null) {
+            cF4 = extrapolateFrettedSig(listOf(sigFrom("uku_step_06_fret_d4", 62, 2, 2, "C·f2")), 2, 4, "C·f4", 1.28)
+        }
+        if (eOpen != null && cF4 != null) {
+            out.put("64", JSONObject().put("midi", 64).put("note", "E4").put("calibrated", cF4Cal).put("positions", JSONArray(listOf(eOpen, cF4))))
+        }
+
+        return out
+    }
 }

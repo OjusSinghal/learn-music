@@ -9,6 +9,7 @@ import { SONG_LIBRARY } from "./songs/library.js";
 import { PianoSynthesizer } from "./audio/synth.js";
 import { UkuleleSynthesizer } from "./audio/ukulele_synth.js";
 import { PianoMicrophone } from "./audio/mic.js";
+import { PracticeSessionRecorder } from "./audio/session_recorder.js";
 import { MidiInputManager } from "./audio/midi.js";
 import { YousicianRenderer } from "./engine/renderer.js";
 import { UkuleleTabRenderer } from "./ukulele/renderer.js";
@@ -197,22 +198,46 @@ export class PianoApp {
             onNotePlay: (midi, info) => {
                 this.ukuleleSynth.init();
                 this.ukuleleSynth.playNote(midi, 0.55, 0.85, info);
-                this.game.handleUserInputNote(midi, true);
+                this.game.handleUserInputNote(midi, true, info ? {
+                    string: info.string,
+                    fret: info.fret,
+                    explicitPosition: true
+                } : null);
             }
         });
         this.keyboard = this.pianoKeyboard;
+
+        // Automatic last-completed-session audio & telemetry recorder (per lesson/song)
+        this.sessionRecorder = new PracticeSessionRecorder();
 
         // Setup Game Engine (with stereo headphone backing + end-of-piece completion callback)
         this.game = new GameEngine(this.renderer, this.keyboard, this.synth, {
             onTimeUpdate: (current, total) => this.updateTimelineUI(current, total),
             onHandChange: (hands) => this.updateHandToggleUI(hands),
-            onSongComplete: (summary) => this.handleSongComplete(summary)
+            onSongComplete: (summary) => this.handleSongComplete(summary),
+            onPlayStateChange: (isPlaying, currentTime) => this._handleSessionPlayState(isPlaying, currentTime),
+            onEvaluatorEvent: (evt) => this.sessionRecorder.recordEvaluatorEvent(evt),
+            onSeek: (timeSec, opts) => {
+                if (opts && opts.isRestart) {
+                    this._prepareSessionRecorder();
+                } else {
+                    this.sessionRecorder.markSeek(timeSec);
+                }
+            }
         });
 
         // Setup Microphone Listener (supports switching between Calibrated 61-Key Piano & Ukulele Detectors)
         this.mic = new PianoMicrophone(this.pianoSynth.ctx, {
             onVolume: (vol) => this.updateVuMeter(vol),
             onPitch: (pitchResult) => this.handleDetectedPitch(pitchResult),
+            onAudioFrame: (frame, info) => {
+                if (this.sessionRecorder && this.sessionRecorder.isRecording) {
+                    this.sessionRecorder.pushAudioFrame(frame, info, {
+                        currentTime: this.game ? this.game.currentTime : 0,
+                        isWaiting: Boolean(this.game && this.game.isWaiting)
+                    });
+                }
+            },
             onStatusChange: (status) => this.updateMicStatusUI(status),
             onError: (err) => this.showToast("Microphone access error: " + err.message, "error"),
             getExpectedMidis: () => this.game.getExpectedMidisAtPlayhead()
@@ -388,6 +413,7 @@ export class PianoApp {
             compRankLabel: document.getElementById("compRankLabel"),
             compRankXpText: document.getElementById("compRankXpText"),
             compRankBarFill: document.getElementById("compRankBarFill"),
+            compRecordingNote: document.getElementById("compRecordingNote"),
             btnCompBack: document.getElementById("btnCompBack"),
             btnCompReplay: document.getElementById("btnCompReplay"),
             btnCompNextPart: document.getElementById("btnCompNextPart"),
@@ -713,7 +739,7 @@ export class PianoApp {
         }
         if (this.dom.btnOpenTrainer) {
             this.dom.btnOpenTrainer.title = isUku
-                ? "Open 28-Step Ukulele Acoustic Data Collection & Calibration Trainer (G-C-E-A)"
+                ? "Open 31-Step Ukulele Acoustic Data Collection & Calibration Trainer (G-C-E-A + Same-Pitch Positions)"
                 : "Open 61-Key Sound & Data Collection Trainer (Keys #1 C2 to #61 C7)";
         }
         if (this.dom.tunerNote && this.dom.tunerNote.textContent === "--" && this.dom.tunerCents) {
@@ -736,6 +762,9 @@ export class PianoApp {
         if (this.game && this.game.isPlaying) {
             this.game.pause();
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+        }
+        if (this.sessionRecorder) {
+            this.sessionRecorder.discard();
         }
         this.closeCompletionModal();
         if (!initial) {
@@ -894,9 +923,14 @@ export class PianoApp {
             this.clearToasts();
         }
 
-        if (this.currentView === "studio" && target !== "studio" && this.game && this.game.isPlaying) {
-            this.game.pause();
-            if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+        if (this.currentView === "studio" && target !== "studio") {
+            if (this.game && this.game.isPlaying) {
+                this.game.pause();
+                if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+            }
+            if (this.sessionRecorder && !this.game?._songCompletedFired) {
+                this.sessionRecorder.discard();
+            }
         }
 
         this.currentView = target;
@@ -1013,6 +1047,7 @@ export class PianoApp {
         const targetHands = entry.part.targetHands || { left: true, right: true };
         this.game.setTempoMultiplier(1.0);
         this.game.loadSong(partSong, { activeHands: targetHands });
+        this._prepareSessionRecorder();
         this.updateHandToggleUI(this.game.getActiveHands());
 
         if (this.dom.tempoSlider) {
@@ -1457,9 +1492,98 @@ export class PianoApp {
         }).join("");
     }
 
+    _prepareSessionRecorder() {
+        if (!this.sessionRecorder || !this.game || !this.game.song) return;
+        const song = this.game.song;
+        const isCurriculum = Boolean(this.activeCurriculumPartId);
+        const entry = isCurriculum ? this._resolvePartEntry(this.activeCurriculumPartId) : null;
+        const sessionId = isCurriculum
+            ? this.activeCurriculumPartId
+            : (this.currentRawSongId || song.id || "custom_piece");
+
+        this.sessionRecorder.beginSession({
+            instrument: this.activeInstrument,
+            sessionType: isCurriculum ? "lesson_part" : "song",
+            sessionId,
+            partId: isCurriculum ? this.activeCurriculumPartId : null,
+            songId: isCurriculum ? (song.id || null) : sessionId,
+            pieceTitle: entry?.part?.title || song.title || "Untitled Piece",
+            lessonTitle: entry?.lesson?.title || null,
+            artist: song.artist || null,
+            level: entry?.levelNum ?? null,
+            partNumber: entry?.part?.partNumber ?? null,
+            bpm: song.bpm || 100,
+            timeSignature: song.timeSignature || [4, 4],
+            keySignature: song.keySignature || null
+        });
+    }
+
+    _handleSessionPlayState(isPlaying, currentTime) {
+        if (!this.sessionRecorder) return;
+        if (isPlaying) {
+            if (!this.sessionRecorder.sessionContext && this.game && this.game.song) {
+                this._prepareSessionRecorder();
+            }
+            this.sessionRecorder.startOrResume(currentTime, {
+                mode: this.game?.mode || "flow",
+                tempoMultiplier: this.game?.tempoMultiplier ?? 1.0,
+                isWaiting: Boolean(this.game && this.game.isWaiting)
+            });
+        } else {
+            this.sessionRecorder.pause(currentTime);
+        }
+    }
+
+    async _saveCompletedSessionRecording(summary) {
+        if (!this.sessionRecorder) return;
+        const noteEl = this.dom?.compRecordingNote;
+        const hasAudio = this.sessionRecorder.totalSamples > 0;
+
+        if (noteEl) {
+            noteEl.classList.remove("is-saved");
+            if (hasAudio) {
+                noteEl.textContent = "Saving last-session audio & timing telemetry for analysis...";
+                noteEl.style.display = "block";
+            } else {
+                noteEl.textContent = "Tip: Enable Mic while playing to auto-save your last completed session audio for analysis.";
+                noteEl.style.display = "block";
+            }
+        }
+
+        const activeDetector = this.mic?.polyDetector;
+        const profileVer = activeDetector?.profile?.version || null;
+        const saveRes = await this.sessionRecorder.finalizeAndSave(summary, {
+            tempoMultiplier: this.game?.tempoMultiplier ?? 1.0,
+            mode: this.game?.mode || "flow",
+            activeHands: this.game ? this.game.getActiveHands() : { left: true, right: true },
+            referenceAudioEnabled: Boolean(this.game?.referenceAudioEnabled),
+            backingAudioEnabled: Boolean(this.game?.backingAudioEnabled),
+            metronomeEnabled: Boolean(this.game?.metronomeEnabled),
+            micSensitivity: this.mic?._sensitivity ?? null,
+            ukuleleTuning: this.isUkuleleMode() ? (this.mic?.ukuleleTuning || "high-g") : null,
+            calibrationProfileVersion: profileVer,
+            scoreNotes: this.game ? this.game.getEvaluatorNotesSnapshot() : []
+        });
+
+        if (noteEl) {
+            if (saveRes && saveRes.saved) {
+                noteEl.classList.add("is-saved");
+                noteEl.textContent = `Last-session audio saved for analysis (${saveRes.durationSec}s · ${saveRes.sessionId}.wav)`;
+                noteEl.style.display = "block";
+            } else if (saveRes && saveRes.reason === "upload_error") {
+                noteEl.classList.remove("is-saved");
+                noteEl.textContent = "Could not reach local server to save session audio.";
+                noteEl.style.display = "block";
+            }
+        }
+    }
+
     handleSongComplete(summary) {
         if (!summary) return;
         if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+
+        // Persist last completed session's mic WAV + synchronized telemetry asynchronously
+        this._saveCompletedSessionRecording(summary);
 
         const isCurriculum = Boolean(this.activeCurriculumPartId);
         let result = null;
@@ -1515,12 +1639,30 @@ export class PianoApp {
 
         if (this.dom.compAccuracyVal) {
             this.dom.compAccuracyVal.textContent = `${Math.round(summary.accuracy || 0)}%`;
+            this.dom.compAccuracyVal.title =
+                "Accuracy = (Perfect + 0.85 × Early/Late) ÷ (Total Notes + 0.5 × Extra Detections). " +
+                "Perfect = within ±140 ms; Early/Late = ±140–280 ms; Missed = 0%; Extra/off-target detections add +0.5 to denominator.";
         }
         if (this.dom.compXpVal) {
             this.dom.compXpVal.textContent = `+${result.xpEarned} XP`;
         }
         if (this.dom.compTimingVal) {
-            this.dom.compTimingVal.textContent = `${summary.perfectCount || 0} Perfect · ${summary.goodCount || 0} Early/Late`;
+            const parts = [
+                `${summary.perfectCount || 0} Perfect`,
+                `${summary.goodCount || 0} Early/Late`
+            ];
+            if ((summary.missedCount || 0) > 0) {
+                parts.push(`${summary.missedCount} Missed`);
+            }
+            if ((summary.wrongCount || 0) > 0) {
+                parts.push(`${summary.wrongCount} Extra`);
+            }
+            this.dom.compTimingVal.textContent = parts.join(" · ");
+            this.dom.compTimingVal.title =
+                `Perfect (±140ms): ${summary.perfectCount || 0} · ` +
+                `Early/Late (±140–280ms): ${summary.goodCount || 0} · ` +
+                `Missed: ${summary.missedCount || 0} · ` +
+                `Extra/Off-target: ${summary.wrongCount || 0}`;
         }
         if (this.dom.compScoreVal) {
             this.dom.compScoreVal.textContent = (summary.score || 0).toLocaleString();
@@ -1769,6 +1911,7 @@ export class PianoApp {
         }
         this.game.setTempoMultiplier(1.0);
         this.game.loadSong(playableSong, options);
+        this._prepareSessionRecorder();
         this.updateHandToggleUI(this.game.getActiveHands());
 
         if (this.dom.tempoSlider) {
@@ -1847,8 +1990,9 @@ export class PianoApp {
                 this.dom.tunerNote.textContent = activeNotes.length > 4 ? `${label}…` : label;
                 this.dom.tunerCents.textContent = `${activeNotes.length} notes`;
             } else {
+                const posLabel = extra && extra.stringLabel ? `${extra.stringLabel} ` : "";
                 this.dom.tunerNote.textContent = `${name}${oct}`;
-                this.dom.tunerCents.textContent = `${sign}${Math.round(cents)}¢`;
+                this.dom.tunerCents.textContent = `${posLabel}${sign}${Math.round(cents)}¢`;
             }
             return;
         }
@@ -1889,7 +2033,21 @@ export class PianoApp {
         }
 
         const centsVal = Number.isFinite(result.centsOff) ? result.centsOff : (result.cents || 0);
-        this.updateTunerUI(result.midi, centsVal, result.confidence, activeNotes, { detectedChord });
+        const soloActive = activeNotes.length === 1 ? activeNotes[0] : null;
+        const detectedString = Number.isInteger(result.tunerNote?.detectedString)
+            ? result.tunerNote.detectedString
+            : (soloActive && Number.isInteger(soloActive.detectedString) ? soloActive.detectedString : null);
+        const detectedFret = Number.isInteger(result.tunerNote?.detectedFret)
+            ? result.tunerNote.detectedFret
+            : (soloActive && Number.isInteger(soloActive.detectedFret) ? soloActive.detectedFret : null);
+        const stringLabel = result.tunerNote?.stringLabel || soloActive?.stringLabel || null;
+
+        this.updateTunerUI(result.midi, centsVal, result.confidence, activeNotes, {
+            detectedChord,
+            detectedString,
+            detectedFret,
+            stringLabel
+        });
 
         if (this.game && typeof this.game.setTunerState === "function") {
             this.game.setTunerState({
@@ -1899,15 +2057,18 @@ export class PianoApp {
                 cents: centsVal,
                 confidence: result.confidence || 0,
                 detectedChord,
+                detectedString,
+                detectedFret,
+                stringLabel,
                 activeNotes
             });
         }
 
         if (Array.isArray(result.onsetNotes) && result.onsetNotes.length > 0) {
             const onsetMidis = result.onsetNotes.map((n) => n.midi);
-            this.game.handleUserInputNotes(onsetMidis, true);
+            this.game.handleUserInputNotes(onsetMidis, true, { noteDetails: result.onsetNotes });
         } else if (result.isNewNoteOn && result.midi) {
-            this.game.handleUserInputNote(result.midi, true);
+            this.game.handleUserInputNote(result.midi, true, soloActive);
         }
     }
 
@@ -2489,7 +2650,11 @@ export class PianoApp {
                 const mapped = UKULELE_KEY_MAP[e.code];
                 this.ukuleleSynth.init();
                 this.ukuleleSynth.playNote(mapped.midi, 0.55, 0.85, mapped);
-                this.game.handleUserInputNote(mapped.midi, true);
+                this.game.handleUserInputNote(mapped.midi, true, {
+                    string: mapped.string,
+                    fret: mapped.fret,
+                    explicitPosition: true
+                });
             }
         });
     }

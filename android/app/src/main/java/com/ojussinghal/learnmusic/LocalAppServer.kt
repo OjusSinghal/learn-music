@@ -105,11 +105,13 @@ class LocalAppServer(
                 }
 
                 val pathOnly = rawTarget.substringBefore('?')
+                val rawQuery = rawTarget.substringAfter('?', "")
                 val decodedPath = try {
                     URLDecoder.decode(pathOnly, "UTF-8")
                 } catch (_: Exception) {
                     pathOnly
                 }
+                val queryParams = parseQueryParams(rawQuery)
 
                 if (method == "OPTIONS") {
                     writeResponse(output, 200, "OK", "text/plain; charset=utf-8", ByteArray(0))
@@ -117,11 +119,11 @@ class LocalAppServer(
                 }
 
                 when (method) {
-                    "GET", "HEAD" -> handleGet(decodedPath, headers, output, headOnly = method == "HEAD")
+                    "GET", "HEAD" -> handleGet(decodedPath, queryParams, headers, output, headOnly = method == "HEAD")
                     "POST" -> {
                         val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
                         val body = readExactBytes(input, contentLength)
-                        handlePost(decodedPath, body, output)
+                        handlePost(decodedPath, queryParams, body, output)
                     }
                     else -> writeJson(output, 405, JSONObject().put("error", "Method not allowed"))
                 }
@@ -133,6 +135,7 @@ class LocalAppServer(
 
     private fun handleGet(
         path: String,
+        queryParams: Map<String, String>,
         headers: Map<String, String>,
         output: BufferedOutputStream,
         headOnly: Boolean
@@ -219,6 +222,38 @@ class LocalAppServer(
                 }
                 return
             }
+            path == "/api/sessions/recordings" -> {
+                val instFilter = queryParams["instrument"]?.takeIf { it == "piano" || it == "ukulele" }
+                writeJson(output, 200, dataStore.listSessionRecordings(instFilter), headOnly)
+                return
+            }
+            path.startsWith("/api/sessions/recordings/") -> {
+                val rel = path.removePrefix("/api/sessions/recordings/").trim('/')
+                val segs = rel.split("/")
+                if (segs.size == 2 && (segs[0] == "piano" || segs[0] == "ukulele") && segs[1].endsWith(".json")) {
+                    val meta = dataStore.getSessionRecordingMeta(segs[0], segs[1].removeSuffix(".json"))
+                    if (meta != null) {
+                        writeJson(output, 200, meta, headOnly)
+                        return
+                    }
+                }
+                writeJson(output, 404, JSONObject().put("error", "Session recording metadata not found"), headOnly)
+                return
+            }
+            path.startsWith("/session_recordings/") -> {
+                val rel = path.removePrefix("/session_recordings/").trim('/')
+                val segs = rel.split("/")
+                if (segs.size == 2 && (segs[0] == "piano" || segs[0] == "ukulele")) {
+                    val wav = dataStore.getSessionRecordingWavFile(segs[0], segs[1])
+                    if (wav != null) {
+                        val mime = if (segs[1].endsWith(".json")) "application/json; charset=utf-8" else "audio/wav"
+                        serveFileWithRange(wav, mime, headers, output, headOnly)
+                        return
+                    }
+                }
+                writeJson(output, 404, JSONObject().put("error", "Session recording not found"), headOnly)
+                return
+            }
         }
 
         // Static web assets from APK assets/www/
@@ -243,7 +278,12 @@ class LocalAppServer(
         )
     }
 
-    private fun handlePost(path: String, body: ByteArray, output: BufferedOutputStream) {
+    private fun handlePost(
+        path: String,
+        queryParams: Map<String, String>,
+        body: ByteArray,
+        output: BufferedOutputStream
+    ) {
         try {
             when (path) {
                 "/api/parse-midi" -> {
@@ -286,6 +326,15 @@ class LocalAppServer(
                 }
                 "/api/dataset/ukulele/reset" -> {
                     writeJson(output, 200, dataStore.resetDataset("ukulele"))
+                }
+                "/api/sessions/recording/audio" -> {
+                    val inst = queryParams["instrument"] ?: "piano"
+                    val sid = queryParams["sessionId"] ?: "session"
+                    writeJson(output, 200, dataStore.saveSessionRecordingAudio(inst, sid, body))
+                }
+                "/api/sessions/recording/meta" -> {
+                    val data = JSONObject(body.toString(Charsets.UTF_8))
+                    writeJson(output, 200, dataStore.saveSessionRecordingMeta(data))
                 }
                 else -> writeJson(output, 404, JSONObject().put("error", "Unknown endpoint: $path"))
             }
@@ -433,8 +482,25 @@ class LocalAppServer(
         return if (offset == length) out else out.copyOf(offset)
     }
 
+    private fun parseQueryParams(rawQuery: String): Map<String, String> {
+        if (rawQuery.isEmpty()) return emptyMap()
+        val out = HashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val idx = pair.indexOf('=')
+            val k = if (idx >= 0) pair.substring(0, idx) else pair
+            val v = if (idx >= 0) pair.substring(idx + 1) else ""
+            try {
+                out[URLDecoder.decode(k, "UTF-8")] = URLDecoder.decode(v, "UTF-8")
+            } catch (_: Exception) {
+                out[k] = v
+            }
+        }
+        return out
+    }
+
     companion object {
-        private const val MAX_BODY_BYTES = 25 * 1024 * 1024 // 25 MB
+        private const val MAX_BODY_BYTES = 50 * 1024 * 1024 // 50 MB
 
         fun guessMimeType(path: String): String {
             val lower = path.lowercase()

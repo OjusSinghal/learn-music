@@ -26,7 +26,7 @@ run_js_module() {
 }
 
 echo "=== [1/5] Compiling Python files & Auditing Static Aesthetic / DOM / Docs Invariants ==="
-python3 -m py_compile "$APP_DIR/server.py" "$APP_DIR/scripts/calibrate_and_benchmark.py" "$APP_DIR/scripts/calibrate_ukulele.py"
+python3 -m py_compile "$APP_DIR/server.py" "$APP_DIR/scripts/calibrate_and_benchmark.py" "$APP_DIR/scripts/calibrate_ukulele.py" "$APP_DIR/scripts/analyze_session.py"
 for sh in "$APP_DIR/scripts/macos/launch.sh" "$APP_DIR/scripts/macos/build_app.sh"; do
   [ -x "$sh" ] || { echo "FAIL: $sh missing or not executable" >&2; exit 1; }
   bash -n "$sh"
@@ -91,8 +91,8 @@ app_ids = set(re.findall(r'getElementById\(\s*"([^"]+)"\s*\)', app_js_text))
 missing_ids = sorted(app_ids - html_ids)
 if missing_ids:
     raise RuntimeError(f"js/app.js references missing DOM IDs in index.html: {missing_ids}")
-if len(app_ids) < 163:
-    raise RuntimeError(f"Expected at least 163 getElementById bindings in js/app.js, found {len(app_ids)}")
+if len(app_ids) < 164:
+    raise RuntimeError(f"Expected at least 164 getElementById bindings in js/app.js, found {len(app_ids)}")
 
 VOID_TAGS = {
     "area", "base", "br", "col", "embed", "hr", "img",
@@ -229,13 +229,14 @@ required = [
     str(app_dir / "js" / "audio" / "ukulele_synth.js"),
     str(app_dir / "js" / "audio" / "ukulele_detector.js"),
     str(app_dir / "js" / "audio" / "ukulele_profile.js"),
+    str(app_dir / "js" / "audio" / "session_recorder.js"),
     str(app_dir / "js" / "trainer" / "ukulele_curriculum.js"),
 ]
 for req in required:
     if req not in js_files:
         raise RuntimeError(f"Missing required ES module: {req}")
-if len(js_files) < 36:
-    raise RuntimeError(f"Expected at least 36 ES modules under js/, found {len(js_files)}")
+if len(js_files) < 37:
+    raise RuntimeError(f"Expected at least 37 ES modules under js/, found {len(js_files)}")
 
 out_json.write_text("export const ALL_JS_MODULES = " + json.dumps(js_files) + ";\n", encoding="utf-8")
 PYEOF
@@ -358,6 +359,8 @@ for fname, truth in cases:
 uku_samples_dir = app_dir / "audio_dataset" / "ukulele" / "samples"
 uku_cases = [
     ("uku_step_01_silence.wav", [], None),
+    ("uku_step_02_open_g4.wav", [67], None),
+    ("uku_step_04_open_e4.wav", [64], None),
     ("uku_step_05_open_a4.wav", [69], None),
     ("uku_step_08_fret_fs4.wav", [66], None),
     ("uku_step_12_fret_d5.wav", [74], None),
@@ -365,6 +368,9 @@ uku_cases = [
     ("uku_step_23_chord_f.wav", [60, 65, 69], "F"),
     ("uku_step_25_chord_g7.wav", [62, 65, 67, 71], "G7"),
     ("uku_step_28_chord_d.wav", [62, 66, 69], "D"),
+    ("uku_step_29_e_fret3_g4.wav", [67], None),
+    ("uku_step_30_g_fret2_a4.wav", [69], None),
+    ("uku_step_31_c_fret4_e4.wav", [64], None),
 ]
 uku_fixtures = []
 if uku_samples_dir.exists():
@@ -451,8 +457,11 @@ import {
     getUkuleleCurriculumSongById
 } from "${IMPORT_PREFIX}/js/ukulele/curriculum.js";
 import { UkuleleTabRenderer } from "${IMPORT_PREFIX}/js/ukulele/renderer.js";
+import { UkuleleFretboard } from "${IMPORT_PREFIX}/js/ukulele/fretboard.js";
 import { UkuleleSynthesizer } from "${IMPORT_PREFIX}/js/audio/ukulele_synth.js";
 import { UkulelePolyphonicDetector, identifyUkuleleChord } from "${IMPORT_PREFIX}/js/audio/ukulele_detector.js";
+import { PracticeSessionRecorder, sanitizeSessionId } from "${IMPORT_PREFIX}/js/audio/session_recorder.js";
+import { UKULELE_TRAINING_CURRICULUM } from "${IMPORT_PREFIX}/js/trainer/ukulele_curriculum.js";
 EOF
 cat << 'EOF' >> "$TMP_DIR/regression_suite.mjs"
 
@@ -1359,16 +1368,33 @@ if (UKU_FIXTURES.length > 0) {
         const f32 = new Float32Array(ufx.pcm16.length);
         for (let i = 0; i < ufx.pcm16.length; i++) f32[i] = ufx.pcm16[i] / 32768.0;
         let firstOnset = null;
+        let firstOnsetNotes = null;
         for (let pos = 0; pos + 4096 <= f32.length; pos += 1024) {
             const nowMs = ((pos + 4096) / ufx.sr) * 1000.0;
             const r = ukuDet.detect(f32.subarray(pos, pos + 4096), { nowMs });
             if (r.onsetMidis && r.onsetMidis.length > 0 && !firstOnset) {
                 firstOnset = [...r.onsetMidis].sort((a, b) => a - b);
+                firstOnsetNotes = r.onsetNotes || [];
             }
         }
         const got = firstOnset || [];
         if (JSON.stringify(got) !== JSON.stringify(ufx.truth)) {
             throw new Error(`Ukulele real-WAV fixture ${ufx.fname} failed: got=${JSON.stringify(got)}, expected=${JSON.stringify(ufx.truth)}`);
+        }
+        const expectedStringPosByWav = {
+            "uku_step_02_open_g4.wav": { midi: 67, str: 3, fret: 0, label: "G·O" },
+            "uku_step_29_e_fret3_g4.wav": { midi: 67, str: 1, fret: 3, label: "E·f3" },
+            "uku_step_05_open_a4.wav": { midi: 69, str: 0, fret: 0, label: "A·O" },
+            "uku_step_30_g_fret2_a4.wav": { midi: 69, str: 3, fret: 2, label: "G·f2" },
+            "uku_step_04_open_e4.wav": { midi: 64, str: 1, fret: 0, label: "E·O" },
+            "uku_step_31_c_fret4_e4.wav": { midi: 64, str: 2, fret: 4, label: "C·f4" }
+        };
+        if (expectedStringPosByWav[ufx.fname]) {
+            const expPos = expectedStringPosByWav[ufx.fname];
+            const spNote = (firstOnsetNotes || []).find((n) => n.midi === expPos.midi);
+            if (!spNote || spNote.detectedString !== expPos.str || spNote.detectedFret !== expPos.fret || spNote.stringLabel !== expPos.label) {
+                throw new Error(`Real WAV ${ufx.fname} misclassified string position on Frame 1: ${JSON.stringify(spNote)} vs ${JSON.stringify(expPos)}`);
+            }
         }
         if (ufx.chordSymbol) {
             const sym = identifyUkuleleChord(got);
@@ -1378,7 +1404,104 @@ if (UKU_FIXTURES.length > 0) {
         }
     }
 }
-print(`PASS UkulelePolyphonicDetector DSP (Silence=0 FP, A4+6.5c Tuner, Unified Staggered C Strum, ${UKU_FIXTURES.length}/${UKU_FIXTURES.length} Real Ukulele WAV Fixtures).`);
+// 11c-2. Same-Pitch String Disambiguation (E-string Fret 3 vs Open G4), Trainer Steps 29-31, Fretboard & Evaluator
+if (UKULELE_TRAINING_CURRICULUM.length !== 31 || !UKULELE_TRAINING_CURRICULUM.some((s) => s.id === "uku_step_29_e_fret3_g4")) {
+    throw new Error(`Expected 31 Ukulele Trainer steps including uku_step_29_e_fret3_g4, got ${UKULELE_TRAINING_CURRICULUM.length}`);
+}
+ukuDet.resetState();
+const fG4 = 392.0;
+const bEf3 = 0.00075;
+const ef3Pcm = new Float32Array(Math.floor(srUku * 0.45));
+for (let i = 0; i < ef3Pcm.length; i++) {
+    const t = i / srUku;
+    const env = Math.min(1, t / 0.005) * Math.exp(-t * 2.4);
+    ef3Pcm[i] = env * (
+        0.24 * Math.sin(2 * Math.PI * fG4 * t) +
+        0.032 * Math.sin(2 * Math.PI * 2 * fG4 * Math.sqrt(1 + 4 * bEf3) * t) +
+        0.004 * Math.sin(2 * Math.PI * 3 * fG4 * Math.sqrt(1 + 9 * bEf3) * t) +
+        0.006 * Math.sin(2 * Math.PI * 4 * fG4 * Math.sqrt(1 + 16 * bEf3) * t)
+    );
+}
+let ef3OnsetNote = null;
+for (let pos = 0; pos + 4096 <= ef3Pcm.length; pos += 1024) {
+    const r = ukuDet.detect(ef3Pcm.subarray(pos, pos + 4096), { nowMs: 2000 + ((pos + 4096) / srUku) * 1000, expectedMidis: [67], isChordExpected: false });
+    if (r.onsetNotes && r.onsetNotes.length > 0 && !ef3OnsetNote) {
+        ef3OnsetNote = r.onsetNotes.find((n) => n.midi === 67) || null;
+    }
+}
+if (!ef3OnsetNote || ef3OnsetNote.detectedString !== 1 || ef3OnsetNote.detectedFret !== 3 || ef3OnsetNote.stringLabel !== "E·f3") {
+    throw new Error(`Synthetic E-string fret 3 misclassified: ${JSON.stringify(ef3OnsetNote)}`);
+}
+const makeMockEl = () => {
+    const classes = new Set();
+    return {
+        style: { setProperty() {}, removeProperty() {} },
+        dataset: {},
+        innerHTML: "",
+        textContent: "",
+        children: [],
+        classList: {
+            add: (...c) => c.forEach((x) => classes.add(x)),
+            remove: (...c) => c.forEach((x) => classes.delete(x)),
+            toggle: (c, f) => { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+            contains: (c) => classes.has(c)
+        },
+        setAttribute() {},
+        appendChild(ch) { this.children.push(ch); return ch; },
+        addEventListener() {}
+    };
+};
+globalThis.document = {
+    createElement: () => makeMockEl()
+};
+const testFretboard = new UkuleleFretboard(makeMockEl());
+testFretboard.pressKey(67, null, "playing", { string: 1, fret: 3 });
+if (!testFretboard.activeCells.has("1:3") || testFretboard.activeCells.has("3:0")) {
+    throw new Error("UkuleleFretboard.pressKey(67, null, 'playing', {string:1, fret:3}) lit wrong string cell");
+}
+testFretboard.setTunerState({ active: true, midi: 67, cents: 0, detectedString: 1, detectedFret: 3, stringLabel: "E·f3" });
+if (testFretboard.tunerDotElements[3]?.classList.contains("in-tune") || testFretboard.tunerDotElements[3]?.classList.contains("off-tune")) {
+    throw new Error("UkuleleFretboard.setTunerState lit Open G4 nut dot on fretted E-string fret 3");
+}
+testFretboard.setTunerState({ active: true, midi: 67, cents: 0, detectedString: 3, detectedFret: 0, stringLabel: "G·O" });
+if (!testFretboard.tunerDotElements[3]?.classList.contains("in-tune")) {
+    throw new Error("UkuleleFretboard.setTunerState did not light Open G4 nut dot on Open G4");
+}
+const evStrPos = new NoteEvaluator({ mode: "flow" });
+evStrPos.loadSong({
+    id: "str_pos_test",
+    instrument: "ukulele",
+    bpm: 100,
+    notes: [
+        { pitch: 67, time: 0.0, duration: 0.7, string: 1, fret: 3, hand: "right", lane: "melody" },
+        { pitch: 67, time: 1.0, duration: 0.7, string: 3, fret: 0, hand: "right", lane: "melody" }
+    ]
+});
+const wrongOpenOnEf3 = evStrPos.evaluatePlayedNotes([67], 0.0, {
+    67: { detectedString: 3, detectedFret: 0, stringConfidence: 0.96, stringCalibrated: true, explicitPosition: false }
+});
+if (!wrongOpenOnEf3 || wrongOpenOnEf3.results[0].status !== "WRONG NOTE") {
+    throw new Error(`Calibrated Open G4 should not satisfy E-string fret 3 solo target: ${JSON.stringify(wrongOpenOnEf3)}`);
+}
+const rightEf3 = evStrPos.evaluatePlayedNotes([67], 0.02, {
+    67: { detectedString: 1, detectedFret: 3, stringConfidence: 0.96, stringCalibrated: true, explicitPosition: false }
+});
+if (!rightEf3 || rightEf3.results[0].status !== "PERFECT") {
+    throw new Error(`Calibrated E-string fret 3 did not satisfy E-string fret 3 solo target: ${JSON.stringify(rightEf3)}`);
+}
+const wrongClickEf3OnOpenG = evStrPos.evaluatePlayedNotes([67], 1.01, {
+    67: { string: 1, fret: 3, explicitPosition: true }
+});
+if (!wrongClickEf3OnOpenG || wrongClickEf3OnOpenG.results[0].status !== "WRONG NOTE") {
+    throw new Error(`Explicit E-string fret 3 click should not satisfy Open G4 target: ${JSON.stringify(wrongClickEf3OnOpenG)}`);
+}
+const rightOpenG = evStrPos.evaluatePlayedNotes([67], 1.03, {
+    67: { string: 3, fret: 0, explicitPosition: true }
+});
+if (!rightOpenG || rightOpenG.results[0].status !== "PERFECT") {
+    throw new Error(`Explicit Open G4 click did not satisfy Open G4 target: ${JSON.stringify(rightOpenG)}`);
+}
+print(`PASS UkulelePolyphonicDetector DSP (Silence=0 FP, A4+6.5c Tuner, Unified Staggered C Strum, E·f3 vs G·O String Classifier, Fretboard/Evaluator String Routing, ${UKU_FIXTURES.length}/${UKU_FIXTURES.length} Real Ukulele WAV Fixtures).`);
 
 // 11d. GameEngine Piano <-> Ukulele Hot-Swap, Unison F Chord, Ukulele Headphone Split & UkuleleTabRenderer
 const ukuSynth = new UkuleleSynthesizer(testSynth);
@@ -1472,6 +1595,23 @@ if (pmUku.getSongProgress("wise_men_say").bestAccuracy !== 91 || pmPianoReload.g
     throw new Error("Piano and Ukulele song progress collided on wise_men_say");
 }
 print("PASS ProgressManager Piano vs Ukulele Isolation & Ukulele Ranks verification.");
+
+// 11f. PracticeSessionRecorder gapless WAV encoding & telemetry verification
+if (sanitizeSessionId("../bad/id?x=1") !== "bad_id_x_1") {
+    throw new Error("PracticeSessionRecorder sanitizeSessionId failed path traversal check");
+}
+const sRec = new PracticeSessionRecorder();
+sRec.beginSession({ instrument: "ukulele", sessionType: "lesson_part", sessionId: "uku_l1_1_p1", pieceTitle: "Four Strings Awake", bpm: 68 });
+sRec.startOrResume(-2.0, { mode: "flow" });
+sRec.pushAudioFrame(new Float32Array(4096).fill(0.15), { sampleRate: 48000, hopSize: 1024, usingWorklet: true, rms: 0.15 }, { currentTime: 0.02, isWaiting: false });
+sRec.pushAudioFrame(new Float32Array(4096).fill(0.10), { sampleRate: 48000, hopSize: 1024, usingWorklet: true, rms: 0.10 }, { currentTime: 0.04, isWaiting: false });
+sRec.recordEvaluatorEvent({ kind: "hit", status: "PERFECT", playedMidi: 67, noteIndex: 0, notePitch: 67, noteTime: 0.0, deltaMs: 20, songTimeSec: 0.02 });
+sRec.pause(0.10);
+const sBuilt = sRec.buildPayload({ accuracy: 100, perfectCount: 1, goodCount: 0, missedCount: 0, wrongCount: 0, totalActiveNotes: 1 });
+if (!sBuilt || sBuilt.telemetry.audio.numSamples !== 5120 || sBuilt.wavBuffer.byteLength !== 44 + 5120 * 2) {
+    throw new Error("PracticeSessionRecorder WAV payload mismatch");
+}
+print("PASS PracticeSessionRecorder gapless 16-bit PCM WAV & synchronized telemetry verification.");
 EOF
 run_js_module "$TMP_DIR/regression_suite.mjs"
 
@@ -1485,8 +1625,10 @@ routes = [
     "/style.css",
     "/api/dataset/summary",
     "/api/dataset/ukulele/summary",
+    "/api/sessions/recordings",
     "/api/songs",
     "/js/app.js",
+    "/js/audio/session_recorder.js",
     "/js/curriculum/index.js",
     "/js/curriculum/levels_1_to_4.js",
     "/js/curriculum/levels_5_to_9.js",

@@ -1485,7 +1485,136 @@
       "file_size_bytes": 237612,
       "saved_at": "2026-12-01T13:44:02Z",
       "audio_url": "/audio_dataset/ukulele/samples/uku_step_28_chord_d.wav"
+    },
+    {
+      "id": "uku_step_29_e_fret3_g4",
+      "instrument": "ukulele",
+      "stepIndex": 28,
+      "category": "string_positions",
+      "categoryLabel": "Same-Pitch String Positions",
+      "title": "Same-Pitch G4: E-String, Fret 3",
+      "targetNotes": [
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 1,
+          "fret": 3,
+          "finger": 3,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        3,
+        -1
+      ],
+      "expectedMidis": [
+        67
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 2.13,
+      "sampleRate": 48000,
+      "rms": 0.045,
+      "dominantFreq": 381.9,
+      "detectedMidi": 67,
+      "detectedNote": "G4",
+      "detectedKey61": 32,
+      "filename": "uku_step_29_e_fret3_g4.wav",
+      "timestamp": "2026-12-01T18:21:37.639Z",
+      "savedAt": "2026-12-01T18:21:37.639Z",
+      "file_size_bytes": 204844,
+      "saved_at": "2026-12-01T18:21:37Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_29_e_fret3_g4.wav"
+    },
+    {
+      "id": "uku_step_30_g_fret2_a4",
+      "instrument": "ukulele",
+      "stepIndex": 29,
+      "category": "string_positions",
+      "categoryLabel": "Same-Pitch String Positions",
+      "title": "Same-Pitch A4: G-String, Fret 2",
+      "targetNotes": [
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 3,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        2,
+        -1,
+        -1,
+        -1
+      ],
+      "expectedMidis": [
+        69
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 2.13,
+      "sampleRate": 48000,
+      "rms": 0.026,
+      "dominantFreq": 89.2,
+      "detectedMidi": 41,
+      "detectedNote": "F2",
+      "detectedKey61": 6,
+      "filename": "uku_step_30_g_fret2_a4.wav",
+      "timestamp": "2026-12-01T18:22:33.020Z",
+      "savedAt": "2026-12-01T18:22:33.021Z",
+      "file_size_bytes": 204844,
+      "saved_at": "2026-12-01T18:22:33Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_30_g_fret2_a4.wav"
+    },
+    {
+      "id": "uku_step_31_c_fret4_e4",
+      "instrument": "ukulele",
+      "stepIndex": 30,
+      "category": "string_positions",
+      "categoryLabel": "Same-Pitch String Positions",
+      "title": "Same-Pitch E4: C-String, Fret 4",
+      "targetNotes": [
+        {
+          "midi": 64,
+          "name": "E4",
+          "freq": 329.63,
+          "string": 2,
+          "fret": 4,
+          "finger": 4,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        4,
+        -1,
+        -1
+      ],
+      "expectedMidis": [
+        64
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 2.13,
+      "sampleRate": 48000,
+      "rms": 0.04,
+      "dominantFreq": 333.7,
+      "detectedMidi": 64,
+      "detectedNote": "E4",
+      "detectedKey61": 29,
+      "filename": "uku_step_31_c_fret4_e4.wav",
+      "timestamp": "2026-12-01T18:23:48.666Z",
+      "savedAt": "2026-12-01T18:23:48.666Z",
+      "file_size_bytes": 204844,
+      "saved_at": "2026-12-01T18:23:48Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_31_c_fret4_e4.wav"
     }
   ],
-  "updated_at": "2026-12-01T13:44:02Z"
+  "updated_at": "2026-12-01T18:23:48Z"
 }

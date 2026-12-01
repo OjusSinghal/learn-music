@@ -15,5 +15,7 @@ android/.idea/
 *.iml
 *.jks
 *.keystore
+session_recordings/
+
 
 

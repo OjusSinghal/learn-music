@@ -97,6 +97,13 @@ UKULELE_STEPS = [
     {"id": "uku_step_28_chord_d", "category": "chords", "expectedMidis": [62, 66, 69], "targetFrets": [2, 2, 2, 0], "strumType": "down_strum", "chordSymbol": "D"},
 ]
 
+# Optional Same-Pitch String-Position Discrimination steps (Steps 29-31 in js/trainer/ukulele_curriculum.js)
+STRING_POSITION_STEPS = [
+    {"id": "uku_step_29_e_fret3_g4", "midi": 67, "string": 1, "fret": 3, "label": "E·f3"},
+    {"id": "uku_step_30_g_fret2_a4", "midi": 69, "string": 3, "fret": 2, "label": "G·f2"},
+    {"id": "uku_step_31_c_fret4_e4", "midi": 64, "string": 2, "fret": 4, "label": "C·f4"},
+]
+
 OPEN_CHORD_ORDER_HIGH_G = [67, 60, 64, 69]  # [G4, C4, E4, A4]
 
 
@@ -580,6 +587,204 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
     }
 
 
+def extract_string_position_signature(samples, sr, midi, silence_profile, string_idx, fret, label, source="measured"):
+    """
+    Extracts a pluck-dynamics-resilient acoustic signature for a specific (string, fret)
+    producing `midi` (used to distinguish same-pitch positions such as Open G4 vs E-fret-3).
+    """
+    frames = []
+    for start in range(0, len(samples) - WIN_SIZE, HOP_SIZE):
+        frame = samples[start : start + WIN_SIZE]
+        rr = compute_rms(frame)
+        wr = compute_win_rms(frame)
+        if wr >= rr * 0.78:
+            frames.append((wr, start, frame))
+    if not frames:
+        return None
+
+    peak_wr = max(f[0] for f in frames)
+    rms_floor = max(silence_profile.get("recommendedRmsGate", 0.0055) * 1.6, peak_wr * 0.28)
+    above = [f for f in frames if f[0] >= rms_floor]
+    steady = above[1:11] if len(above) > 3 else above[:8]
+    if not steady:
+        steady = sorted(frames, key=lambda x: x[0], reverse=True)[:6]
+
+    bin_hz = sr / float(FFT_SIZE)
+    f0_ideal = midi_to_freq(midi)
+    f1_lo = max(2, int(math.floor(f0_ideal * (2.0 ** (-45.0 / 1200.0)) / bin_hz)))
+    f1_hi = min(FFT_SIZE // 2 - 2, int(math.ceil(f0_ideal * (2.0 ** (50.0 / 1200.0)) / bin_hz)))
+
+    r2_list, r3_list, r4_list, b_list = [], [], [], []
+
+    for _, _, frame in steady:
+        mag = rfft_magnitude(frame)
+        clean = subtract_noise_spectrum(mag, sr, silence_profile, hpf_hz=180.0, over_sub=1.75)
+
+        best_k1 = -1
+        best_p1 = 0.0
+        for k in range(f1_lo, f1_hi + 1):
+            if clean[k] > best_p1 and clean[k] >= clean[k - 1] and clean[k] >= clean[k + 1]:
+                best_p1 = clean[k]
+                best_k1 = k
+        if best_k1 <= 1 or best_p1 < 4.0:
+            continue
+
+        s0, s1, s2 = clean[best_k1 - 1], clean[best_k1], clean[best_k1 + 1]
+        denom = s0 - 2.0 * s1 + s2
+        delta = (0.5 * (s0 - s2)) / denom if abs(denom) > 1e-9 else 0.0
+        f1 = (best_k1 + max(-0.5, min(0.5, delta))) * bin_hz
+
+        h_peaks = [best_p1]
+        b_num = 0.0
+        b_den = 0.0
+        for h in (2, 3, 4):
+            fh_nom = h * f1
+            if fh_nom >= 8200.0 or fh_nom >= sr * 0.45:
+                h_peaks.append(0.0)
+                continue
+            k_lo = max(2, int(math.floor(fh_nom * (2.0 ** (-30.0 / 1200.0)) / bin_hz)))
+            k_hi = min(FFT_SIZE // 2 - 2, int(math.ceil(fh_nom * (2.0 ** (55.0 / 1200.0)) / bin_hz)))
+            bk = -1
+            bp = 0.0
+            for k in range(k_lo, k_hi + 1):
+                if clean[k] > bp and clean[k] >= clean[k - 1] and clean[k] >= clean[k + 1]:
+                    bp = clean[k]
+                    bk = k
+            h_peaks.append(bp)
+            if bk > 1 and bp > best_p1 * 0.025:
+                hs0, hs1, hs2 = clean[bk - 1], clean[bk], clean[bk + 1]
+                hden = hs0 - 2.0 * hs1 + hs2
+                hd = (0.5 * (hs0 - hs2)) / hden if abs(hden) > 1e-9 else 0.0
+                fh_meas = (bk + max(-0.5, min(0.5, hd))) * bin_hz
+                ratio = fh_meas / (h * f1)
+                bh = max(0.0, min(0.0012, (ratio * ratio - 1.0) / float(h * h - 1)))
+                w_b = bp * float(h * h - 1)
+                b_num += w_b * bh
+                b_den += w_b
+
+        r2_list.append(h_peaks[1] / best_p1)
+        r3_list.append(h_peaks[2] / best_p1)
+        r4_list.append(h_peaks[3] / best_p1)
+        if b_den > 0.0:
+            b_list.append(max(0.00005, min(0.00090, b_num / b_den)))
+
+    if not r2_list:
+        return None
+
+    def _med(vals, default=0.0):
+        if not vals:
+            return default
+        s = sorted(vals)
+        return s[len(s) // 2]
+
+    r2 = _med(r2_list, 0.15)
+    r3 = _med(r3_list, 0.05)
+    r4 = _med(r4_list, 0.02)
+    b_val = _med(b_list, 0.00020)
+
+    return {
+        "string": int(string_idx),
+        "fret": int(fret),
+        "label": label,
+        "r2": round(r2, 4),
+        "r3": round(r3, 4),
+        "r4": round(r4, 4),
+        "logR2": round(math.log(r2 + 0.015), 4),
+        "logR3": round(math.log(r3 + 0.015), 4),
+        "logR4": round(math.log(r4 + 0.015), 4),
+        "h3ToH2Log": round(math.log((r3 + 0.015) / (r2 + 0.015)), 4),
+        "inharmonicityB": round(b_val, 6),
+        "source": source,
+    }
+
+
+def _extrapolate_fretted_sig(neighbor_sigs, string_idx, fret, label, b_scale=1.18):
+    valid = [s for s in neighbor_sigs if s is not None]
+    if not valid:
+        return None
+    r2 = sum(s["r2"] for s in valid) / len(valid)
+    r3 = sum(s["r3"] for s in valid) / len(valid)
+    r4 = sum(s["r4"] for s in valid) / len(valid)
+    b_val = min(0.00085, max(0.00010, (sum(s["inharmonicityB"] for s in valid) / len(valid)) * b_scale))
+    return {
+        "string": int(string_idx),
+        "fret": int(fret),
+        "label": label,
+        "r2": round(r2, 4),
+        "r3": round(r3, 4),
+        "r4": round(r4, 4),
+        "logR2": round(math.log(r2 + 0.015), 4),
+        "logR3": round(math.log(r3 + 0.015), 4),
+        "logR4": round(math.log(r4 + 0.015), 4),
+        "h3ToH2Log": round(math.log((r3 + 0.015) / (r2 + 0.015)), 4),
+        "inharmonicityB": round(b_val, 6),
+        "source": "physics_extrapolated",
+    }
+
+
+def build_string_position_profiles(wav_cache, silence_profile):
+    """
+    Builds acoustic string/fret classifiers for High-G same-pitch pairs:
+      - MIDI 67 (G4): Open G (string 3, fret 0) vs E-string Fret 3 (string 1, fret 3)
+      - MIDI 69 (A4): Open A (string 0, fret 0) vs G-string Fret 2 (string 3, fret 2)
+      - MIDI 64 (E4): Open E (string 1, fret 0) vs C-string Fret 4 (string 2, fret 4)
+    Uses exact recorded Steps 29-31 when available (`calibrated: True`), and falls back
+    to neighboring frets measured on the same physical string (`calibrated: False`).
+    """
+    def _sig_from(step_id, midi, s_idx, fr, lbl):
+        if step_id not in wav_cache:
+            return None
+        pcm, sr = wav_cache[step_id]
+        return extract_string_position_signature(pcm, sr, midi, silence_profile, s_idx, fr, lbl, source="measured")
+
+    profiles = {}
+
+    g_open = _sig_from("uku_step_02_open_g4", 67, 3, 0, "G·O")
+    e_f3 = _sig_from("uku_step_29_e_fret3_g4", 67, 1, 3, "E·f3")
+    e_f3_measured = e_f3 is not None
+    if not e_f3:
+        e_f1 = _sig_from("uku_step_07_fret_f4", 65, 1, 1, "E·f1")
+        e_f2 = _sig_from("uku_step_08_fret_fs4", 66, 1, 2, "E·f2")
+        e_f3 = _extrapolate_fretted_sig([e_f1, e_f2], 1, 3, "E·f3", b_scale=1.22)
+    if g_open and e_f3:
+        profiles["67"] = {
+            "midi": 67,
+            "note": "G4",
+            "calibrated": bool(e_f3_measured),
+            "positions": [g_open, e_f3],
+        }
+
+    a_open = _sig_from("uku_step_05_open_a4", 69, 0, 0, "A·O")
+    g_f2 = _sig_from("uku_step_30_g_fret2_a4", 69, 3, 2, "G·f2")
+    g_f2_measured = g_f2 is not None
+    if not g_f2:
+        g_f3 = _sig_from("uku_step_09_fret_bb4", 70, 3, 3, "G·f3")
+        g_f2 = _extrapolate_fretted_sig([g_f3], 3, 2, "G·f2", b_scale=0.88)
+    if a_open and g_f2:
+        profiles["69"] = {
+            "midi": 69,
+            "note": "A4",
+            "calibrated": bool(g_f2_measured),
+            "positions": [a_open, g_f2],
+        }
+
+    e_open = _sig_from("uku_step_04_open_e4", 64, 1, 0, "E·O")
+    c_f4 = _sig_from("uku_step_31_c_fret4_e4", 64, 2, 4, "C·f4")
+    c_f4_measured = c_f4 is not None
+    if not c_f4:
+        c_f2 = _sig_from("uku_step_06_fret_d4", 62, 2, 2, "C·f2")
+        c_f4 = _extrapolate_fretted_sig([c_f2], 2, 4, "C·f4", b_scale=1.28)
+    if e_open and c_f4:
+        profiles["64"] = {
+            "midi": 64,
+            "note": "E4",
+            "calibrated": bool(c_f4_measured),
+            "positions": [e_open, c_f4],
+        }
+
+    return profiles
+
+
 def build_ukulele_dictionary(anchor_map, exclude_midi=None):
     """Interpolate 8-harmonic templates & B across MIDI 55..84 with strict LOOCV exclusion."""
     avail_midis = sorted(m for m in anchor_map.keys() if m != exclude_midi)
@@ -839,7 +1044,8 @@ class UkuleleDetectorPy:
                 kept.append(n)
         if not kept and self.strum_buffer:
             best_m = max(self.strum_meta.items(), key=lambda kv: (kv[1]["seenFrames"], kv[1]["peakAct"]))[0]
-            kept = [self.strum_buffer[best_m]]
+            if self.strum_meta.get(best_m, {}).get("seenFrames", 0) >= 3 and best_m in self.strum_buffer:
+                kept = [self.strum_buffer[best_m]]
         kept = sorted(kept, key=lambda x: x["midi"])[: self.max_voices]
         self.strum_buffer.clear()
         self.strum_meta.clear()
@@ -1202,12 +1408,19 @@ class UkuleleDetectorPy:
                 and not self.key_h1_jumped[ki]
                 and win_rms < self.prev_win_rms * 0.98
             )
+            is_decaying_reentry = (
+                not item["is_exp"]
+                and m >= 60
+                and not self.key_h1_jumped[ki]
+                and not is_attack
+                and win_rms <= self.prev_win_rms * 1.04
+            )
 
             was_held = self.active_hold_frames[ki] > 0
             self.active_hold_frames[ki] = 4
 
             is_new = False
-            if (not is_beating_or_decaying_oct) and (now_ms - self.last_trigger_ms[ki] > 90.0):
+            if (not is_beating_or_decaying_oct) and (not is_decaying_reentry) and (now_ms - self.last_trigger_ms[ki] > 90.0):
                 if (not was_held) or (is_attack and key_jump):
                     is_new = True
                     self.last_trigger_ms[ki] = now_ms
@@ -1444,7 +1657,17 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
                     wav_cache[step["id"]] = (pcm, sr)
                     sr_global = sr
                     steps_to_run.append(step)
-        print(f"[REAL WAV MODE] Loaded {len(steps_to_run)} recorded ukulele WAVs from {UKU_SAMPLES_DIR}")
+        # Also load optional Same-Pitch String Position calibration WAVs (Steps 29-31) if recorded
+        extra_loaded = 0
+        for sp in STRING_POSITION_STEPS:
+            m_item = manifest_by_id.get(sp["id"])
+            cand_path = (UKU_SAMPLES_DIR / m_item["filename"]) if m_item else (UKU_SAMPLES_DIR / f"{sp['id']}.wav")
+            if cand_path.exists():
+                pcm, sr = read_wav_mono(cand_path)
+                wav_cache[sp["id"]] = (pcm, sr)
+                extra_loaded += 1
+        extra_msg = f" (+ {extra_loaded} same-pitch string-position WAVs)" if extra_loaded > 0 else ""
+        print(f"[REAL WAV MODE] Loaded {len(steps_to_run)} recorded ukulele WAVs{extra_msg} from {UKU_SAMPLES_DIR}")
     else:
         use_real_wavs = False
         wav_cache = generate_synthetic_ukulele_dataset(sr=48000, seed=2026)
@@ -1634,6 +1857,9 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
         5,
     )
 
+    # Build same-pitch string-position acoustic profiles (G-open vs E-fret-3, A-open vs G-fret-2, E-open vs C-fret-4)
+    string_profiles = build_string_position_profiles(wav_cache, silence_profile)
+
     # Estimate empirical dominant body resonance frequency from single-note anchor peak RMS
     dominant_anchor = max(anchor_map.values(), key=lambda a: a["peakRms"]) if anchor_map else None
     empirical_body_hz = round(midi_to_freq(dominant_anchor["midi"]), 1) if dominant_anchor else 360.0
@@ -1693,6 +1919,7 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
         "anchors": {str(k): v for k, v in sorted(anchor_map.items())} if use_real_wavs else {},
         "templates": {str(k): v for k, v in sorted(full_templates.items())},
         "inharmonicity": {str(k): v for k, v in sorted(full_inharm.items())},
+        "stringProfiles": string_profiles,
         "benchmarkSummary": {
             "mode": "real_wav" if use_real_wavs else "synthetic_ood_benchmark",
             "overall": {

@@ -53,6 +53,7 @@ export class PianoMicrophone {
         this.onStatusChange = options.onStatusChange || null;
         this.onError = options.onError || null;
         this.getExpectedMidis = options.getExpectedMidis || null;
+        this.onAudioFrame = options.onAudioFrame || null;
     }
 
     _getTargetHpfHz() {
@@ -246,13 +247,26 @@ export class PianoMicrophone {
             rms: precomputedRms,
             expectedMidis
         };
-        if (this.instrument === "ukulele") {
-            detectContext.isChordExpected = Array.isArray(expectedMidis) && expectedMidis.length > 1;
+        // Only override strum-buffer mode when score targets are actually active at the playhead;
+        // when expectedMidis is null (between notes, post-hit decay, or free play), keep the
+        // persistence-verified strum buffer active so free chords unify and 2-frame body thumps are pruned.
+        if (this.instrument === "ukulele" && Array.isArray(expectedMidis) && expectedMidis.length > 0) {
+            detectContext.isChordExpected = expectedMidis.length > 1;
         }
 
         const result = this.polyDetector.detect(frame, detectContext);
 
         const rms = result.rms || 0;
+        if (this.onAudioFrame) {
+            this.onAudioFrame(frame, {
+                sampleRate: this.ctx ? this.ctx.sampleRate : (this.polyDetector?.sampleRate || 48000),
+                hopSize: this.hopSize,
+                usingWorklet: this.usingWorklet,
+                rms,
+                expectedMidis,
+                result
+            });
+        }
         const volumePercent = Math.min(100, Math.round(rms * 450));
         if (this.onVolume) {
             this.onVolume(volumePercent);

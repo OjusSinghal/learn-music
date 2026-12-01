@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+WITH_APK=0
+for arg in "$@"; do
+    case "$arg" in
+        --with-apk) WITH_APK=1 ;;
+        *)
+            echo "Unknown option: $arg (supported: --with-apk)" >&2
+            exit 2
+            ;;
+    esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -d "/Users/ojus/official/piano-app" && -f "/Users/ojus/official/piano-app/index.html" ]]; then
     APP_DIR="/Users/ojus/official/piano-app"
@@ -25,7 +36,7 @@ run_js_module() {
     fi
 }
 
-echo "=== [1/5] Compiling Python files & Auditing Static Aesthetic / DOM / Docs Invariants ==="
+echo "=== [1/6] Compiling Python files & Auditing Static Aesthetic / DOM / Docs Invariants ==="
 python3 -m py_compile "$APP_DIR/server.py" "$APP_DIR/scripts/calibrate_and_benchmark.py" "$APP_DIR/scripts/calibrate_ukulele.py" "$APP_DIR/scripts/analyze_session.py"
 for sh in "$APP_DIR/scripts/macos/launch.sh" "$APP_DIR/scripts/macos/build_app.sh"; do
   [ -x "$sh" ] || { echo "FAIL: $sh missing or not executable" >&2; exit 1; }
@@ -205,7 +216,7 @@ print(
 )
 PYEOF
 
-echo "=== [2/5] Loading & validating all ES modules in JavaScriptCore ==="
+echo "=== [2/6] Loading & validating all ES modules in JavaScriptCore ==="
 python3 - "$APP_DIR" "$TMP_DIR/module_list.json" << 'PYEOF'
 import json
 import sys
@@ -324,7 +335,7 @@ if [[ -x "$JSC" ]]; then
 fi
 run_js_module "$TMP_DIR/check_modules.mjs"
 
-echo "=== [3/5] Running Polyphonic DSP, Evaluator, 8 Songs, Lv 1-9 Curriculum, Backing Split & Gamification Suite ==="
+echo "=== [3/6] Running Polyphonic DSP, Evaluator, 8 Songs, Lv 1-9 Curriculum, Backing Split & Gamification Suite ==="
 python3 - "$APP_DIR" "$TMP_DIR/test_data.mjs" << 'PYEOF'
 import json, struct, sys, wave
 from pathlib import Path
@@ -1615,7 +1626,7 @@ print("PASS PracticeSessionRecorder gapless 16-bit PCM WAV & synchronized teleme
 EOF
 run_js_module "$TMP_DIR/regression_suite.mjs"
 
-echo "=== [4/5] Checking Local HTTP Server & Concurrent ES-Module Fetch (if running on :8080) ==="
+echo "=== [4/6] Checking Local HTTP Server & Concurrent ES-Module Fetch (if running on :8080) ==="
 python3 - << 'PYEOF'
 from concurrent.futures import ThreadPoolExecutor
 import urllib.request
@@ -1665,7 +1676,173 @@ except urllib.error.URLError as e:
     print(f"Note: server.py is not currently running on :8080 ({e}). Start with: python3 server.py 8080")
 PYEOF
 
-echo "=== [5/5] Verifying README.md, Global Skill & Repo agent-skills/ Mirror Synchronization ==="
+echo "=== [5/6] Auditing Browser <-> Android Parity (API Routes, Assets/MIME, JS Bridge, DSP/MIDI & Tests) ==="
+python3 - "$APP_DIR" << 'PYEOF'
+import re
+import sys
+from pathlib import Path
+
+app_dir = Path(sys.argv[1])
+android_dir = app_dir / "android"
+kt_main_dir = android_dir / "app" / "src" / "main" / "java" / "com" / "ojussinghal" / "learnmusic"
+kt_test_dir = android_dir / "app" / "src" / "test" / "java" / "com" / "ojussinghal" / "learnmusic"
+
+errors = []
+
+# 1. Required Android architecture & unit test files
+required_android_files = [
+    android_dir / "app" / "build.gradle.kts",
+    android_dir / "app" / "src" / "main" / "AndroidManifest.xml",
+    kt_main_dir / "MainActivity.kt",
+    kt_main_dir / "LocalAppServer.kt",
+    kt_main_dir / "AppDataStore.kt",
+    kt_main_dir / "AcousticCalibrator.kt",
+    kt_main_dir / "MidiFileParser.kt",
+    kt_main_dir / "AndroidMidiBridge.kt",
+    kt_main_dir / "AndroidJsBridge.kt",
+    kt_test_dir / "LocalAppServerTest.kt",
+    kt_test_dir / "AcousticCalibratorTest.kt",
+    kt_test_dir / "MidiFileParserTest.kt",
+]
+for req in required_android_files:
+    if not req.exists():
+        errors.append(f"Missing required Android parity file: {req.relative_to(app_dir)}")
+
+if errors:
+    for err in errors:
+        print("ANDROID PARITY ERROR:", err)
+    sys.exit(1)
+
+server_py = (app_dir / "server.py").read_text(encoding="utf-8")
+gradle_kts = (android_dir / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+local_srv_kt = (kt_main_dir / "LocalAppServer.kt").read_text(encoding="utf-8")
+js_bridge_kt = (kt_main_dir / "AndroidJsBridge.kt").read_text(encoding="utf-8")
+main_act_kt = (kt_main_dir / "MainActivity.kt").read_text(encoding="utf-8")
+cal_kt = (kt_main_dir / "AcousticCalibrator.kt").read_text(encoding="utf-8")
+midi_kt = (kt_main_dir / "MidiFileParser.kt").read_text(encoding="utf-8")
+py_piano_cal = (app_dir / "scripts" / "calibrate_and_benchmark.py").read_text(encoding="utf-8")
+py_uku_cal = (app_dir / "scripts" / "calibrate_ukulele.py").read_text(encoding="utf-8")
+css_text = (app_dir / "style.css").read_text(encoding="utf-8")
+kb_js = (app_dir / "js" / "engine" / "keyboard.js").read_text(encoding="utf-8")
+fret_js = (app_dir / "js" / "ukulele" / "fretboard.js").read_text(encoding="utf-8")
+all_js_text = "\n".join(p.read_text(encoding="utf-8") for p in sorted((app_dir / "js").rglob("*.js")))
+
+# 2. Bidirectional 1:1 GET & POST /api/* route parity (server.py <-> LocalAppServer.kt)
+try:
+    srv_get_block = server_py.split("def do_GET(self):")[1].split("def do_POST(self):")[0]
+    srv_post_block = server_py.split("def do_POST(self):")[1].split("def run_server():")[0]
+    kt_get_block = local_srv_kt.split("private fun handleGet(")[1].split("private fun handlePost(")[0]
+    kt_post_block = local_srv_kt.split("private fun handlePost(")[1].split("private fun serveFileWithRange(")[0]
+except IndexError as exc:
+    raise RuntimeError(f"Could not parse GET/POST handlers for API parity audit: {exc}")
+
+api_re = re.compile(r'["\'](/api/[a-zA-Z0-9_/-]+)["\']')
+srv_get_apis = set(api_re.findall(srv_get_block))
+kt_get_apis = set(api_re.findall(kt_get_block))
+srv_post_apis = set(api_re.findall(srv_post_block))
+kt_post_apis = set(api_re.findall(kt_post_block))
+
+if srv_get_apis - kt_get_apis:
+    errors.append(f"GET /api routes in server.py missing in LocalAppServer.kt: {sorted(srv_get_apis - kt_get_apis)}")
+if kt_get_apis - srv_get_apis:
+    errors.append(f"GET /api routes in LocalAppServer.kt missing in server.py: {sorted(kt_get_apis - srv_get_apis)}")
+if srv_post_apis - kt_post_apis:
+    errors.append(f"POST /api routes in server.py missing in LocalAppServer.kt: {sorted(srv_post_apis - kt_post_apis)}")
+if kt_post_apis - srv_post_apis:
+    errors.append(f"POST /api routes in LocalAppServer.kt missing in server.py: {sorted(kt_post_apis - srv_post_apis)}")
+
+for media_route in ("/audio_dataset/samples/", "/audio_dataset/ukulele/samples/", "/session_recordings/"):
+    if media_route not in kt_get_block:
+        errors.append(f"Missing Range-capable media route '{media_route}' in LocalAppServer.kt")
+
+# 3. syncWebAssets packaging & MIME coverage parity
+for required_asset in ('include("index.html")', 'include("style.css")', 'into("js")', 'into("assets")', 'into("songs_data")', 'into("samples")', 'into("audio_dataset")', 'dependsOn(syncWebAssets)'):
+    if required_asset not in gradle_kts:
+        errors.append(f"Missing '{required_asset}' in android/app/build.gradle.kts syncWebAssets")
+
+kt_mimes = set(re.findall(r'endsWith\("(\.[a-z0-9]+)"\)', local_srv_kt))
+asset_exts = set()
+for asset_dir_name in ("js", "assets", "songs_data", "samples"):
+    dpath = app_dir / asset_dir_name
+    if dpath.exists():
+        for fpath in dpath.rglob("*"):
+            if fpath.is_file() and fpath.name != ".DS_Store" and fpath.suffix:
+                asset_exts.add(fpath.suffix.lower())
+uncovered_exts = sorted(asset_exts - kt_mimes)
+if uncovered_exts:
+    errors.append(f"Web asset extensions missing from LocalAppServer.kt guessMimeType: {uncovered_exts}")
+
+# 4. Bidirectional JS <-> Android Native Bridge contract
+js_bridge_calls = set(re.findall(r'LearnMusicAndroid\.([a-zA-Z0-9_]+)\s*\(', all_js_text))
+kt_bridge_methods = set(re.findall(r'@JavascriptInterface\s+fun\s+([a-zA-Z0-9_]+)\s*\(', js_bridge_kt))
+missing_kt_methods = sorted(js_bridge_calls - kt_bridge_methods)
+if missing_kt_methods:
+    errors.append(f"JS calls window.LearnMusicAndroid methods missing in AndroidJsBridge.kt: {missing_kt_methods}")
+
+kt_js_hooks = set(re.findall(r'window\.(__learnMusic[a-zA-Z0-9_]+)', main_act_kt))
+js_defined_hooks = set(re.findall(r'window\.(__learnMusic[a-zA-Z0-9_]+)\s*=', all_js_text))
+missing_js_hooks = sorted(kt_js_hooks - js_defined_hooks)
+if missing_js_hooks:
+    errors.append(f"MainActivity.kt invokes JS window hooks missing in js/**: {missing_js_hooks}")
+
+for midi_cb in ("onNoteOn", "onNoteOff", "onDevicesChanged"):
+    if midi_cb not in main_act_kt or midi_cb not in all_js_text:
+        errors.append(f"Android MIDI bridge callback '{midi_cb}' out of sync between MainActivity.kt and js/audio/midi.js")
+
+# 5. Calibration & MIDI Parser constant/schema parity (Python <-> Kotlin)
+for const_name, py_src, token in [
+    ("FFT window 4096", py_piano_cal, "4096"),
+    ("FFT size 8192", py_piano_cal, "8192"),
+    ("FFT hop 1024", py_piano_cal, "1024"),
+    ("Ukulele strumWindowMs 122", py_uku_cal, "122"),
+    ("Ukulele pluckFlatnessGate 0.44", py_uku_cal, "0.44"),
+    ("Ukulele windowEdgeRatioGate 0.70", py_uku_cal, "0.70"),
+    ("Ukulele stringProfiles", py_uku_cal, "stringProfiles"),
+    ("Ukulele step 29 E-f3 G4", py_uku_cal, "uku_step_29_e_fret3_g4"),
+    ("Ukulele step 30 G-f2 A4", py_uku_cal, "uku_step_30_g_fret2_a4"),
+    ("Ukulele step 31 C-f4 E4", py_uku_cal, "uku_step_31_c_fret4_e4"),
+]:
+    if (token in py_src) != (token in cal_kt):
+        errors.append(f"Calibration parity mismatch on '{const_name}' ({token}) between Python and AcousticCalibrator.kt")
+
+for midi_const in ("fun clamp61(", "36", "96"):
+    if midi_const not in midi_kt:
+        errors.append(f"Missing 61-key MIDI clamp invariant '{midi_const}' in MidiFileParser.kt")
+
+# 6. Multi-touch & mobile/safe-area responsive parity
+if 'addEventListener("pointerdown"' not in kb_js:
+    errors.append("Missing multi-touch pointerdown handler in js/engine/keyboard.js")
+if 'addEventListener("pointerdown"' not in fret_js:
+    errors.append("Missing multi-touch pointerdown handler in js/ukulele/fretboard.js")
+for css_rule in ("env(safe-area-inset-", "touch-action:", "@media (max-width: 900px)", "@media (max-height: 520px) and (orientation: landscape)"):
+    if css_rule not in css_text:
+        errors.append(f"Missing Android/mobile responsive CSS rule '{css_rule}' in style.css")
+
+if errors:
+    for err in errors:
+        print("ANDROID PARITY ERROR:", err)
+    sys.exit(1)
+
+print(
+    f"PASS Browser <-> Android parity: {len(srv_get_apis)} GET + {len(srv_post_apis)} POST /api routes matched 1:1, "
+    f"syncWebAssets + {len(asset_exts)} asset MIME exts covered, {len(js_bridge_calls)} JS->Android + {len(kt_js_hooks)} Android->JS hooks matched, "
+    f"calibration/MIDI constants & multi-touch/responsive rules verified."
+)
+PYEOF
+
+if java -version >/dev/null 2>&1 && [[ -x "$APP_DIR/android/gradlew" ]] && ([[ -n "${ANDROID_HOME:-}" ]] || [[ -n "${ANDROID_SDK_ROOT:-}" ]] || [[ -f "$APP_DIR/android/local.properties" ]] || [[ -d "$HOME/Library/Android/sdk" ]]); then
+    if [[ "$WITH_APK" -eq 1 ]]; then
+        echo "Running Android Gradle unit tests + debug APK build..."
+        (cd "$APP_DIR/android" && ./gradlew testDebugUnitTest assembleDebug --no-daemon)
+    else
+        echo "Running Android Gradle unit tests (pass --with-apk to also run assembleDebug)..."
+        (cd "$APP_DIR/android" && ./gradlew testDebugUnitTest --no-daemon)
+    fi
+else
+    echo "Note: JDK 17 / Android SDK not detected on this host — static Browser <-> Android parity checks passed; run '(cd android && ./gradlew testDebugUnitTest assembleDebug)' on an Android-SDK host to execute Kotlin tests & build the APK."
+fi
+
+echo "=== [6/6] Verifying README.md, Global Skill & Repo agent-skills/ Mirror Synchronization ==="
 python3 - "$APP_DIR" "$SKILL_DIR" "$REPO_SKILL_DIR" << 'PYEOF'
 import os
 import sys
@@ -1679,9 +1856,13 @@ code_files = [
     app_dir / "index.html",
     app_dir / "style.css",
     app_dir / "server.py",
+    app_dir / "android" / "app" / "build.gradle.kts",
+    app_dir / "android" / "app" / "src" / "main" / "AndroidManifest.xml",
     *app_dir.glob("docs/*.md"),
     *app_dir.glob("js/**/*.js"),
     *app_dir.glob("scripts/*.py"),
+    *app_dir.glob("android/app/src/main/java/**/*.kt"),
+    *app_dir.glob("android/app/src/test/java/**/*.kt"),
 ]
 code_files = [p for p in code_files if p.exists()]
 newest_code = max(code_files, key=lambda p: p.stat().st_mtime)
@@ -1773,4 +1954,4 @@ else:
     )
 PYEOF
 
-echo "=== ALL PIANO APP VERIFICATION CHECKS PASSED ==="
+echo "=== ALL LEARN MUSIC VERIFICATION CHECKS PASSED (6/6) ==="

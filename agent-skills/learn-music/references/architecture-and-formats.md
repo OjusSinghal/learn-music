@@ -37,7 +37,7 @@
 | `js/trainer/ukulele_curriculum.js` | `UKULELE_TRAINING_CURRICULUM`, `UKULELE_DATASET_CATEGORIES`, `UKULELE_SPEC` | 31-step High-G Ukulele calibration protocol (silence, 4 open strings, 10 fret anchors `0..12`, dynamics, dyads + `A4+A4` unison, 8 essential chords, + 3 Same-Pitch String Position steps `29–31`: `E-f3 G4`, `G-f2 A4`, `C-f4 E4`). |
 | `js/trainer/recorder.js` | `AudioDatasetRecorder` | 16-bit PCM WAV recorder & peak-window analyzer. |
 | `js/trainer/storage.js` | `DatasetStorage` | Instrument-isolated dataset storage (`new DatasetStorage("piano" \| "ukulele")`, routing `/api/dataset/*` vs `/api/dataset/ukulele/*` and separate `localStorage` manifests). |
-| `js/trainer/trainer.js` | `SoundCollectionTrainer` | Multi-instrument 28-step Data Trainer modal (`setInstrument`, `syncWithServer`, `onProfileUpdated`, mini 61-key keyboard OR clickable mini 4-string chord/tab diagram, `playStrum` reference, live recalibration). |
+| `js/trainer/trainer.js` | `SoundCollectionTrainer` | Multi-instrument Data Trainer modal (28-step Piano / 31-step Ukulele: `setInstrument`, `syncWithServer`, `onProfileUpdated`, mini 61-key keyboard OR clickable player's-view mini 4-string chord/tab diagram, `playStrum` reference, live recalibration). |
 | `js/parser/{midi,musicxml,sheet}.js` | `MidiFileParser`, `MusicXmlParser`, `SheetMusicScanner` | Converts `.mid`, `.musicxml`, Gemini Vision sheet scans, and QuickComposer shorthand into barline-aligned Song JSON playable on both Piano and Ukulele. |
 
 *(Reference docs: `docs/CURRICULUM_RESEARCH.md`, `docs/UKULELE_CURRICULUM.md`, `docs/UKULELE_ACOUSTIC_RESEARCH.md`.)*
@@ -110,7 +110,9 @@ Both curricula expose identical Level (`1..9`) → Lesson (`4/level`, `36` total
 
 ---
 
-## 5. Backend Server Endpoints (`server.py` — `ThreadingTCPServer`, `request_queue_size = 128`)
+## 5. Backend Server Endpoints (`server.py` ↔ Android `LocalAppServer.kt` + `AppDataStore.kt` — 1:1 Parity Required)
+
+Every route below **MUST** exist with identical HTTP methods, query parameters, JSON/binary schemas, status codes, `Range` WAV support, and Piano↔Ukulele isolation on **both** `server.py` (`ThreadingTCPServer`, `request_queue_size = 128`) and Android's `LocalAppServer.kt` + `AppDataStore.kt`:
 
 - `GET /api/songs`, `POST /api/songs/save`, `POST /api/parse-midi`
 - **Piano Dataset (`audio_dataset/`)**:
@@ -129,10 +131,17 @@ Both curricula expose identical Level (`1..9`) → Lesson (`4/level`, `36` total
 
 ---
 
-## 6. Android Native App Architecture (`android/`, Package `com.ojussinghal.learnmusic`)
+## 6. Android Native App Architecture & Browser ↔ Android Parity Contract (`android/`, Package `com.ojussinghal.learnmusic`)
 
-- **`android/app/build.gradle.kts` (`syncWebAssets`)**: Copies single-source-of-truth `index.html`, `style.css`, `js/**`, `assets/**`, `songs_data/**`, `samples/**`, and `audio_dataset/calibrated_profile.json` into APK `assets/www/`.
-- **`LocalAppServer.kt` + `AppDataStore.kt`**: Multi-threaded `127.0.0.1:18080` HTTP/1.1 loopback server (with `Range` 206 audio streaming and full `/api/*` parity) providing a W3C Secure Context for ES modules, `AudioWorklet`, `getUserMedia`, and persistent `localStorage`.
-- **`AcousticCalibrator.kt` + `MidiFileParser.kt`**: Pure-Kotlin on-device 8192-FFT Piano/Ukulele calibrator and SMF MIDI parser.
-- **`MainActivity.kt` + `AndroidMidiBridge.kt` + `AndroidJsBridge.kt`**: Hardware-accelerated WebView, `RECORD_AUDIO` permission bridge, Gallery + Camera sheet picker & `.mid`/`.musicxml` file chooser, native `android.media.midi.MidiManager` USB/BLE MIDI bridge (`window.__learnMusicAndroidMidi`), `FileProvider` dataset ZIP/JSON Share sheets, Studio wake lock (`window.LearnMusicAndroid.setKeepScreenOn`), and system Back/Pause lifecycle hooks (`window.__learnMusicHandleBack`, `window.__learnMusicOnAppPause`).
+**Bidirectional Parity Mandate**: Whenever any change is completed and tested on **Browser** OR **Android**, the counterpart platform **MUST** be updated and verified before the task is closed or committed.
+
+| Parity Surface | Browser / Desktop (`piano-app/`) | Android (`android/app/`) | Contract & Sync Rule |
+| :--- | :--- | :--- | :--- |
+| **Shared Web App & Static Assets** | `index.html`, `style.css`, `js/**` (`37` modules), `assets/`, `songs_data/`, `samples/`, `audio_dataset/` | `build.gradle.kts` (`syncWebAssets` → `assets/www/`, `preBuild.dependsOn`), `LocalAppServer.kt` (`guessMimeType`) | Add any new top-level web asset dir/file to `syncWebAssets` and any new file extension to `guessMimeType`; seed mutable initial data in `AppDataStore.kt`. |
+| **REST API & Storage** | `server.py` (`do_GET`, `do_POST`) | `LocalAppServer.kt` (`handleGet`, `handlePost`) + `AppDataStore.kt` | Exact 1:1 GET/POST `/api/*` route, payload, status code, Range `206`, path-traversal guard & dataset isolation parity (enforced by `verify_piano_app.sh` Stage 5). |
+| **Acoustic Calibration** | `scripts/calibrate_and_benchmark.py`, `scripts/calibrate_ukulele.py` | `AcousticCalibrator.kt` | Keep `4096/8192/1024` FFT/windowing, Piano (`36..96`, `10` harmonics) & Ukulele (`55..84`, `8` harmonics, `strumWindowMs=122`, `pluckFlatnessGate=0.44`, `windowEdgeRatioGate=0.70`) schemas, inharmonicity $B$, and `stringProfiles` (Steps 29–31) identical. |
+| **MIDI Parsing & Live Input** | `server.py` (`MidiParser`), `js/parser/midi.js`, `js/audio/midi.js` (Web MIDI) | `MidiFileParser.kt` (`/api/parse-midi`), `AndroidMidiBridge.kt` (`MidiManager` USB/BLE → `window.__learnMusicAndroidMidi`) | Keep SMF `[36, 96]` octave folding, timing/barline normalization, and Note-On/Off/device-status semantics identical. |
+| **Native Bridges, Downloads, Pickers & Lifecycle** | `<a download>`, `<input type="file">`, `getUserMedia`, `PianoApp.handleNativeBack()`, `PianoApp.handleAppPause()` | `MainActivity.kt`, `AndroidJsBridge.kt` (`window.LearnMusicAndroid`), `AndroidManifest.xml`, `res/xml/file_paths.xml` | Every `window.LearnMusicAndroid.<fn>()` call in `js/**` (`setKeepScreenOn`, `downloadDatasetZip`, `exportManifestJson`, `getConnectedMidiDevices`) MUST be guarded for Browser fallback and exist as `@JavascriptInterface` in `AndroidJsBridge.kt`. Every `MainActivity.kt` callback (`window.__learnMusicHandleBack`, `window.__learnMusicOnAppPause`, `window.__learnMusicAndroidMidi.{onNoteOn,onNoteOff,onDevicesChanged}`) MUST stay wired in `js/**`. Wire new exports/pickers/permissions on both sides. |
+| **Touch & Responsive UI** | Desktop mouse/keys + responsive CSS (`style.css`), `PointerEvent` in `keyboard.js` & `fretboard.js` | Hardware-accelerated WebView + system bar/cutout insets (`MainActivity.kt`) | Preserve multi-touch `PointerEvent`s, phone/tablet `@media` breakpoints (portrait + `max-height: 520px` landscape), and `env(safe-area-inset-*)` without regressing desktop layout. |
+| **Automated Tests** | `scripts/verify_piano_app.sh` (6 stages) | `android/app/src/test/java/com/ojussinghal/learnmusic/` (`LocalAppServerTest.kt`, `AcousticCalibratorTest.kt`, `MidiFileParserTest.kt`) | Mirror new API/calibration/MIDI coverage in both test suites; run `./gradlew testDebugUnitTest assembleDebug` whenever JDK 17 + Android SDK are installed. |
 

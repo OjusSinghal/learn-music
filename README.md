@@ -274,7 +274,7 @@ piano-app/
 │   └── learn-music/                  # Repo mirror of ~/.gemini/config/skills/learn-music/
 │       ├── SKILL.md                  # Antigravity/Jetski development & calibration skill
 │       ├── references/               # Architecture, schemas, DSP & calibration deep dives
-│       └── scripts/verify_piano_app.sh # Permanent 5-stage Piano + Ukulele verification suite
+│       └── scripts/verify_piano_app.sh # Permanent 6-stage Piano + Ukulele & Browser ↔ Android parity suite
 │
 ├── scripts/
 │   ├── calibrate_and_benchmark.py    # Pure-Python 61-key Piano calibration & LOOCV benchmark
@@ -387,6 +387,8 @@ The repository includes a full-featured native Android application (`com.ojussin
   - **Native Dataset Export & Share**: `FileProvider` + Android Share/Save sheet for `.zip` WAV bundles and `.json` manifests via `window.LearnMusicAndroid`.
   - **Practice Ergonomics**: Keep-screen-on wake lock while in Studio, system Back button/gesture navigation (`Data Trainer` / `Import` / `Completion` → `Home` → exit), and automatic voice pause on app background.
 
+- **Mandatory Bidirectional Browser ↔ Android Parity Policy**: Whenever any feature, bug fix, UI/UX change, REST endpoint, storage/recording flow, MIDI capability, DSP/calibration update, or static asset change is **completed and tested** on **Browser** OR **Android**, full functional parity **MUST** be implemented and verified on the counterpart platform before committing/pushing — spanning `syncWebAssets` + `guessMimeType`, `server.py` ↔ `LocalAppServer.kt` + `AppDataStore.kt`, `scripts/calibrate_*.py` ↔ `AcousticCalibrator.kt`, `MidiParser`/`js/audio/midi.js` ↔ `MidiFileParser.kt`/`AndroidMidiBridge.kt`, `MainActivity.kt` + `AndroidJsBridge.kt` + mobile touch/responsive CSS, and dual-platform tests (`verify_piano_app.sh` Stage 5 + `android/app/src/test/...`).
+
 ### Building & Testing the Android APK
 ```bash
 cd android
@@ -467,11 +469,11 @@ rsync -a --delete --exclude='.DS_Store' --exclude='__pycache__' \
   /Users/ojus/official/piano-app/agent-skills/learn-music/
 ```
 
-### Automated 5-Stage Verification Suite (`verify_piano_app.sh`)
-Validates Python compilation (`server.py`, `calibrate_and_benchmark.py`, `calibrate_ukulele.py`, `analyze_session.py`), `ThreadingTCPServer(q=128)`, zero harsh red/alert invariants across all `39` files, `164/164` DOM ID bindings, `.app-header`/`.studio-toolbar`/2-row `.control-dock` layout, all **`37` ES modules** + Studio sub-bar mutual exclusion (JavaScriptCore on macOS or Node.js fallback on Linux), `6/6` Piano WAV fixtures, all **`116` Piano pieces (`8,525` notes)**, all **`8` Ukulele-arranged songs + `108` Ukulele curriculum parts (`9,090` notes)**, `UkulelePolyphonicDetector` single-note/tuner/strum/`stringProfiles` (`E·f3`/`G·f2`/`C·f4` vs open strings) DSP + `13/13` real WAV fixtures, `UkuleleFretboard` & `NoteEvaluator` string-position enforcement, `PracticeSessionRecorder` WAV/telemetry verification, Piano↔Ukulele hot-swap + unison `F` chord + headphone split, dual `ProgressManager` isolation, concurrent `:8080` HTTP routes, and **`README.md` + Global Skill + Repo `agent-skills/` byte-for-byte mirror sync**:
+### Automated 6-Stage Verification & Browser ↔ Android Parity Suite (`verify_piano_app.sh`)
+Validates Python compilation (`server.py`, `calibrate_and_benchmark.py`, `calibrate_ukulele.py`, `analyze_session.py`), `ThreadingTCPServer(q=128)`, zero harsh red/alert invariants across all `39` files, `164/164` DOM ID bindings, `.app-header`/`.studio-toolbar`/2-row `.control-dock` layout, all **`37` ES modules** + Studio sub-bar mutual exclusion (JavaScriptCore on macOS or Node.js fallback on Linux), `6/6` Piano WAV fixtures, all **`116` Piano pieces (`8,525` notes)**, all **`8` Ukulele-arranged songs + `108` Ukulele curriculum parts (`9,090` notes)**, `UkulelePolyphonicDetector` single-note/tuner/strum/`stringProfiles` (`E·f3`/`G·f2`/`C·f4` vs open strings) DSP + `13/13` real WAV fixtures, `UkuleleFretboard` & `NoteEvaluator` string-position enforcement, `PracticeSessionRecorder` WAV/telemetry verification, Piano↔Ukulele hot-swap + unison `F` chord + headphone split, dual `ProgressManager` isolation, concurrent `:8080` HTTP routes, **Stage 5 Browser ↔ Android Parity Audit** (1:1 GET/POST `/api/*` route equality between `server.py` and `LocalAppServer.kt`, `syncWebAssets` & MIME coverage, JS↔`AndroidJsBridge.kt` & `MainActivity.kt`→JS callback contracts, Python↔Kotlin calibration & MIDI constant parity, multi-touch/responsive CSS guards, Android test presence, and live `./gradlew testDebugUnitTest` when JDK 17 + Android SDK are installed), and **Stage 6 `README.md` (covering both Browser and Android sources) + Global Skill + Repo `agent-skills/` byte-for-byte mirror sync**:
 ```bash
 bash ~/.gemini/config/skills/learn-music/scripts/verify_piano_app.sh
-# Or directly from the repo mirror:
+# Or directly from the repo mirror (append --with-apk to also build the debug APK when JDK 17 + Android SDK are installed):
 bash agent-skills/learn-music/scripts/verify_piano_app.sh
 ```
 

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="dark">
-    <title>Yousician Piano — 61-Key Conservatory &amp; Studio</title>
+    <title>Learn Music — Piano, Ukulele &amp; Hindustani Vocal Conservatory</title>
     <link rel="stylesheet" href="style.css">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23E2E8F0%22 stroke-width=%221.6%22><rect x=%222%22 y=%224%22 width=%2220%22 height=%2216%22 rx=%223%22/><path d=%22M8 4v10M12 4v16M16 4v10M6 14h4M14 14h4%22/></svg>">
 </head>
@@ -36,10 +36,11 @@
                 <button id="navBtnStudio" type="button" class="view-nav-pill" data-view="studio">Studio</button>
             </nav>
 
-            <!-- Instrument Mode Switcher: Piano | Ukulele -->
+            <!-- Instrument Mode Switcher: Piano | Ukulele | Vocal -->
             <div id="instrumentSwitcher" class="instrument-switcher" role="group" aria-label="Instrument">
                 <button id="btnInstrumentPiano" type="button" class="inst-switch-btn active" data-instrument="piano" aria-pressed="true" title="61-Key Piano Conservatory (C2–C7)">Piano</button>
                 <button id="btnInstrumentUkulele" type="button" class="inst-switch-btn" data-instrument="ukulele" aria-pressed="false" title="4-String High-G Ukulele Conservatory (G-C-E-A)">Ukulele</button>
+                <button id="btnInstrumentVocal" type="button" class="inst-switch-btn" data-instrument="vocal" aria-pressed="false" title="Hindustani Classical Vocal Conservatory (Swaras, Ragas &amp; Taal)">Vocal</button>
             </div>
         </div>
 
@@ -335,6 +336,18 @@
                     <span>Import</span>
                 </button>
 
+                <!-- Vocal Voice Preset, Tonic Sa & Intonation Controls (Shown ONLY in Vocal Mode) -->
+                <div id="vocalControlWrap" class="vocal-control-wrap" style="display: none;" role="group" aria-label="Vocal Voice and Tonic Sa Controls">
+                    <div class="vocal-voice-group" role="group" aria-label="Voice Preset">
+                        <button id="btnVoiceMale" type="button" class="vocal-voice-btn active" data-voice="male" aria-pressed="true" title="Male Voice Preset — Default Tonic Sa: C#3 (Kali 1 · 138.6 Hz)">Male · C#3</button>
+                        <button id="btnVoiceFemale" type="button" class="vocal-voice-btn" data-voice="female" aria-pressed="false" title="Female Voice Preset — Default Tonic Sa: G#3 (Kali 4 · 207.7 Hz)">Female · G#3</button>
+                    </div>
+                    <select id="vocalSaSelect" class="vocal-sa-select" aria-label="Select Tonic Sa Scale" title="Select Tonic Sa (Harmonium Kali / Safed Scale)">
+                        <!-- Populated dynamically -->
+                    </select>
+                    <button id="btnVocalTuningToggle" type="button" class="vocal-tuning-btn active" aria-pressed="true" title="Toggle Intonation System: Just Intonation (5-Limit Tanpura Ratios) vs 12-TET Equal Temperament">Just</button>
+                </div>
+
                 <!-- Acoustic Data Collection & Sound Calibration Trainer Button -->
                 <button id="btnOpenTrainer" type="button" class="btn-trainer-header" title="Open 61-Key Sound &amp; Data Collection Trainer (Keys #1 C2 to #61 C7)">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -381,6 +394,13 @@
                         <span class="finger-chip chip-ring">3</span>
                         <span class="finger-chip chip-pinky">4</span>
                     </div>
+                    <div id="vocalLegendPill" class="finger-legend-pill vocal-legend-pill" style="display: none;" title="Hindustani Swara Palette — Sa/Pa = Achal Drone Anchors (Sage) • R/G/m &amp; D/N = Shuddha (Azure/Gold) • r/g/d/n = Komal (Indigo) • M = Tivra Ma (Rose)">
+                        <span class="finger-legend-title">Swaras</span>
+                        <span class="vocal-legend-chip chip-achal">Sa/Pa</span>
+                        <span class="vocal-legend-chip chip-shuddha">Shuddha</span>
+                        <span class="vocal-legend-chip chip-komal">Komal</span>
+                        <span class="vocal-legend-chip chip-tivra">Tivra</span>
+                    </div>
                     <span class="header-shortcuts-hint">
                         <kbd>Space</kbd> Play <span class="hint-sep">·</span> <kbd>L</kbd><kbd>R</kbd> <span id="shortcutsHandsLabel">Hands</span>
                     </span>
@@ -393,10 +413,11 @@
             <canvas id="yousicianCanvas"></canvas>
         </main>
 
-        <!-- Interactive On-Screen Instrument Dock (61-Key Piano Keyboard / 4-String Ukulele Fretboard) -->
+        <!-- Interactive On-Screen Instrument Dock (61-Key Piano Keyboard / 4-String Ukulele Fretboard / 3-Saptak Vocal Swara Board) -->
         <section class="keyboard-section">
             <div id="pianoKeyboard"></div>
             <div id="ukuleleFretboard" class="ukulele-fretboard-host" style="display: none;"></div>
+            <div id="vocalSwaraBoard" class="vocal-swara-board-host" style="display: none;"></div>
         </section>
 
         <!-- Bottom 2-Row Playback & Practice Studio Deck -->

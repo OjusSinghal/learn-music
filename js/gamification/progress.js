@@ -9,6 +9,7 @@ import { PIANO_CURRICULUM } from "../curriculum/index.js";
 
 const DEFAULT_STORAGE_KEY = "yousician_piano_progress_v1";
 const UKULELE_STORAGE_KEY = "yousician_ukulele_progress_v1";
+export const VOCAL_STORAGE_KEY = "yousician_vocal_progress_v1";
 const IN_MEMORY_FALLBACK_STORE = new Map();
 
 export const PIANIST_RANKS = [
@@ -27,6 +28,15 @@ export const UKULELE_RANKS = [
     { rank: 4, id: "fretboard_stylist", title: "Fretboard Stylist", minXp: 1300 },
     { rank: 5, id: "chord_melody_artist", title: "Chord-Melody Artist", minXp: 2400 },
     { rank: 6, id: "conservatory_ukulelist", title: "Conservatory Ukulelist", minXp: 4000 }
+];
+
+export const VOCAL_RANKS = [
+    { rank: 1, id: "shishya",         title: "Shishya",         minXp: 0 },
+    { rank: 2, id: "swara_sadhak",    title: "Swara Sadhak",    minXp: 250 },
+    { rank: 3, id: "raga_rasik",      title: "Raga Rasik",      minXp: 650 },
+    { rank: 4, id: "bandish_gayak",   title: "Bandish Gayak",   minXp: 1300 },
+    { rank: 5, id: "taan_visharad",   title: "Taan Visharad",   minXp: 2400 },
+    { rank: 6, id: "sangeet_acharya", title: "Sangeet Acharya", minXp: 4000 }
 ];
 
 export const ACHIEVEMENT_DEFINITIONS = [
@@ -115,6 +125,49 @@ export const UKULELE_ACHIEVEMENT_DEFINITIONS = [
     }
 ];
 
+export const VOCAL_ACHIEVEMENT_DEFINITIONS = [
+    {
+        id: "first_steps",
+        title: "Pratham Swara",
+        description: "Complete your first vocal curriculum part or bandish play-along."
+    },
+    {
+        id: "chord_explorer",
+        title: "Alankar Sadhak",
+        description: "Complete an Alankar & Pakad study part."
+    },
+    {
+        id: "two_hand_harmony",
+        title: "Bandish Gayak",
+        description: "Complete a full Sargam Geet or Bandish performance part."
+    },
+    {
+        id: "precision_95",
+        title: "Sur Shuddha (95%+)",
+        description: "Finish any vocal lesson part or song with 95% or higher pitch & taal accuracy."
+    },
+    {
+        id: "golden_touch",
+        title: "Swarna Kantha",
+        description: "Earn 3 stars on 5 different vocal curriculum parts or repertoire songs."
+    },
+    {
+        id: "streak_3",
+        title: "Nitya Riyaz",
+        description: "Practice vocal riyaz on 3 consecutive days."
+    },
+    {
+        id: "level_complete",
+        title: "Saptak Complete",
+        description: "Complete every lesson and part in a full vocal curriculum level."
+    },
+    {
+        id: "concert_repertoire",
+        title: "Mehfil Repertoire",
+        description: "Complete 3 full vocal repertoire Bandishes or Taranas."
+    }
+];
+
 function createEmptyItemRecord() {
     return {
         completed: false,
@@ -186,16 +239,28 @@ export class ProgressManager {
     static STORAGE_KEY = DEFAULT_STORAGE_KEY;
 
     constructor(options = {}) {
-        this.instrument = options.instrument === "ukulele" ? "ukulele" : "piano";
-        this.storageKey = options.storageKey || (this.instrument === "ukulele" ? UKULELE_STORAGE_KEY : DEFAULT_STORAGE_KEY);
+        this.instrument = options.instrument === "ukulele"
+            ? "ukulele"
+            : (options.instrument === "vocal" ? "vocal" : "piano");
+        this.storageKey = options.storageKey || (
+            this.instrument === "ukulele"
+                ? UKULELE_STORAGE_KEY
+                : (this.instrument === "vocal" ? VOCAL_STORAGE_KEY : DEFAULT_STORAGE_KEY)
+        );
         this.storage = resolveStorageBackend(options.storage || null);
-        this.curriculum = Array.isArray(options.curriculum) ? options.curriculum : PIANO_CURRICULUM;
+        this.curriculum = Array.isArray(options.curriculum)
+            ? options.curriculum
+            : (this.instrument === "piano" ? PIANO_CURRICULUM : []);
         this.ranks = Array.isArray(options.ranks) && options.ranks.length > 0
             ? options.ranks
-            : (this.instrument === "ukulele" ? UKULELE_RANKS : PIANIST_RANKS);
+            : (this.instrument === "ukulele"
+                ? UKULELE_RANKS
+                : (this.instrument === "vocal" ? VOCAL_RANKS : PIANIST_RANKS));
         this.achievementDefinitions = Array.isArray(options.achievements) && options.achievements.length > 0
             ? options.achievements
-            : (this.instrument === "ukulele" ? UKULELE_ACHIEVEMENT_DEFINITIONS : ACHIEVEMENT_DEFINITIONS);
+            : (this.instrument === "ukulele"
+                ? UKULELE_ACHIEVEMENT_DEFINITIONS
+                : (this.instrument === "vocal" ? VOCAL_ACHIEVEMENT_DEFINITIONS : ACHIEVEMENT_DEFINITIONS));
         this.onChange = typeof options.onChange === "function" ? options.onChange : null;
 
         this._partIndex = new Map();
@@ -559,20 +624,27 @@ export class ProgressManager {
             unlock("first_steps");
         }
 
-        // Chord Explorer: completed a "chords" curriculum part or explicit chord context
+        // Chord Explorer / Alankar Sadhak: completed a "chords", "alankar", or "raga" curriculum part
         const hasCompletedChordPart = completedPartIds.some((pid) => {
             const entry = this._partIndex.get(pid);
-            return entry && entry.part && entry.part.partType === "chords";
+            return entry && entry.part && (
+                entry.part.partType === "chords" ||
+                entry.part.partType === "alankar" ||
+                entry.part.partType === "raga" ||
+                entry.part.focus === "alankar_pakad"
+            );
         });
         if (hasCompletedChordPart || (context.completed && context.hasChords)) {
             unlock("chord_explorer");
         }
 
-        // Two-Hand Harmony: completed a "combined" part or two-hand piece with both hands active
+        // Two-Hand Harmony / Bandish Gayak: completed a "combined" or "bandish" part or two-hand piece
         const hasCompletedCombined = completedPartIds.some((pid) => {
             const entry = this._partIndex.get(pid);
             return entry && entry.part && (
                 entry.part.partType === "combined" ||
+                entry.part.partType === "bandish" ||
+                entry.part.focus === "bandish" ||
                 (entry.part.targetHands?.left && entry.part.targetHands?.right)
             );
         });
@@ -691,12 +763,18 @@ export class ProgressManager {
 
         const bothHandsActive = Boolean(
             (stats.activeHands?.left && stats.activeHands?.right) ||
-            (partMeta?.targetHands?.left && partMeta?.targetHands?.right)
+            (partMeta?.targetHands?.left && partMeta?.targetHands?.right) ||
+            partMeta?.partType === "bandish" ||
+            partMeta?.focus === "bandish"
         );
         const newAchievements = this._evaluateAchievements({
             completed: nowCompleted,
             accuracy,
-            hasChords: partMeta?.partType === "chords" || partMeta?.partType === "combined",
+            hasChords: partMeta?.partType === "chords" ||
+                partMeta?.partType === "combined" ||
+                partMeta?.partType === "alankar" ||
+                partMeta?.partType === "raga" ||
+                partMeta?.focus === "alankar_pakad",
             bothHandsActive
         }, playedAt);
 

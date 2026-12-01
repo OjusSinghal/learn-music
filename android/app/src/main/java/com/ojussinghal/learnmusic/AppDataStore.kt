@@ -17,6 +17,7 @@ import java.util.zip.ZipOutputStream
  *   - songs_data/ JSON files (seeded from bundled APK assets/www/songs_data/)
  *   - audio_dataset/ (Piano 61-key samples, manifest.json, calibrated_profile.json)
  *   - audio_dataset/ukulele/ (Ukulele G-C-E-A samples, manifest.json, calibrated_profile.json)
+ *   - audio_dataset/vocal/ (Hindustani Vocal samples, manifest.json, calibrated_profile.json)
  */
 class AppDataStore(
     private val baseDir: File,
@@ -34,6 +35,11 @@ class AppDataStore(
     val ukuleleManifestFile = File(ukuleleDatasetDir, "manifest.json")
     val ukuleleProfileFile = File(ukuleleDatasetDir, "calibrated_profile.json")
 
+    val vocalDatasetDir = File(pianoDatasetDir, "vocal")
+    val vocalSamplesDir = File(vocalDatasetDir, "samples")
+    val vocalManifestFile = File(vocalDatasetDir, "manifest.json")
+    val vocalProfileFile = File(vocalDatasetDir, "calibrated_profile.json")
+
     val sessionRecordingsDir = File(baseDir, "session_recordings")
     val sessionIndexFile = File(sessionRecordingsDir, "index.json")
 
@@ -43,6 +49,7 @@ class AppDataStore(
         songsDir.mkdirs()
         pianoSamplesDir.mkdirs()
         ukuleleSamplesDir.mkdirs()
+        vocalSamplesDir.mkdirs()
         sessionRecordingsDir.mkdirs()
         seedBundledSongs()
     }
@@ -61,19 +68,35 @@ class AppDataStore(
         }
     }
 
-    private fun isUkulele(instrument: String): Boolean = instrument.equals("ukulele", ignoreCase = true)
+    private fun normalizeInstrument(instrument: String?): String = when (instrument?.trim()?.lowercase()) {
+        "ukulele" -> "ukulele"
+        "vocal" -> "vocal"
+        else -> "piano"
+    }
 
-    private fun datasetDir(instrument: String): File =
-        if (isUkulele(instrument)) ukuleleDatasetDir else pianoDatasetDir
+    private fun datasetDir(instrument: String): File = when (normalizeInstrument(instrument)) {
+        "ukulele" -> ukuleleDatasetDir
+        "vocal" -> vocalDatasetDir
+        else -> pianoDatasetDir
+    }
 
-    private fun samplesDir(instrument: String): File =
-        if (isUkulele(instrument)) ukuleleSamplesDir else pianoSamplesDir
+    private fun samplesDir(instrument: String): File = when (normalizeInstrument(instrument)) {
+        "ukulele" -> ukuleleSamplesDir
+        "vocal" -> vocalSamplesDir
+        else -> pianoSamplesDir
+    }
 
-    private fun manifestFile(instrument: String): File =
-        if (isUkulele(instrument)) ukuleleManifestFile else pianoManifestFile
+    private fun manifestFile(instrument: String): File = when (normalizeInstrument(instrument)) {
+        "ukulele" -> ukuleleManifestFile
+        "vocal" -> vocalManifestFile
+        else -> pianoManifestFile
+    }
 
-    private fun profileFile(instrument: String): File =
-        if (isUkulele(instrument)) ukuleleProfileFile else pianoProfileFile
+    private fun profileFile(instrument: String): File = when (normalizeInstrument(instrument)) {
+        "ukulele" -> ukuleleProfileFile
+        "vocal" -> vocalProfileFile
+        else -> pianoProfileFile
+    }
 
     fun listSongs(): JSONArray = synchronized(lock) {
         val arr = JSONArray()
@@ -104,10 +127,10 @@ class AppDataStore(
     }
 
     fun getDatasetSummary(instrument: String): JSONObject = synchronized(lock) {
-        val uku = isUkulele(instrument)
-        val mFile = manifestFile(instrument)
-        val sDir = samplesDir(instrument)
-        val manifest = readManifestOrEmpty(mFile, uku)
+        val inst = normalizeInstrument(instrument)
+        val mFile = manifestFile(inst)
+        val sDir = samplesDir(inst)
+        val manifest = readManifestOrEmpty(mFile, inst)
         val wavCount = sDir.listFiles { f -> f.isFile && f.name.endsWith(".wav") }?.size ?: 0
         val totalSamples = manifest.optJSONArray("samples")?.length() ?: 0
 
@@ -115,21 +138,26 @@ class AppDataStore(
             .put("total_samples", totalSamples)
             .put("wav_file_count", wavCount)
             .put("manifest", manifest)
-            .put("dataset_dir", datasetDir(instrument).absolutePath)
-        if (uku) {
-            res.put("instrument", "ukulele")
+            .put("dataset_dir", datasetDir(inst).absolutePath)
+        if (inst != "piano") {
+            res.put("instrument", inst)
         }
         res
     }
 
     fun saveDatasetSample(instrument: String, metadata: JSONObject, audioBase64: String): JSONObject =
         synchronized(lock) {
-            val uku = isUkulele(instrument)
-            val sDir = samplesDir(instrument).apply { mkdirs() }
-            val mFile = manifestFile(instrument)
+            val inst = normalizeInstrument(instrument)
+            val sDir = samplesDir(inst).apply { mkdirs() }
+            val mFile = manifestFile(inst)
 
+            val defaultPrefix = when (inst) {
+                "ukulele" -> "uku_"
+                "vocal" -> "voc_"
+                else -> ""
+            }
             val stepId = metadata.optString("id", "").ifEmpty {
-                "${if (uku) "uku_" else ""}sample_${System.currentTimeMillis() / 1000}"
+                "${defaultPrefix}sample_${System.currentTimeMillis() / 1000}"
             }
             val rawFilename = metadata.optString("filename", "$stepId.wav")
             var filename = File(rawFilename).name
@@ -147,16 +175,18 @@ class AppDataStore(
             }
 
             val nowIso = Instant.now().toString()
+            val audioUrl = when (inst) {
+                "ukulele" -> "/audio_dataset/ukulele/samples/$filename"
+                "vocal" -> "/audio_dataset/vocal/samples/$filename"
+                else -> "/audio_dataset/samples/$filename"
+            }
             metadata.put("id", stepId)
             metadata.put("filename", filename)
             metadata.put("saved_at", nowIso)
-            metadata.put(
-                "audio_url",
-                if (uku) "/audio_dataset/ukulele/samples/$filename" else "/audio_dataset/samples/$filename"
-            )
-            if (uku) metadata.put("instrument", "ukulele")
+            metadata.put("audio_url", audioUrl)
+            if (inst != "piano") metadata.put("instrument", inst)
 
-            val manifest = readManifestOrEmpty(mFile, uku)
+            val manifest = readManifestOrEmpty(mFile, inst)
             val samples = manifest.optJSONArray("samples") ?: JSONArray()
             var replaced = false
             for (i in 0 until samples.length()) {
@@ -172,7 +202,7 @@ class AppDataStore(
             }
             manifest.put("samples", samples)
             manifest.put("updated_at", nowIso)
-            if (uku) manifest.put("instrument", "ukulele")
+            if (inst != "piano") manifest.put("instrument", inst)
             mFile.writeText(manifest.toString(2), Charsets.UTF_8)
 
             val resp = JSONObject()
@@ -180,7 +210,7 @@ class AppDataStore(
                 .put("filename", filename)
                 .put("total_samples", samples.length())
                 .put("sample", metadata)
-            if (uku) resp.put("instrument", "ukulele")
+            if (inst != "piano") resp.put("instrument", inst)
             resp
         }
 
@@ -214,20 +244,20 @@ class AppDataStore(
     }
 
     fun recalibrate(instrument: String): JSONObject = synchronized(lock) {
-        val uku = isUkulele(instrument)
-        val sDir = samplesDir(instrument)
-        val mFile = manifestFile(instrument)
-        val manifest = readManifestOrEmpty(mFile, uku)
-        val profile = if (uku) {
-            AcousticCalibrator.calibrateUkulele(sDir, manifest)
-        } else {
-            AcousticCalibrator.calibratePiano(sDir, manifest)
+        val inst = normalizeInstrument(instrument)
+        val sDir = samplesDir(inst)
+        val mFile = manifestFile(inst)
+        val manifest = readManifestOrEmpty(mFile, inst)
+        val profile = when (inst) {
+            "ukulele" -> AcousticCalibrator.calibrateUkulele(sDir, manifest)
+            "vocal" -> AcousticCalibrator.calibrateVocal(sDir, manifest)
+            else -> AcousticCalibrator.calibratePiano(sDir, manifest)
         }
-        profileFile(instrument).writeText(profile.toString(2), Charsets.UTF_8)
+        profileFile(inst).writeText(profile.toString(2), Charsets.UTF_8)
         val resp = JSONObject()
             .put("success", true)
             .put("profile", profile)
-        if (uku) resp.put("instrument", "ukulele")
+        if (inst != "piano") resp.put("instrument", inst)
         resp
     }
 
@@ -242,31 +272,33 @@ class AppDataStore(
     }
 
     fun resetDataset(instrument: String): JSONObject = synchronized(lock) {
-        val uku = isUkulele(instrument)
-        val sDir = samplesDir(instrument).apply { mkdirs() }
+        val inst = normalizeInstrument(instrument)
+        val sDir = samplesDir(inst).apply { mkdirs() }
         sDir.listFiles()?.forEach { f ->
             if (f.isFile) f.delete()
         }
-        val pFile = profileFile(instrument)
+        val pFile = profileFile(inst)
         if (pFile.exists()) pFile.delete()
 
         val emptyManifest = JSONObject()
             .put("samples", JSONArray())
             .put("updated_at", Instant.now().toString())
-        if (uku) emptyManifest.put("instrument", "ukulele")
-        manifestFile(instrument).writeText(emptyManifest.toString(2), Charsets.UTF_8)
+        if (inst != "piano") emptyManifest.put("instrument", inst)
+        manifestFile(inst).writeText(emptyManifest.toString(2), Charsets.UTF_8)
 
+        val message = when (inst) {
+            "ukulele" -> "Ukulele dataset reset successfully."
+            "vocal" -> "Vocal dataset reset successfully."
+            else -> "Dataset reset successfully."
+        }
         val resp = JSONObject()
             .put("success", true)
-            .put(
-                "message",
-                if (uku) "Ukulele dataset reset successfully." else "Dataset reset successfully."
-            )
-        if (uku) resp.put("instrument", "ukulele")
+            .put("message", message)
+        if (inst != "piano") resp.put("instrument", inst)
         resp
     }
 
-    private fun readManifestOrEmpty(file: File, isUkulele: Boolean): JSONObject {
+    private fun readManifestOrEmpty(file: File, instrument: String): JSONObject {
         if (file.exists() && file.isFile) {
             try {
                 return JSONObject(file.readText(Charsets.UTF_8))
@@ -275,7 +307,7 @@ class AppDataStore(
             }
         }
         val obj = JSONObject().put("samples", JSONArray())
-        if (isUkulele) obj.put("instrument", "ukulele")
+        if (instrument != "piano") obj.put("instrument", instrument)
         return obj
     }
 
@@ -284,8 +316,7 @@ class AppDataStore(
         return cleaned.trimStart('.').ifEmpty { "song_${System.currentTimeMillis()}" }
     }
 
-    private fun normalizeSessionInstrument(raw: String?): String =
-        if (raw.equals("ukulele", ignoreCase = true)) "ukulele" else "piano"
+    private fun normalizeSessionInstrument(raw: String?): String = normalizeInstrument(raw)
 
     private fun sanitizeSessionId(raw: String?): String {
         val cleaned = (raw ?: "session").trim()

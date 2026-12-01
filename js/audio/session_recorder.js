@@ -132,7 +132,9 @@ export class PracticeSessionRecorder {
      */
     beginSession(context = {}) {
         this.reset();
-        const instrument = context.instrument === "ukulele" ? "ukulele" : "piano";
+        const instrument = context.instrument === "ukulele"
+            ? "ukulele"
+            : (context.instrument === "vocal" ? "vocal" : "piano");
         const sessionType = context.sessionType === "lesson_part" ? "lesson_part" : "song";
         const rawId = context.sessionId || context.partId || context.songId || "unknown_piece";
         const sessionId = sanitizeSessionId(rawId);
@@ -151,7 +153,8 @@ export class PracticeSessionRecorder {
             partNumber: context.partNumber ?? null,
             bpm: context.bpm || 100,
             timeSignature: Array.isArray(context.timeSignature) ? [...context.timeSignature] : [4, 4],
-            keySignature: context.keySignature || null
+            keySignature: context.keySignature || null,
+            vocalConfig: context.vocalConfig ? { ...context.vocalConfig } : null
         };
     }
 
@@ -289,7 +292,7 @@ export class PracticeSessionRecorder {
         // Record every detector onset frame for offline timing & false-positive diagnosis
         const result = info.result;
         if (result && Array.isArray(result.onsetNotes) && result.onsetNotes.length > 0 && this.detectorOnsets.length < MAX_TELEMETRY_EVENTS) {
-            this.detectorOnsets.push({
+            const onsetRec = {
                 audioSec: _round4(audioSec),
                 songTimeSec: _round4(songTimeSec),
                 rms: _round4(result.rms || info.rms || 0),
@@ -302,12 +305,23 @@ export class PracticeSessionRecorder {
                     detectedString: Number.isInteger(n.detectedString) ? n.detectedString : null,
                     detectedFret: Number.isInteger(n.detectedFret) ? n.detectedFret : null,
                     stringLabel: n.stringLabel || null,
-                    stringConfidence: typeof n.stringConfidence === "number" ? n.stringConfidence : null
+                    stringConfidence: typeof n.stringConfidence === "number" ? n.stringConfidence : null,
+                    swara: n.swara || null,
+                    swaraName: n.swaraName || null,
+                    f0Hz: Number.isFinite(n.f0Hz ?? n.centerFreq) ? Math.round((n.f0Hz ?? n.centerFreq) * 10) / 10 : null
                 })),
                 activeMidis: Array.isArray(result.activeMidis) ? [...result.activeMidis] : [],
                 expectedMidis: Array.isArray(info.expectedMidis) ? [...info.expectedMidis] : null,
                 detectedChord: result.detectedChord || null
-            });
+            };
+            if (this.sessionContext.instrument === "vocal") {
+                onsetRec.f0Hz = Number.isFinite(result.centerFreq ?? result.f0Hz) ? Math.round((result.centerFreq ?? result.f0Hz) * 10) / 10 : null;
+                onsetRec.swaraName = result.swara || result.swaraName || null;
+                onsetRec.centsOff = Number.isFinite(result.centsFromTarget ?? result.centsOff) ? Math.round((result.centsFromTarget ?? result.centsOff) * 10) / 10 : null;
+                onsetRec.voicingConfidence = Number.isFinite(result.voicingProb ?? result.voicingConfidence) ? _round4(result.voicingProb ?? result.voicingConfidence) : null;
+                onsetRec.ornament = result.ornament || null;
+            }
+            this.detectorOnsets.push(onsetRec);
         }
     }
 
@@ -399,6 +413,7 @@ export class PracticeSessionRecorder {
                 metronomeEnabled: Boolean(extra.metronomeEnabled),
                 micSensitivity: extra.micSensitivity ?? null,
                 ukuleleTuning: extra.ukuleleTuning || null,
+                vocalConfig: extra.vocalConfig || this.sessionContext.vocalConfig || null,
                 calibrationProfileVersion: extra.calibrationProfileVersion || null
             },
             audio: {

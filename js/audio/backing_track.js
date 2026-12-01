@@ -34,8 +34,69 @@ export const VALID_BACKING_STYLES = new Set([
     "classical_strings",
     "waltz_chamber",
     "jazz_brushes",
-    "cinematic_pulse"
+    "cinematic_pulse",
+    // Hindustani Classical Vocal Tanpura + Tabla backing styles (canonical + aliases)
+    "tanpura_free",
+    "tanpura_alap",
+    "tanpura_teentaal",
+    "tanpura_keherwa",
+    "tanpura_dadra",
+    "tanpura_rupak",
+    "tanpura_jhaptaal",
+    "tanpura_jhaptal",
+    "tanpura_ektaal"
 ]);
+
+const HINDUSTANI_TAAL_THEKAS = {
+    tanpura_free: { beats: 4, sam: 1, khali: [], bols: [] },
+    tanpura_teentaal: {
+        beats: 16,
+        sam: 1,
+        khali: [9],
+        bols: [
+            "Dha", "Dhin", "Dhin", "Dha",
+            "Dha", "Dhin", "Dhin", "Dha",
+            "Na",  "Tin",  "Tin",  "Ta",
+            "Ta",  "Dhin", "Dhin", "Dha"
+        ]
+    },
+    tanpura_keherwa: {
+        beats: 8,
+        sam: 1,
+        khali: [5],
+        bols: ["Dha", "Ge", "Na", "Ti", "Na", "Ka", "Dhin", "Na"]
+    },
+    tanpura_dadra: {
+        beats: 6,
+        sam: 1,
+        khali: [4],
+        bols: ["Dha", "Dhin", "Na", "Na", "Tin", "Na"]
+    },
+    tanpura_rupak: {
+        beats: 7,
+        sam: 1,
+        khali: [1],
+        bols: ["Tin", "Tin", "Na", "Dhin", "Na", "Dhin", "Na"]
+    },
+    tanpura_jhaptaal: {
+        beats: 10,
+        sam: 1,
+        khali: [6],
+        bols: ["Dhi", "Na", "Dhi", "Dhi", "Na", "Ti", "Na", "Dhi", "Dhi", "Na"]
+    },
+    tanpura_ektaal: {
+        beats: 12,
+        sam: 1,
+        khali: [3, 7],
+        bols: ["Dhin", "Dhin", "DhaGe", "TiRaKiTa", "Tu", "Na", "Kat", "Ta", "DhaGe", "TiRaKiTa", "Dhi", "Na"]
+    }
+};
+
+function _normalizeHindustaniStyle(style) {
+    if (style === "tanpura_alap") return "tanpura_free";
+    if (style === "tanpura_jhaptal") return "tanpura_jhaptaal";
+    return style;
+}
 
 /**
  * Parses a key signature string (e.g. "D", "Am", "Bb", "F#m", "Eb") into { rootPc, mode, preferFlats }.
@@ -434,11 +495,22 @@ export class BackingTrackEngine {
 
         // Active playback & voice-leading state
         this._activeNodes = new Set();
+        this._tanpuraNodes = new Set();
+        this._rhythmNodes = new Set();
         this._scheduledSubs = new Set();
         this._activePadKey = null;
         this._lastVoicedMidis = null;
         this._lastTickTime = null;
         this._currentChordSymbol = "C";
+
+        // Hindustani Classical Vocal Tanpura & Tabla accompaniment state
+        this.vocalLayers = { tanpura: true, tabla: true };
+        this.tonicSaMidi = 49; // Male Kali 1 C#3 default
+        this.tonicSaHz = this._midiToFreq(49);
+        this.vocalTuningSystem = "just";
+        this.tanpuraTuning = "Pa"; // "Pa" | "Ma" | "Ni"
+        this._lastTanpuraAudioTime = -1e9;
+        this._tanpuraStringStep = 0;
 
         // Observable telemetry for diagnostics & automated tests
         this.stats = {
@@ -446,6 +518,8 @@ export class BackingTrackEngine {
             bassTriggers: 0,
             rhythmTriggers: 0,
             arpTriggers: 0,
+            tanpuraTriggers: 0,
+            tablaTriggers: 0,
             totalScheduledNodes: 0,
             stopAllCalls: 0
         };
@@ -453,6 +527,66 @@ export class BackingTrackEngine {
         if (this.ctx) {
             this._setupOutputBus();
         }
+    }
+
+    static isVocalStyle(style) {
+        return typeof style === "string" && style.startsWith("tanpura_");
+    }
+
+    isVocalStyle(style = this.style) {
+        return BackingTrackEngine.isVocalStyle(style);
+    }
+
+    setVocalLayers({ tanpura, tabla } = {}) {
+        if (tanpura !== undefined) {
+            this.vocalLayers.tanpura = Boolean(tanpura);
+            if (!this.vocalLayers.tanpura) {
+                this._stopTanpuraOnly();
+            }
+        }
+        if (tabla !== undefined) {
+            this.vocalLayers.tabla = Boolean(tabla);
+            if (!this.vocalLayers.tabla) {
+                this.stopRhythm();
+            }
+        }
+        return { ...this.vocalLayers };
+    }
+
+    setTonicSa(saMidi, tuningSystem = null) {
+        if (typeof saMidi === "number" && Number.isFinite(saMidi)) {
+            this.tonicSaMidi = Math.max(36, Math.min(72, Math.round(saMidi)));
+            this.tonicSaHz = this._midiToFreq(this.tonicSaMidi);
+            if (this._tanpuraNodes.size > 0) {
+                this._stopTanpuraOnly();
+            }
+        }
+        if (tuningSystem === "just" || tuningSystem === "12tet" || tuningSystem === "equal") {
+            this.vocalTuningSystem = tuningSystem === "just" ? "just" : "12tet";
+        }
+        return { tonicSaMidi: this.tonicSaMidi, tonicSaHz: this.tonicSaHz, tuningSystem: this.vocalTuningSystem };
+    }
+
+    setTanpuraTuning(mode = "Pa") {
+        const s = String(mode || "Pa").toLowerCase().trim();
+        this.tanpuraTuning = s === "ma" ? "Ma" : (s === "ni" ? "Ni" : "Pa");
+        if (this._tanpuraNodes.size > 0) {
+            this._stopTanpuraOnly();
+        }
+        return this.tanpuraTuning;
+    }
+
+    setVocalTonic(saMidi, tuningSystem = null, droneNote = null) {
+        this.setTonicSa(saMidi, tuningSystem);
+        if (droneNote) {
+            this.setTanpuraTuning(droneNote);
+        }
+        return {
+            tonicSaMidi: this.tonicSaMidi,
+            tonicSaHz: this.tonicSaHz,
+            tuningSystem: this.vocalTuningSystem,
+            tanpuraTuning: this.tanpuraTuning
+        };
     }
 
     static parseChordSymbol(symbol, fallbackRootPc = 0) {
@@ -477,7 +611,18 @@ export class BackingTrackEngine {
     static resolveBackingStyle(song) {
         if (!song) return "warm_pad";
         if (song.backingStyle && VALID_BACKING_STYLES.has(song.backingStyle)) {
-            return song.backingStyle;
+            return _normalizeHindustaniStyle(song.backingStyle);
+        }
+
+        if (song.instrument === "vocal") {
+            const taal = String(song.taal || "").toLowerCase();
+            if (taal.includes("teen")) return "tanpura_teentaal";
+            if (taal.includes("keherwa") || taal.includes("kaharwa")) return "tanpura_keherwa";
+            if (taal.includes("dadra")) return "tanpura_dadra";
+            if (taal.includes("rupak")) return "tanpura_rupak";
+            if (taal.includes("jhap")) return "tanpura_jhaptaal";
+            if (taal.includes("ek")) return "tanpura_ektaal";
+            return "tanpura_free";
         }
 
         const id = String(song.id || "").toLowerCase();
@@ -666,7 +811,10 @@ export class BackingTrackEngine {
             style: this.style,
             currentChord: this._currentChordSymbol,
             inferredChords: this.inferredChordsUsed,
-            activeVoices: this.getActiveVoiceCount()
+            activeVoices: this.getActiveVoiceCount(),
+            vocalLayers: { ...this.vocalLayers },
+            tonicSaMidi: this.tonicSaMidi,
+            tanpuraTuning: this.tanpuraTuning
         };
     }
 
@@ -692,6 +840,23 @@ export class BackingTrackEngine {
             : [this.beatsPerMeasure, 4];
         this.keyInfo = parseKeySignature(song.keySignature || "C");
         this.style = BackingTrackEngine.resolveBackingStyle(song);
+
+        if (song.instrument === "vocal" || this.isVocalStyle(this.style)) {
+            const sa = song.saMidi ?? song.defaultSaMidi;
+            if (typeof sa === "number" && Number.isFinite(sa)) {
+                this.tonicSaMidi = Math.max(36, Math.min(72, Math.round(sa)));
+                this.tonicSaHz = this._midiToFreq(this.tonicSaMidi);
+            }
+            const tun = song.tuning || song.intonation || song.tuningSystem;
+            if (tun === "just" || tun === "12tet" || tun === "equal") {
+                this.vocalTuningSystem = tun === "just" ? "just" : "12tet";
+            }
+            const drone = song.tanpuraTuning || song.droneNote;
+            if (drone) {
+                const ds = String(drone).toLowerCase().trim();
+                this.tanpuraTuning = ds === "ma" ? "Ma" : (ds === "ni" ? "Ni" : "Pa");
+            }
+        }
 
         const beatSec = 60.0 / this.bpm;
         this.measureScoreSec = this.beatsPerMeasure * beatSec;
@@ -767,42 +932,79 @@ export class BackingTrackEngine {
         }
     }
 
+    _releaseNodeRecord(record, now) {
+        if (record.gain && record.gain.gain) {
+            try {
+                const curVal = typeof record.gain.gain.value === "number"
+                    ? Math.max(0.0001, record.gain.gain.value)
+                    : 0.05;
+                this._cancelParam(record.gain.gain, now);
+                this._setParam(record.gain.gain, curVal, now);
+                this._expRamp(record.gain.gain, 0.0001, now + 0.03);
+            } catch (_) {}
+        }
+        if (Array.isArray(record.sources)) {
+            for (let i = 0; i < record.sources.length; i++) {
+                try {
+                    record.sources[i].stop(now + 0.035);
+                } catch (_) {}
+            }
+        }
+    }
+
+    _stopTanpuraOnly() {
+        this._lastTanpuraAudioTime = -1e9;
+        if (this._tanpuraNodes.size === 0) return;
+        const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
+        for (const record of this._tanpuraNodes) {
+            this._releaseNodeRecord(record, now);
+            this._activeNodes.delete(record);
+        }
+        this._tanpuraNodes.clear();
+    }
+
+    /**
+     * Releases ONLY active Tabla/percussion rhythm voices in 30 ms (preserving Tanpura drone in Vocal Wait mode).
+     */
+    stopRhythm() {
+        if (this._rhythmNodes.size === 0) return;
+        const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
+        for (const record of this._rhythmNodes) {
+            this._releaseNodeRecord(record, now);
+            this._activeNodes.delete(record);
+        }
+        this._rhythmNodes.clear();
+    }
+
     /**
      * Instant 30ms click-free release of all active oscillators, noise sources, and envelopes.
      * Guarantees zero hanging voices on pause, Wait-mode freeze, seek, restart, or song switch.
      */
     stopAll() {
         this._activePadKey = null;
-        if (this._activeNodes.size === 0) return;
+        this._lastTanpuraAudioTime = -1e9;
+        if (this._activeNodes.size === 0) {
+            this._tanpuraNodes.clear();
+            this._rhythmNodes.clear();
+            return;
+        }
 
         this.stats.stopAllCalls++;
         const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
 
         for (const record of this._activeNodes) {
-            if (record.gain && record.gain.gain) {
-                try {
-                    const curVal = typeof record.gain.gain.value === "number"
-                        ? Math.max(0.0001, record.gain.gain.value)
-                        : 0.05;
-                    this._cancelParam(record.gain.gain, now);
-                    this._setParam(record.gain.gain, curVal, now);
-                    this._expRamp(record.gain.gain, 0.0001, now + 0.03);
-                } catch (_) {}
-            }
-            if (Array.isArray(record.sources)) {
-                for (let i = 0; i < record.sources.length; i++) {
-                    try {
-                        record.sources[i].stop(now + 0.035);
-                    } catch (_) {}
-                }
-            }
+            this._releaseNodeRecord(record, now);
         }
         this._activeNodes.clear();
+        this._tanpuraNodes.clear();
+        this._rhythmNodes.clear();
     }
 
-    _registerActiveRecord(gainNode, sources, endTime) {
-        const record = { gain: gainNode, sources, endTime };
+    _registerActiveRecord(gainNode, sources, endTime, layer = null) {
+        const record = { gain: gainNode, sources, endTime, layer };
         this._activeNodes.add(record);
+        if (layer === "tanpura") this._tanpuraNodes.add(record);
+        else if (layer === "rhythm") this._rhythmNodes.add(record);
         this.stats.totalScheduledNodes += sources.length;
         return record;
     }
@@ -813,6 +1015,8 @@ export class BackingTrackEngine {
         for (const record of this._activeNodes) {
             if (now >= record.endTime + 0.05) {
                 this._activeNodes.delete(record);
+                this._tanpuraNodes.delete(record);
+                this._rhythmNodes.delete(record);
             }
         }
     }
@@ -912,6 +1116,11 @@ export class BackingTrackEngine {
      * Main real-time scheduler hook called from `GameEngine.processAudioAndEvents()`.
      */
     onTick(currentTime, isPlaying, isWaiting, tempoMultiplier = 1.0) {
+        if (this.song && this.isVocalStyle(this.style)) {
+            this._onTickHindustani(currentTime, isPlaying, isWaiting, tempoMultiplier);
+            return;
+        }
+
         if (!this.enabled || !isPlaying || isWaiting || !this.song) {
             if (this._activeNodes.size > 0) {
                 this.stopAll();
@@ -1490,5 +1699,309 @@ export class BackingTrackEngine {
 
         this.stats.arpTriggers++;
         this._registerActiveRecord(gain, [osc], endTime);
+    }
+
+    // =========================================================================
+    // HINDUSTANI CLASSICAL VOCAL ACCOMPANIMENT (TANPURA DRONE + TABLA THEKA)
+    // =========================================================================
+
+    _onTickHindustani(currentTime, isPlaying, isWaiting, tempoMultiplier = 1.0) {
+        if (!this.enabled || !isPlaying || !this.song) {
+            if (this._activeNodes.size > 0) {
+                this.stopAll();
+            }
+            this._lastTickTime = currentTime;
+            return;
+        }
+
+        const ctx = this._ensureContext();
+        if (!ctx) return;
+        if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+            try { ctx.resume(); } catch (_) {}
+        }
+
+        this._pruneFinishedNodes();
+        const nowAudio = ctx.currentTime || 0;
+        const safeMult = Math.max(0.25, Math.min(2.5, tempoMultiplier || 1.0));
+
+        // 1. Continuous 4-String Plucked Jawari Tanpura Drone (stays warm even during Vocal Wait Mode!)
+        if (this.vocalLayers.tanpura) {
+            const pluckIntervalSec = 1.05;
+            if (nowAudio - this._lastTanpuraAudioTime >= pluckIntervalSec || this._tanpuraNodes.size === 0) {
+                this._lastTanpuraAudioTime = nowAudio;
+                const sIdx = this._tanpuraStringStep % 4;
+                this._tanpuraStringStep = (this._tanpuraStringStep + 1) % 4;
+                this._triggerTanpuraPluck(sIdx, nowAudio, 3.25);
+            }
+        } else if (this._tanpuraNodes.size > 0) {
+            this._stopTanpuraOnly();
+        }
+
+        // In Vocal Wait Mode, halt Tabla percussion immediately while preserving Tanpura tonic lock
+        if (isWaiting) {
+            this.stopRhythm();
+            this._lastTickTime = currentTime;
+            return;
+        }
+
+        if (currentTime > this.songEndScoreTime) {
+            this._lastTickTime = currentTime;
+            return;
+        }
+
+        let prevTick = this._lastTickTime;
+        if (
+            prevTick !== null &&
+            (currentTime < prevTick - 0.025 || currentTime - prevTick > this.measureScoreSec * 0.9)
+        ) {
+            this.stopRhythm();
+            this._scheduledSubs.clear();
+            prevTick = null;
+        }
+        this._lastTickTime = currentTime;
+
+        // 2. Authentic Taal Tabla Theka aligned to matra beat grid
+        const normStyle = _normalizeHindustaniStyle(this.style);
+        const taalDef = HINDUSTANI_TAAL_THEKAS[normStyle] || HINDUSTANI_TAAL_THEKAS.tanpura_free;
+        if (!this.vocalLayers.tabla || taalDef.bols.length === 0) {
+            return;
+        }
+
+        const beatScoreSec = 60.0 / (this.bpm || 80);
+        const lookaheadScore = 0.045 * safeMult;
+        const windowStart = prevTick !== null
+            ? Math.max(currentTime - beatScoreSec * 2.0, prevTick - 0.005 * safeMult)
+            : (currentTime - 0.025 * safeMult);
+        const windowEnd = Math.min(this.songEndScoreTime, currentTime + lookaheadScore);
+
+        const firstBeat = Math.ceil((windowStart - 1e-6) / beatScoreSec);
+        const lastBeat = Math.floor((windowEnd + 1e-6) / beatScoreSec);
+        const taalBeats = taalDef.beats;
+
+        for (let gBeat = firstBeat; gBeat <= lastBeat; gBeat++) {
+            const key = `t:${gBeat}`;
+            if (this._scheduledSubs.has(key)) continue;
+            const beatScoreTime = gBeat * beatScoreSec;
+            if (beatScoreTime < windowStart - 1e-5 || beatScoreTime > windowEnd + 1e-5) continue;
+
+            const offsetAudio = Math.max(0, (beatScoreTime - currentTime) / safeMult);
+            if (offsetAudio > 0.065) continue;
+
+            this._scheduledSubs.add(key);
+            const t0 = nowAudio + offsetAudio;
+            const beatAudioSec = beatScoreSec / safeMult;
+
+            if (gBeat < 0) {
+                // Gentle lead-in Tabla soft pulse before Matra 1 Sam
+                this._triggerTablaBol("Tin", t0, beatAudioSec, 0.45, false);
+                continue;
+            }
+
+            const matraIdx = ((gBeat % taalBeats) + taalBeats) % taalBeats; // 0-based
+            const matra1 = matraIdx + 1;
+            const bol = taalDef.bols[matraIdx % taalDef.bols.length];
+            const isSam = matra1 === taalDef.sam;
+            const isKhali = taalDef.khali.includes(matra1);
+            const dyn = isSam ? 1.0 : (isKhali ? 0.72 : 0.84);
+            this._triggerTablaBol(bol, t0, beatAudioSec, dyn, isSam);
+        }
+    }
+
+    /**
+     * Synthesizes one shimmering plucked Jawari Tanpura string:
+     *   0 = Kharaj Pa (0.75 * Sa) / Ma (2/3 * Sa) / Ni (15/16 * Sa)
+     *   1 = Jodi Madhya Sa (+1.5c)
+     *   2 = Jodi Madhya Sa (-1.5c)
+     *   3 = Kharaj Mandra Sa (0.5 * Sa)
+     */
+    _triggerTanpuraPluck(stringIdx, t0, durSec = 3.25) {
+        const dest = this._getBusDestination();
+        if (!this.ctx || !dest) return;
+
+        const saHz = this.tonicSaHz || 138.5913;
+        let baseFreq;
+        let pan;
+        let strGain;
+        if (stringIdx === 0) {
+            const mult = this.tanpuraTuning === "Ma"
+                ? (2.0 / 3.0)
+                : (this.tanpuraTuning === "Ni" ? (15.0 / 16.0) : 0.75);
+            baseFreq = saHz * mult;
+            pan = -0.32;
+            strGain = 0.145;
+        } else if (stringIdx === 1) {
+            baseFreq = saHz * Math.pow(2.0, 1.5 / 1200.0);
+            pan = -0.10;
+            strGain = 0.16;
+        } else if (stringIdx === 2) {
+            baseFreq = saHz * Math.pow(2.0, -1.5 / 1200.0);
+            pan = 0.10;
+            strGain = 0.16;
+        } else {
+            baseFreq = saHz * 0.5;
+            pan = 0.32;
+            strGain = 0.15;
+        }
+
+        const voiceGain = this.ctx.createGain();
+        const endTime = t0 + durSec + 0.08;
+        this._setParam(voiceGain.gain, 0.0001, t0);
+        this._linRamp(voiceGain.gain, strGain, t0 + 0.34); // gentle Jawari bloom
+        this._expRamp(voiceGain.gain, strGain * 0.45, t0 + durSec * 0.55);
+        this._expRamp(voiceGain.gain, 0.0001, t0 + durSec);
+
+        let targetDest = dest;
+        if (typeof this.ctx.createBiquadFilter === "function") {
+            const lpf = this.ctx.createBiquadFilter();
+            lpf.type = "lowpass";
+            this._setParam(lpf.frequency, 1750, t0);
+            this._setParam(lpf.Q, 0.9, t0);
+            this._connectWithPan(lpf, dest, pan);
+            targetDest = lpf;
+        } else {
+            this._connectWithPan(voiceGain, dest, pan);
+            targetDest = null;
+        }
+        if (targetDest) {
+            voiceGain.connect(targetDest);
+        }
+
+        const partials = [
+            { mult: 1.0, type: "sine",     g: 0.65, peakDelay: 0.15 },
+            { mult: 2.0, type: "triangle", g: 0.34, peakDelay: 0.32 },
+            { mult: 3.0, type: "sawtooth", g: 0.14, peakDelay: 0.48 } // shimmering jawari overtone swell
+        ];
+
+        const sources = [];
+        for (let i = 0; i < partials.length; i++) {
+            const p = partials[i];
+            const osc = this.ctx.createOscillator();
+            const pGain = this.ctx.createGain();
+            osc.type = p.type;
+            this._setParam(osc.frequency, baseFreq * p.mult, t0);
+            this._setParam(pGain.gain, 0.0001, t0);
+            this._linRamp(pGain.gain, p.g, t0 + p.peakDelay);
+            this._expRamp(pGain.gain, Math.max(0.0001, p.g * 0.18), t0 + durSec);
+            osc.connect(pGain);
+            pGain.connect(voiceGain);
+            osc.start(t0);
+            osc.stop(endTime);
+            sources.push(osc);
+        }
+
+        this.stats.tanpuraTriggers++;
+        this.stats.padTriggers++;
+        this._registerActiveRecord(voiceGain, sources, endTime, "tanpura");
+    }
+
+    /**
+     * Synthesizes authentic Dayan (treble, tuned to Sa) & Bayan (bass) Tabla strokes.
+     */
+    _triggerTablaBol(bol, t0, beatAudioSec = 0.65, dyn = 0.85, isSam = false) {
+        const dest = this._getBusDestination();
+        if (!this.ctx || !dest) return;
+
+        // Handle compound Ektaal bols recursively
+        if (bol === "DhaGe") {
+            this._triggerTablaBol("Dha", t0, beatAudioSec * 0.5, dyn, isSam);
+            this._triggerTablaBol("Ge", t0 + beatAudioSec * 0.5, beatAudioSec * 0.5, dyn * 0.72, false);
+            return;
+        }
+        if (bol === "TiRaKiTa") {
+            const sub = beatAudioSec * 0.25;
+            const steps = ["Ti", "Ra", "Ki", "Ta"];
+            for (let i = 0; i < 4; i++) {
+                this._triggerTablaBol(steps[i], t0 + i * sub, sub, dyn * (i === 0 ? 0.72 : 0.56), false);
+            }
+            return;
+        }
+
+        // Fold Dayan pitch comfortably into classic tabla resonant band [210..420 Hz]
+        let dayanHz = this.tonicSaHz || 138.5913;
+        while (dayanHz < 210.0) dayanHz *= 2.0;
+        while (dayanHz > 420.0) dayanHz *= 0.5;
+
+        const hasBayan = bol === "Dha" || bol === "Dhin" || bol === "Dhi" || bol === "Ge" || bol === "Ghe";
+        const hasOpenDayan = bol === "Dha" || bol === "Na" || bol === "Ta";
+        const hasTinDayan = bol === "Dhin" || bol === "Dhi" || bol === "Tin" || bol === "Tu";
+        const hasMutedTap = bol === "Ti" || bol === "Te" || bol === "Ra" || bol === "Ki" || bol === "Ka" || bol === "Kat";
+
+        // 1. Bayan (left bass drum: warm curved pitch drop 118 -> 80 Hz)
+        if (hasBayan) {
+            const bOsc = this.ctx.createOscillator();
+            const bGain = this.ctx.createGain();
+            const bEnd = t0 + 0.24;
+            bOsc.type = "sine";
+            this._setParam(bOsc.frequency, isSam ? 124 : 114, t0);
+            this._expRamp(bOsc.frequency, 78, t0 + 0.16);
+
+            const lvl = (isSam ? 0.24 : 0.18) * dyn;
+            this._setParam(bGain.gain, 0.0001, t0);
+            this._linRamp(bGain.gain, lvl, t0 + 0.007);
+            this._expRamp(bGain.gain, 0.0001, t0 + 0.21);
+
+            bOsc.connect(bGain);
+            this._connectWithPan(bGain, dest, -0.16);
+            bOsc.start(t0);
+            bOsc.stop(bEnd);
+            this._registerActiveRecord(bGain, [bOsc], bEnd, "rhythm");
+        }
+
+        // 2. Dayan (right treble drum tuned to Sa)
+        if (hasOpenDayan || hasTinDayan) {
+            const dGain = this.ctx.createGain();
+            const decay = hasOpenDayan ? 0.16 : 0.20;
+            const dEnd = t0 + decay + 0.04;
+            const lvl = (hasOpenDayan ? 0.15 : 0.13) * dyn;
+
+            this._setParam(dGain.gain, 0.0001, t0);
+            this._linRamp(dGain.gain, lvl, t0 + 0.004);
+            this._expRamp(dGain.gain, 0.0001, t0 + decay);
+            this._connectWithPan(dGain, dest, 0.16);
+
+            const osc1 = this.ctx.createOscillator();
+            const osc2 = this.ctx.createOscillator();
+            const g2 = this.ctx.createGain();
+            osc1.type = "sine";
+            osc2.type = "triangle";
+            const f1 = hasTinDayan ? dayanHz * 0.992 : dayanHz;
+            this._setParam(osc1.frequency, f1, t0);
+            this._setParam(osc2.frequency, f1 * 2.0, t0);
+            this._setParam(g2.gain, hasOpenDayan ? 0.42 : 0.22, t0);
+
+            osc1.connect(dGain);
+            osc2.connect(g2);
+            g2.connect(dGain);
+            osc1.start(t0);
+            osc2.start(t0);
+            osc1.stop(dEnd);
+            osc2.stop(dEnd);
+            this._registerActiveRecord(dGain, [osc1, osc2], dEnd, "rhythm");
+        }
+
+        // 3. Crisp Damped Syahi / Palm Tap (Ti, Te, Ra, Ki, Ka, Kat)
+        if (hasMutedTap) {
+            const mOsc = this.ctx.createOscillator();
+            const mGain = this.ctx.createGain();
+            const mEnd = t0 + 0.075;
+            mOsc.type = "triangle";
+            const fTap = (bol === "Ka" || bol === "Kat") ? 260 : 720;
+            this._setParam(mOsc.frequency, fTap, t0);
+            this._expRamp(mOsc.frequency, fTap * 0.48, t0 + 0.045);
+
+            const lvl = 0.11 * dyn;
+            this._setParam(mGain.gain, 0.0001, t0);
+            this._linRamp(mGain.gain, lvl, t0 + 0.003);
+            this._expRamp(mGain.gain, 0.0001, t0 + 0.055);
+
+            mOsc.connect(mGain);
+            this._connectWithPan(mGain, dest, (bol === "Ka" || bol === "Kat") ? -0.14 : 0.14);
+            mOsc.start(t0);
+            mOsc.stop(mEnd);
+            this._registerActiveRecord(mGain, [mOsc], mEnd, "rhythm");
+        }
+
+        this.stats.tablaTriggers++;
+        this.stats.rhythmTriggers++;
     }
 }

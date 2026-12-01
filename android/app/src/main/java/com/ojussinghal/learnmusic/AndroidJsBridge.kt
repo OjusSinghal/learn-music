@@ -26,7 +26,11 @@ class AndroidJsBridge(
 
     @JavascriptInterface
     fun downloadDatasetZip(instrument: String) {
-        val inst = if (instrument.equals("ukulele", ignoreCase = true)) "ukulele" else "piano"
+        val inst = when (instrument.trim().lowercase()) {
+            "ukulele" -> "ukulele"
+            "vocal" -> "vocal"
+            else -> "piano"
+        }
         onDownloadDatasetZip(inst)
     }
 

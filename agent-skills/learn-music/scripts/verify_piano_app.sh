@@ -37,7 +37,7 @@ run_js_module() {
 }
 
 echo "=== [1/6] Compiling Python files & Auditing Static Aesthetic / DOM / Docs Invariants ==="
-python3 -m py_compile "$APP_DIR/server.py" "$APP_DIR/scripts/calibrate_and_benchmark.py" "$APP_DIR/scripts/calibrate_ukulele.py" "$APP_DIR/scripts/analyze_session.py"
+python3 -m py_compile "$APP_DIR/server.py" "$APP_DIR/scripts/calibrate_and_benchmark.py" "$APP_DIR/scripts/calibrate_ukulele.py" "$APP_DIR/scripts/calibrate_vocal.py" "$APP_DIR/scripts/analyze_session.py"
 for sh in "$APP_DIR/scripts/macos/launch.sh" "$APP_DIR/scripts/macos/build_app.sh"; do
   [ -x "$sh" ] || { echo "FAIL: $sh missing or not executable" >&2; exit 1; }
   bash -n "$sh"
@@ -69,9 +69,21 @@ uku_curr_doc = app_dir / "docs" / "UKULELE_CURRICULUM.md"
 if not uku_curr_doc.exists() or len(uku_curr_doc.read_text(encoding="utf-8")) < 1500:
     raise RuntimeError("Missing or incomplete docs/UKULELE_CURRICULUM.md")
 
-# 2. Scan index.html, style.css, and js/**/*.js for harsh red hexes & blocking alert/window.confirm
+vocal_acoustic_doc = app_dir / "docs" / "VOCAL_ACOUSTIC_RESEARCH.md"
+if not vocal_acoustic_doc.exists() or len(vocal_acoustic_doc.read_text(encoding="utf-8")) < 4000:
+    raise RuntimeError("Missing or incomplete docs/VOCAL_ACOUSTIC_RESEARCH.md")
+
+vocal_curr_doc = app_dir / "docs" / "VOCAL_CURRICULUM.md"
+if not vocal_curr_doc.exists() or len(vocal_curr_doc.read_text(encoding="utf-8")) < 4000:
+    raise RuntimeError("Missing or incomplete docs/VOCAL_CURRICULUM.md")
+
+vocal_arch_doc = app_dir / "docs" / "VOCAL_ARCHITECTURE_PLAN.md"
+if not vocal_arch_doc.exists() or len(vocal_arch_doc.read_text(encoding="utf-8")) < 3000:
+    raise RuntimeError("Missing or incomplete docs/VOCAL_ARCHITECTURE_PLAN.md")
+
+# 2. Scan index.html, style.css, and js/**/*.js for harsh red hexes & blocking alert/confirm
 forbidden_hex = re.compile(r"#(?:ef4444|f87171|b91c1c)\b", re.IGNORECASE)
-forbidden_alert = re.compile(r"\bwindow\.alert\s*\(|\balert\s*\(|\bwindow\.confirm\s*\(")
+forbidden_alert = re.compile(r"\bwindow\.alert\s*\(|\balert\s*\(|\bwindow\.confirm\s*\(|\bconfirm\s*\(")
 
 scan_files = [
     app_dir / "index.html",
@@ -102,8 +114,8 @@ app_ids = set(re.findall(r'getElementById\(\s*"([^"]+)"\s*\)', app_js_text))
 missing_ids = sorted(app_ids - html_ids)
 if missing_ids:
     raise RuntimeError(f"js/app.js references missing DOM IDs in index.html: {missing_ids}")
-if len(app_ids) < 164:
-    raise RuntimeError(f"Expected at least 164 getElementById bindings in js/app.js, found {len(app_ids)}")
+if len(app_ids) < 172:
+    raise RuntimeError(f"Expected at least 172 getElementById bindings in js/app.js, found {len(app_ids)}")
 
 VOID_TAGS = {
     "area", "base", "br", "col", "embed", "hr", "img",
@@ -149,11 +161,11 @@ layout_parser = LayoutAuditParser()
 layout_parser.feed(html_text)
 
 # (a) Global .app-header must contain ONLY brand/nav + instrument switcher + gamification pill (never Studio controls)
-for global_id in ("btnBrandHome", "navBtnHome", "navBtnLearn", "navBtnSongs", "navBtnStudio", "instrumentSwitcher", "btnInstrumentPiano", "btnInstrumentUkulele", "headerGamificationPill"):
+for global_id in ("btnBrandHome", "navBtnHome", "navBtnLearn", "navBtnSongs", "navBtnStudio", "instrumentSwitcher", "btnInstrumentPiano", "btnInstrumentUkulele", "btnInstrumentVocal", "headerGamificationPill"):
     if "app-header" not in layout_parser.id_ancestors.get(global_id, (set(), set()))[1]:
         raise RuntimeError(f"Expected #{global_id} inside global .app-header")
 
-for kb_host_id in ("pianoKeyboard", "ukuleleFretboard"):
+for kb_host_id in ("pianoKeyboard", "ukuleleFretboard", "vocalSwaraBoard"):
     if "keyboard-section" not in layout_parser.id_ancestors.get(kb_host_id, (set(), set()))[1]:
         raise RuntimeError(f"Expected #{kb_host_id} inside #viewStudio .keyboard-section")
 
@@ -169,11 +181,17 @@ for studio_bar_id in (
     "btnStudioFreeMode",
     "studioSongSelectWrap",
     "btnOpenImport",
+    "vocalControlWrap",
+    "btnVoiceMale",
+    "btnVoiceFemale",
+    "vocalSaSelect",
+    "btnVocalTuningToggle",
     "btnOpenTrainer",
     "btnMicToggle",
     "tunerDisplay",
     "micSensSlider",
     "studioRightHints",
+    "vocalLegendPill",
 ):
     anc_ids, anc_cls = layout_parser.id_ancestors.get(studio_bar_id, (set(), set()))
     if "app-header" in anc_cls:
@@ -196,7 +214,7 @@ for main_dock_id in ("btnPlayPause", "btnModeFlow", "btnHandLeft", "tempoSlider"
         raise RuntimeError(f"Expected #{main_dock_id} inside .dock-main-row")
 
 # (c) Key CSS & JS layout invariants
-for required_css in (".studio-toolbar", ".dock-scrubber-row", ".dock-main-row", "repeat(9, minmax(0, 1fr))"):
+for required_css in (".studio-toolbar", ".dock-scrubber-row", ".dock-main-row", "repeat(9, minmax(0, 1fr))", 'body[data-instrument="vocal"]', ".vocal-control-wrap", ".vocal-swara-board-host"):
     if required_css not in css_text:
         raise RuntimeError(f"Missing required layout rule '{required_css}' in style.css")
 
@@ -242,12 +260,22 @@ required = [
     str(app_dir / "js" / "audio" / "ukulele_profile.js"),
     str(app_dir / "js" / "audio" / "session_recorder.js"),
     str(app_dir / "js" / "trainer" / "ukulele_curriculum.js"),
+    str(app_dir / "js" / "vocal" / "swaras.js"),
+    str(app_dir / "js" / "vocal" / "arranger.js"),
+    str(app_dir / "js" / "vocal" / "curriculum.js"),
+    str(app_dir / "js" / "vocal" / "songs.js"),
+    str(app_dir / "js" / "vocal" / "renderer.js"),
+    str(app_dir / "js" / "vocal" / "swara_board.js"),
+    str(app_dir / "js" / "audio" / "vocal_profile.js"),
+    str(app_dir / "js" / "audio" / "vocal_detector.js"),
+    str(app_dir / "js" / "audio" / "vocal_synth.js"),
+    str(app_dir / "js" / "trainer" / "vocal_curriculum.js"),
 ]
 for req in required:
     if req not in js_files:
         raise RuntimeError(f"Missing required ES module: {req}")
-if len(js_files) < 37:
-    raise RuntimeError(f"Expected at least 37 ES modules under js/, found {len(js_files)}")
+if len(js_files) < 47:
+    raise RuntimeError(f"Expected at least 47 ES modules under js/, found {len(js_files)}")
 
 out_json.write_text("export const ALL_JS_MODULES = " + json.dumps(js_files) + ";\n", encoding="utf-8")
 PYEOF
@@ -328,7 +356,56 @@ if (
     throw new Error(`Free/Song Studio sub-bar restore failed: ${JSON.stringify(mockApp.dom)}`);
 }
 
-print(`Loaded all ${ALL_JS_MODULES.length} ES modules & verified Studio sub-bar mutual exclusion cleanly.`);
+// Verify Ukulele & Vocal curriculum sub-bar mutual exclusion + #vocalControlWrap visibility
+const mockMultiApp = {
+    activeInstrument: "ukulele",
+    activeCurriculumPartId: "uku_l9_4_p3",
+    _resolvePartEntry: PianoApp.prototype._resolvePartEntry,
+    dom: {
+        studioCurriculumBar: { style: {} },
+        studioSongSelectWrap: { style: {} },
+        btnOpenImport: { style: {} },
+        vocalControlWrap: { style: {} },
+        studioContextLabel: { textContent: "", title: "" },
+        btnStudioNextPart: { disabled: false, title: "" }
+    }
+};
+PianoApp.prototype.updateStudioCurriculumBar.call(mockMultiApp);
+if (
+    mockMultiApp.dom.studioCurriculumBar.style.display !== "inline-flex" ||
+    mockMultiApp.dom.studioSongSelectWrap.style.display !== "none" ||
+    mockMultiApp.dom.vocalControlWrap.style.display !== "none" ||
+    mockMultiApp.dom.btnStudioNextPart.disabled !== true
+) {
+    throw new Error(`Ukulele Studio sub-bar mutual exclusion failed: ${JSON.stringify(mockMultiApp.dom)}`);
+}
+
+mockMultiApp.activeInstrument = "vocal";
+mockMultiApp.activeCurriculumPartId = "voc_l9_4_p3";
+PianoApp.prototype.updateStudioCurriculumBar.call(mockMultiApp);
+if (
+    mockMultiApp.dom.studioCurriculumBar.style.display !== "inline-flex" ||
+    mockMultiApp.dom.studioSongSelectWrap.style.display !== "none" ||
+    mockMultiApp.dom.btnOpenImport.style.display !== "none" ||
+    mockMultiApp.dom.vocalControlWrap.style.display !== "inline-flex" ||
+    !mockMultiApp.dom.studioContextLabel.textContent.startsWith("Lv 9 · Lesson 4 · Part 3/3") ||
+    mockMultiApp.dom.btnStudioNextPart.disabled !== true
+) {
+    throw new Error(`Vocal Curriculum Studio sub-bar check failed: ${JSON.stringify(mockMultiApp.dom)}`);
+}
+
+mockMultiApp.activeCurriculumPartId = null;
+PianoApp.prototype.updateStudioCurriculumBar.call(mockMultiApp);
+if (
+    mockMultiApp.dom.studioCurriculumBar.style.display !== "none" ||
+    mockMultiApp.dom.studioSongSelectWrap.style.display !== "flex" ||
+    mockMultiApp.dom.btnOpenImport.style.display !== "inline-flex" ||
+    mockMultiApp.dom.vocalControlWrap.style.display !== "inline-flex"
+) {
+    throw new Error(`Vocal Free/Song Studio sub-bar restore failed: ${JSON.stringify(mockMultiApp.dom)}`);
+}
+
+print(`Loaded all ${ALL_JS_MODULES.length} ES modules & verified Piano/Ukulele/Vocal Studio sub-bar mutual exclusion cleanly.`);
 EOF
 if [[ -x "$JSC" ]]; then
     sed -i '' 's/"file:\/\/" + //g' "$TMP_DIR/check_modules.mjs" 2>/dev/null || sed -i 's/"file:\/\/" + //g' "$TMP_DIR/check_modules.mjs"
@@ -453,7 +530,10 @@ import {
     ProgressManager,
     PIANIST_RANKS,
     UKULELE_RANKS,
-    UKULELE_ACHIEVEMENT_DEFINITIONS
+    UKULELE_ACHIEVEMENT_DEFINITIONS,
+    VOCAL_STORAGE_KEY,
+    VOCAL_RANKS,
+    VOCAL_ACHIEVEMENT_DEFINITIONS
 } from "${IMPORT_PREFIX}/js/gamification/progress.js";
 import { UkuleleArranger, verifyUkuleleSong } from "${IMPORT_PREFIX}/js/ukulele/arranger.js";
 import { UKULELE_STRINGS, chordToTabNotes } from "${IMPORT_PREFIX}/js/ukulele/chords.js";
@@ -473,6 +553,35 @@ import { UkuleleSynthesizer } from "${IMPORT_PREFIX}/js/audio/ukulele_synth.js";
 import { UkulelePolyphonicDetector, identifyUkuleleChord } from "${IMPORT_PREFIX}/js/audio/ukulele_detector.js";
 import { PracticeSessionRecorder, sanitizeSessionId } from "${IMPORT_PREFIX}/js/audio/session_recorder.js";
 import { UKULELE_TRAINING_CURRICULUM } from "${IMPORT_PREFIX}/js/trainer/ukulele_curriculum.js";
+import {
+    SWARA_DEFS,
+    JUST_RATIOS,
+    SHRUTI_22,
+    THAAT_DEFINITIONS,
+    TAAL_DEFINITIONS,
+    VOICE_PRESETS,
+    swaraToFreq,
+    freqToSwaraInfo,
+    midiToSwaraLabel
+} from "${IMPORT_PREFIX}/js/vocal/swaras.js";
+import {
+    VOCAL_CURRICULUM,
+    getVocalCurriculumLevels,
+    getVocalLevelByNumber,
+    getVocalLessonById,
+    getVocalPartById,
+    getNextVocalPart,
+    getAllVocalCurriculumParts,
+    getVocalCurriculumSongById,
+    getVocalPartSongResolved
+} from "${IMPORT_PREFIX}/js/vocal/curriculum.js";
+import { VOCAL_SONGS, VOCAL_SONG_LIBRARY, getVocalSongById } from "${IMPORT_PREFIX}/js/vocal/songs.js";
+import { VocalArranger, transposeVocalSong, verifyVocalSong } from "${IMPORT_PREFIX}/js/vocal/arranger.js";
+import { VocalPitchRenderer, VocalCanvasRenderer } from "${IMPORT_PREFIX}/js/vocal/renderer.js";
+import { VocalSwaraBoard, VOCAL_BOARD_OFFSETS } from "${IMPORT_PREFIX}/js/vocal/swara_board.js";
+import { VocalPitchDetector } from "${IMPORT_PREFIX}/js/audio/vocal_detector.js";
+import { VocalSynthesizer } from "${IMPORT_PREFIX}/js/audio/vocal_synth.js";
+import { VOCAL_TRAINING_CURRICULUM, getVocalTrainingSteps } from "${IMPORT_PREFIX}/js/trainer/vocal_curriculum.js";
 EOF
 cat << 'EOF' >> "$TMP_DIR/regression_suite.mjs"
 
@@ -1623,6 +1732,531 @@ if (!sBuilt || sBuilt.telemetry.audio.numSamples !== 5120 || sBuilt.wavBuffer.by
     throw new Error("PracticeSessionRecorder WAV payload mismatch");
 }
 print("PASS PracticeSessionRecorder gapless 16-bit PCM WAV & synchronized telemetry verification.");
+
+// 12. Permanent Hindustani Classical Vocal Full-Stack Regression Suite
+// 12a. swaras.js Just Intonation, 12-TET, 22-Shruti, 10 Thaats, 7 Taals & Male/Female Presets
+if (
+    SWARA_DEFS.length !== 12 ||
+    SHRUTI_22.length !== 22 ||
+    Object.keys(THAAT_DEFINITIONS).length < 10 ||
+    Object.keys(TAAL_DEFINITIONS).length < 7 ||
+    VOICE_PRESETS.male.defaultSaMidi !== 49 ||
+    VOICE_PRESETS.female.defaultSaMidi !== 56
+) {
+    throw new Error("swaras.js core Hindustani musicology constants mismatch");
+}
+const paCents = 1200 * Math.log2(JUST_RATIOS[7]);
+const gaCents = 1200 * Math.log2(JUST_RATIOS[4]);
+const maCents = 1200 * Math.log2(JUST_RATIOS[5]);
+if (Math.abs(paCents - 701.955) > 0.01 || Math.abs(gaCents - 386.314) > 0.01 || Math.abs(maCents - 498.045) > 0.01) {
+    throw new Error(`swaras.js 5-limit JI ratios mismatch: Pa=${paCents}, Ga=${gaCents}, Ma=${maCents}`);
+}
+for (const sa of [49, 56]) {
+    for (const tun of ["just", "12tet"]) {
+        for (let off = -5; off <= 19; off++) {
+            const hz = swaraToFreq(off, sa, tun);
+            const info = freqToSwaraInfo(hz, sa, tun);
+            if (!info || info.swaraOffset !== off || Math.abs(info.centsOff ?? info.cents ?? 99) > 0.25) {
+                throw new Error(`swaras.js round-trip failed for sa=${sa}, tun=${tun}, off=${off}: ${JSON.stringify(info)}`);
+            }
+        }
+    }
+}
+if (!midiToSwaraLabel(49, 49).includes("S")) {
+    throw new Error("midiToSwaraLabel failed for tonic Sa");
+}
+print("PASS swaras.js (12 Swaras, 5-Limit JI & 12-TET <=0.25c round-trips, 22 Shrutis, 10 Thaats, 7 Taals, Male C#3/Female G#3).");
+
+// 12b. All 9 Vocal Curriculum Levels (36 lessons, 108 parts, 3,513 notes, Male & Female transposition)
+if (VOCAL_CURRICULUM.length !== 9 || getVocalCurriculumLevels().length !== 9) {
+    throw new Error(`Expected 9 Vocal curriculum levels, got ${VOCAL_CURRICULUM.length}`);
+}
+let vocLessonsTotal = 0;
+let vocPartsTotal = 0;
+let vocCurrNotesTotal = 0;
+const vocSeenPartIds = new Set();
+const vocSeenLessonIds = new Set();
+const vocStylesSeen = new Set();
+for (let lvNum = 1; lvNum <= 9; lvNum++) {
+    const lv = getVocalLevelByNumber(lvNum);
+    if (!lv || lv.level !== lvNum || !Array.isArray(lv.lessons) || lv.lessons.length !== 4) {
+        throw new Error(`Invalid Vocal Level ${lvNum}`);
+    }
+    const types = new Set();
+    for (const lesson of lv.lessons) {
+        vocLessonsTotal++;
+        if (
+            !lesson.id ||
+            vocSeenLessonIds.has(lesson.id) ||
+            seenLessonIds.has(lesson.id) ||
+            getVocalLessonById(lesson.id)?.id !== lesson.id
+        ) {
+            throw new Error(`Invalid or colliding Vocal lesson ID: ${lesson.id}`);
+        }
+        vocSeenLessonIds.add(lesson.id);
+        if (!Array.isArray(lesson.parts) || lesson.parts.length !== 3) {
+            throw new Error(`Vocal lesson ${lesson.id} must have 3 parts`);
+        }
+        for (const part of lesson.parts) {
+            vocPartsTotal++;
+            types.add(part.partType);
+            if (
+                !part.id ||
+                vocSeenPartIds.has(part.id) ||
+                seenPartIds.has(part.id) ||
+                ukuSeenPartIds.has(part.id) ||
+                getVocalPartById(part.id)?.part?.id !== part.id
+            ) {
+                throw new Error(`Invalid or colliding Vocal part ID: ${part.id}`);
+            }
+            vocSeenPartIds.add(part.id);
+            if (!part.song || part.song.instrument !== "vocal" || !VALID_BACKING_STYLES.has(part.song.backingStyle)) {
+                throw new Error(`Invalid Vocal curriculum song metadata on ${part.id}: style=${part.song?.backingStyle}`);
+            }
+            vocStylesSeen.add(part.song.backingStyle);
+            if (getVocalCurriculumSongById(part.song.id)?.part?.id !== part.id) {
+                throw new Error(`Unindexed Vocal curriculum song ID: ${part.song.id}`);
+            }
+            for (const cfg of [{ saMidi: 49, intonation: "just" }, { saMidi: 56, intonation: "12tet" }]) {
+                const resolved = getVocalPartSongResolved(part.id, cfg);
+                const vRes = verifyVocalSong(resolved);
+                if (!vRes.valid) {
+                    throw new Error(`Vocal curriculum ${part.id} failed verifyVocalSong(${JSON.stringify(cfg)}): ${JSON.stringify(vRes.errors.slice(0, 3))}`);
+                }
+            }
+            vocCurrNotesTotal += part.song.notes.length;
+        }
+    }
+    if (!types.has("swara") || !types.has("raga") || !types.has("bandish")) {
+        throw new Error(`Vocal Level ${lvNum} missing swara/raga/bandish part types: ${JSON.stringify([...types])}`);
+    }
+}
+const allVocFlat = getAllVocalCurriculumParts();
+let vocChain = 0;
+let vocCur = allVocFlat[0];
+while (vocCur) {
+    vocChain++;
+    vocCur = getNextVocalPart(vocCur.part.id);
+}
+if (vocChain !== 108 || vocPartsTotal !== 108 || vocLessonsTotal !== 36 || vocCurrNotesTotal !== 3513) {
+    throw new Error(`Vocal curriculum summary mismatch: chain=${vocChain}, parts=${vocPartsTotal}, lessons=${vocLessonsTotal}, notes=${vocCurrNotesTotal}`);
+}
+if (vocStylesSeen.size < 7) {
+    throw new Error(`Expected all 7 tanpura_* styles across VOCAL_CURRICULUM, saw ${vocStylesSeen.size}: ${JSON.stringify([...vocStylesSeen])}`);
+}
+print(`PASS All 9 Vocal Curriculum Levels (${vocLessonsTotal} lessons, ${vocPartsTotal} parts, ${vocCurrNotesTotal} notes, ${vocStylesSeen.size} Tanpura/Taal styles) Male & Female schema verification.`);
+
+// 12c. All 8 Native Hindustani VOCAL_SONGS + VocalArranger on all 8 Piano Repertoire Songs
+if (VOCAL_SONGS.length !== 8 || VOCAL_SONG_LIBRARY !== VOCAL_SONGS) {
+    throw new Error(`Expected 8 VOCAL_SONGS, got ${VOCAL_SONGS.length}`);
+}
+let vocSongNotesTotal = 0;
+for (const vs of VOCAL_SONGS) {
+    if (getVocalSongById(vs.id)?.id !== vs.id || !vs.raga || !vs.thaat || !vs.taal || !VALID_BACKING_STYLES.has(vs.backingStyle)) {
+        throw new Error(`Invalid VOCAL_SONGS entry: ${vs.id}`);
+    }
+    for (const cfg of [{ saMidi: 49, intonation: "just" }, { saMidi: 56, intonation: "12tet" }]) {
+        const tSong = transposeVocalSong(vs, cfg.saMidi, { intonation: cfg.intonation });
+        const vRes = verifyVocalSong(tSong);
+        if (!vRes.valid) {
+            throw new Error(`VOCAL_SONGS ${vs.id} failed verifyVocalSong: ${JSON.stringify(vRes.errors.slice(0, 3))}`);
+        }
+    }
+    vocSongNotesTotal += vs.notes.length;
+}
+let vocArrangedNotesTotal = 0;
+for (const s of allEightSongs) {
+    for (const cfg of [{ saMidi: 49, intonation: "just" }, { saMidi: 56, intonation: "12tet" }]) {
+        const arrSong = VocalArranger.arrangeSongForVocal(s, cfg);
+        const vRes = verifyVocalSong(arrSong);
+        if (!vRes.valid || arrSong.instrument !== "vocal") {
+            throw new Error(`VocalArranger failed on ${s.id} (${JSON.stringify(cfg)}): ${JSON.stringify(vRes.errors.slice(0, 3))}`);
+        }
+        if (cfg.saMidi === 49) vocArrangedNotesTotal += arrSong.notes.length;
+    }
+}
+print(`PASS All 8 Hindustani VOCAL_SONGS (${vocSongNotesTotal} notes) & VocalArranger on all 8 Piano Songs (${vocArrangedNotesTotal} notes, 0 overlaps, Male/Female movable-Sa).`);
+
+// 12d. VocalPitchDetector & 18-Step Vocal Calibration Curriculum DSP Suite
+if (VOCAL_TRAINING_CURRICULUM.length !== 18) {
+    throw new Error(`Expected 18 Vocal calibration trainer steps, got ${VOCAL_TRAINING_CURRICULUM.length}`);
+}
+const vocQuickCount = VOCAL_TRAINING_CURRICULUM.filter((s) => s.quickEssential).length;
+if (vocQuickCount !== 8) {
+    throw new Error(`Expected 8 Quick Essential Vocal trainer steps, got ${vocQuickCount}`);
+}
+const femaleTrainerSteps = getVocalTrainingSteps(56, "female", "just");
+const femaleSaStep = femaleTrainerSteps.find((s) => s.id === "voc_step_05_swara_sa");
+if (!femaleSaStep || femaleSaStep.expectedMidis?.[0] !== 56) {
+    throw new Error(`getVocalTrainingSteps(56, 'female') did not transpose Sa step to MIDI 56: ${JSON.stringify(femaleSaStep)}`);
+}
+
+const srVoc = 48000;
+const vocDet = new VocalPitchDetector({ sampleRate: srVoc, voiceType: "male", tonicSaMidi: 49, tuningSystem: "just" });
+// (i) Digital silence -> 0 FP
+const vocSil = vocDet.detect(new Float32Array(4096), { nowMs: 100 });
+if (!vocSil.silence || vocSil.isVoiced || vocSil.activeNotes.length !== 0) {
+    throw new Error(`VocalPitchDetector false positive on digital silence: ${JSON.stringify(vocSil)}`);
+}
+// (ii) Male weak-h1 formant trap (G2 = 98.0 Hz, h2=1.0, h4=0.70, h1=0.12, h3=0.15) -> 0 octave-up error
+vocDet.resetState();
+const maleWeakPcm = new Float32Array(Math.floor(srVoc * 0.35));
+for (let i = 0; i < maleWeakPcm.length; i++) {
+    const t = i / srVoc;
+    const f0 = 98.0;
+    maleWeakPcm[i] = 0.14 * (
+        0.12 * Math.sin(2 * Math.PI * f0 * t) +
+        1.00 * Math.sin(2 * Math.PI * 2 * f0 * t) +
+        0.15 * Math.sin(2 * Math.PI * 3 * f0 * t) +
+        0.70 * Math.sin(2 * Math.PI * 4 * f0 * t) +
+        0.08 * Math.sin(2 * Math.PI * 5 * f0 * t) +
+        0.25 * Math.sin(2 * Math.PI * 6 * f0 * t)
+    );
+}
+let maleWeakRes = null;
+for (let pos = 0; pos + 4096 <= maleWeakPcm.length; pos += 1024) {
+    maleWeakRes = vocDet.detect(maleWeakPcm.subarray(pos, pos + 4096), { nowMs: 200 + (pos / srVoc) * 1000 });
+}
+const maleWeakCents = maleWeakRes?.centerFreq ? Math.abs(1200 * Math.log2(maleWeakRes.centerFreq / 98.0)) : 999;
+if (!maleWeakRes || !maleWeakRes.isVoiced || maleWeakCents > 6.0) {
+    throw new Error(`VocalPitchDetector Male weak-h1 G2 (98Hz) trap failed: freq=${maleWeakRes?.centerFreq}, cents=${maleWeakCents}`);
+}
+// (iii) Female soprano pure head-voice trap (F5 = 698.46 Hz, h1=1.0, h2=0.12, h3=0.03) -> 0 sub-octave error
+vocDet.setVocalConfig({ voiceType: "female", saMidi: 56, tuningSystem: "just" });
+vocDet.resetState();
+const fF5 = 440.0 * Math.pow(2, (77 - 69) / 12);
+const femPurePcm = new Float32Array(Math.floor(srVoc * 0.35));
+for (let i = 0; i < femPurePcm.length; i++) {
+    const t = i / srVoc;
+    femPurePcm[i] = 0.22 * (
+        1.00 * Math.sin(2 * Math.PI * fF5 * t) +
+        0.12 * Math.sin(2 * Math.PI * 2 * fF5 * t) +
+        0.03 * Math.sin(2 * Math.PI * 3 * fF5 * t)
+    );
+}
+let femPureRes = null;
+for (let pos = 0; pos + 4096 <= femPurePcm.length; pos += 1024) {
+    femPureRes = vocDet.detect(femPurePcm.subarray(pos, pos + 4096), { nowMs: 600 + (pos / srVoc) * 1000 });
+}
+const femPureCents = femPureRes?.centerFreq ? Math.abs(1200 * Math.log2(femPureRes.centerFreq / fF5)) : 999;
+if (!femPureRes || !femPureRes.isVoiced || femPureCents > 6.0) {
+    throw new Error(`VocalPitchDetector Female soprano F5 (698.5Hz) sub-octave trap failed: freq=${femPureRes?.centerFreq}, cents=${femPureCents}`);
+}
+// (iv) Male vibrato Pa (+-30c @ 5.5 Hz over C#3 Sa = 138.5913 Hz -> Pa = 207.887 Hz)
+vocDet.setVocalConfig({ voiceType: "male", saMidi: 49, tuningSystem: "just" });
+vocDet.resetState();
+const fSaMale = 440.0 * Math.pow(2, (49 - 69) / 12);
+const fPaMale = fSaMale * 1.5;
+const vibPcm = new Float32Array(Math.floor(srVoc * 0.65));
+let vibPhase = 0;
+for (let i = 0; i < vibPcm.length; i++) {
+    const t = i / srVoc;
+    const fInst = fPaMale * Math.pow(2, (30.0 * Math.sin(2 * Math.PI * 5.5 * t)) / 1200.0);
+    vibPhase += (2 * Math.PI * fInst) / srVoc;
+    vibPcm[i] = 0.18 * (
+        0.55 * Math.sin(vibPhase) +
+        0.85 * Math.sin(2 * vibPhase) +
+        0.45 * Math.sin(3 * vibPhase) +
+        0.20 * Math.sin(4 * vibPhase)
+    );
+}
+let vibRes = null;
+for (let pos = 0; pos + 4096 <= vibPcm.length; pos += 1024) {
+    vibRes = vocDet.detect(vibPcm.subarray(pos, pos + 4096), { nowMs: 1200 + (pos / srVoc) * 1000 });
+}
+const vibCenterErr = vibRes?.centerFreq ? Math.abs(1200 * Math.log2(vibRes.centerFreq / fPaMale)) : 999;
+if (!vibRes || !vibRes.isVoiced || vibRes.swaraSymbol !== "P" || vibCenterErr > 6.0) {
+    throw new Error(`VocalPitchDetector Vibrato Pa center-pitch failed: swara=${vibRes?.swaraSymbol}, err=${vibCenterErr}c`);
+}
+// (v) Unvoiced sibilant / breath rejection (deterministic PRNG high-frequency noise)
+vocDet.resetState();
+const noisePcm = new Float32Array(4096);
+let seed = 1337;
+let prevN = 0;
+for (let i = 0; i < 4096; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const w = (seed / 0x80000000) - 1.0;
+    noisePcm[i] = 0.08 * (w - 0.92 * prevN); // high-pass sibilant /s/
+    prevN = w;
+}
+const sibRes = vocDet.detect(noisePcm, { nowMs: 2500 });
+if (sibRes.isVoiced) {
+    throw new Error(`VocalPitchDetector failed to reject unvoiced sibilant/breath noise: ${JSON.stringify(sibRes)}`);
+}
+// (vi) Speaker-mode Tanpura bleed suppression (idle Tanpura -> 0 FP; sung Ga over Tanpura -> Ga)
+vocDet.resetState();
+vocDet.setTanpuraState({ active: true, saHz: fSaMale, fifthMode: "Pa", suppressionMode: "speaker" });
+const synthTanpuraFrame = (len, startSample = 0) => {
+    const out = new Float32Array(len);
+    const roots = [fSaMale * 0.75, fSaMale, fSaMale * 1.0005, fSaMale * 0.5];
+    for (let i = 0; i < len; i++) {
+        const t = (startSample + i) / srVoc;
+        let s = 0;
+        for (const r of roots) {
+            for (let h = 1; h <= 6; h++) {
+                s += (0.015 / Math.pow(h, 0.8)) * Math.sin(2 * Math.PI * r * h * t);
+            }
+        }
+        out[i] = s;
+    }
+    return out;
+};
+for (let k = 0; k < 4; k++) {
+    vocDet.learnTanpuraFrame(synthTanpuraFrame(4096, k * 1024));
+}
+let idleTanFp = 0;
+for (let k = 4; k < 8; k++) {
+    const r = vocDet.detect(synthTanpuraFrame(4096, k * 1024), { nowMs: 3000 + k * 22, tanpuraActive: true, tanpuraSaHz: fSaMale });
+    if (r.isVoiced) idleTanFp++;
+}
+if (idleTanFp > 0) {
+    throw new Error(`VocalPitchDetector produced ${idleTanFp} false positives on idle Tanpura drone bleed`);
+}
+const fGaMale = fSaMale * (5 / 4);
+const sungOverTanPcm = synthTanpuraFrame(Math.floor(srVoc * 0.35), 0);
+for (let i = 0; i < sungOverTanPcm.length; i++) {
+    const t = i / srVoc;
+    sungOverTanPcm[i] += 0.16 * (
+        0.65 * Math.sin(2 * Math.PI * fGaMale * t) +
+        0.75 * Math.sin(2 * Math.PI * 2 * fGaMale * t) +
+        0.35 * Math.sin(2 * Math.PI * 3 * fGaMale * t)
+    );
+}
+let sungTanRes = null;
+for (let pos = 0; pos + 4096 <= sungOverTanPcm.length; pos += 1024) {
+    sungTanRes = vocDet.detect(sungOverTanPcm.subarray(pos, pos + 4096), { nowMs: 3600 + (pos / srVoc) * 1000, tanpuraActive: true, tanpuraSaHz: fSaMale });
+}
+if (!sungTanRes || !sungTanRes.isVoiced || sungTanRes.swaraSymbol !== "G") {
+    throw new Error(`VocalPitchDetector failed to track sung Ga over Tanpura bleed: swara=${sungTanRes?.swaraSymbol}, voiced=${sungTanRes?.isVoiced}`);
+}
+print(`PASS VocalPitchDetector DSP (Silence=0 FP, Male weak-h1 G2=${maleWeakCents.toFixed(2)}c, Female F5=${femPureCents.toFixed(2)}c, Vibrato Pa=${vibCenterErr.toFixed(2)}c, Sibilant=0 FP, Tanpura Idle=0 FP + Sung Ga OK, 18 Trainer Steps).`);
+
+// 12e. NoteEvaluator Vocal Flow Hold + Wait Lock + Tanpura/Tabla Toggle Immunity
+const vocEvalSong = {
+    id: "voc_eval_test",
+    instrument: "vocal",
+    saMidi: 49,
+    tuning: "just",
+    bpm: 80,
+    beatsPerMeasure: 4,
+    timeSignature: [4, 4],
+    backingStyle: "tanpura_teentaal",
+    notes: [
+        { pitch: 49, swaraOffset: 0, targetFreqHz: fSaMale, time: 0.0, duration: 1.0, lane: "vocal", hand: "right", clef: "treble", swaraCode: "S", swaraColor: "#48A870" },
+        { pitch: 56, swaraOffset: 7, targetFreqHz: fPaMale, time: 1.2, duration: 1.0, lane: "vocal", hand: "right", clef: "treble", swaraCode: "P", swaraColor: "#48A870" }
+    ]
+};
+const evVocFlow = new NoteEvaluator({ mode: "flow" });
+evVocFlow.loadSong(JSON.parse(JSON.stringify(vocEvalSong)));
+// Toggling BOTH Tanpura (left) and Tabla (right) OFF must NEVER disable vocal evaluation!
+evVocFlow.setActiveHands({ left: false, right: false });
+const hopSec = 1024 / 48000;
+for (let t = 0.0; t <= 1.12; t += hopSec) {
+    evVocFlow.evaluateVocalFrame({ isVoiced: true, centerFreq: fSaMale, instantFreq: fSaMale, rawMidi: 49, swaraSymbol: "S" }, t, hopSec);
+}
+// Unvoiced breath frames between notes must cause 0 wrong notes
+for (let t = 1.13; t < 1.20; t += hopSec) {
+    evVocFlow.evaluateVocalFrame({ isVoiced: false, unpitched: true, silence: false }, t, hopSec);
+}
+for (let t = 1.20; t <= 2.35; t += hopSec) {
+    evVocFlow.evaluateVocalFrame({ isVoiced: true, centerFreq: fPaMale, instantFreq: fPaMale, rawMidi: 56, swaraSymbol: "P" }, t, hopSec);
+}
+if (evVocFlow.noteStats.perfect !== 2 || evVocFlow.noteStats.wrong !== 0 || evVocFlow.noteStats.missed !== 0) {
+    throw new Error(`Vocal Flow evaluation / Tanpura+Tabla toggle immunity failed: ${JSON.stringify(evVocFlow.noteStats)}`);
+}
+
+const evVocWait = new NoteEvaluator({ mode: "wait" });
+evVocWait.loadSong(JSON.parse(JSON.stringify(vocEvalSong)));
+evVocWait.setActiveHands({ left: false, right: false });
+evVocWait.shouldWaitAtTime(0.0);
+// 2-frame pass-through must NOT prematurely complete sustained swara
+let waitRes = null;
+for (let k = 0; k < 2; k++) {
+    waitRes = evVocWait.evaluateVocalFrame({ isVoiced: true, centerFreq: fSaMale, instantFreq: fSaMale, rawMidi: 49 }, 0.0, hopSec);
+}
+if (!waitRes || waitRes.chordCompleted || !(waitRes.waitLockProgress > 0 && waitRes.waitLockProgress < 1)) {
+    throw new Error(`Vocal Wait prematurely unlocked on 2-frame pass-through: ${JSON.stringify(waitRes)}`);
+}
+// Holding steady pitch >= 180ms completes Wait target cleanly
+for (let k = 0; k < 10 && !waitRes.chordCompleted; k++) {
+    waitRes = evVocWait.evaluateVocalFrame({ isVoiced: true, centerFreq: fSaMale, instantFreq: fSaMale, rawMidi: 49 }, 0.0, hopSec);
+}
+if (!waitRes.chordCompleted || evVocWait.noteStats.perfect !== 1) {
+    throw new Error(`Vocal Wait steady pitch-lock did not complete after >=180ms: ${JSON.stringify(waitRes)}, stats=${JSON.stringify(evVocWait.noteStats)}`);
+}
+print("PASS NoteEvaluator Vocal Continuous Flow Hold, Wait >=180ms Pitch-Lock, 0 Breath Spam & Tanpura/Tabla Toggle Immunity.");
+
+// 12f. VocalPitchRenderer, VocalSwaraBoard & GameEngine 3-Way Swap + Vocal Headphone Split
+if (VocalCanvasRenderer !== VocalPitchRenderer || VOCAL_BOARD_OFFSETS.length !== 25) {
+    throw new Error("VocalPitchRenderer alias or 25-pad VOCAL_BOARD_OFFSETS mismatch");
+}
+const vocRenderer = new VocalPitchRenderer(mockCanvas);
+vocRenderer.setVocalConfig({ voiceType: "male", saMidi: 49, tuning: "just", raga: "Yaman", thaat: "Kalyan", taal: "Teentaal", ragaSwaras: [0, 2, 4, 6, 7, 9, 11] });
+vocRenderer.pushLivePitch({ isVoiced: true, f0Hz: fSaMale, rawMidi: 49, swara: "Sa", cents: 0 }, 0.15);
+vocRenderer.setTunerState({ active: true, isVoiced: true, f0Hz: fSaMale, rawMidi: 49, swara: "Sa", swaraSymbol: "S", centsOff: 1, ornament: "steady" });
+vocRenderer.addHitFeedback("MISSED", "#64748B", true, { kind: "missed", pitch: 49 });
+if (vocRenderer.hitTexts.length !== 0 || vocRenderer.particles.length !== 0) {
+    throw new Error("VocalPitchRenderer spawned popups/particles on MISSED note");
+}
+const vocYamanSong = getVocalSongById("voc_song_yaman_eri_aali");
+const vocBall = vocRenderer.computeBallPosition(vocYamanSong.notes, 0.25, { playheadX: 312, laneTop: 64, laneBottom: 300, minOffset: -5, maxOffset: 19 });
+if (!vocBall || !Number.isFinite(vocBall.y)) {
+    throw new Error("VocalPitchRenderer.computeBallPosition failed");
+}
+vocRenderer.render({
+    currentTime: 0.25,
+    startTime: -2.0,
+    leadInBeats: 4,
+    firstNoteTime: 0.0,
+    isPlaying: true,
+    currentBpm: 96,
+    song: vocYamanSong,
+    score: 500,
+    streak: 5,
+    multiplier: 2,
+    isWaiting: false,
+    waitTargetNote: null,
+    waitTargetChord: [],
+    waitLockProgress: 0,
+    activeHands: { left: true, right: true }
+});
+
+const vocBoard = new VocalSwaraBoard(makeMockEl(), { voiceType: "male", saMidi: 49 });
+vocBoard.setVocalConfig({ voiceType: "female", saMidi: 56, tuning: "just", raga: "Yaman" });
+vocBoard.pressKey(56, "#48A870", "playing");
+if (!vocBoard.activeKeys.has(56)) {
+    throw new Error("VocalSwaraBoard.pressKey(56) did not track active female tonic Sa");
+}
+vocBoard.setTunerState({ active: true, isVoiced: true, f0Hz: 207.65, midi: 56, rawMidi: 56, swara: "Sa", centsOff: 0 });
+vocBoard.clearAll();
+if (vocBoard.activeKeys.size !== 0) {
+    throw new Error("VocalSwaraBoard.clearAll() did not clear active keys");
+}
+
+// GameEngine 3-way Piano -> Ukulele -> Vocal -> Piano swap + Vocal Headphone Split
+const vocSynth = new VocalSynthesizer(testSynth);
+testGame.setInstrumentContext({ instrument: "ukulele", renderer: ukuRenderer, keyboard: null, synth: ukuSynth });
+testGame.setInstrumentContext({ instrument: "vocal", renderer: vocRenderer, keyboard: vocBoard, synth: vocSynth });
+testGame.setVocalConfig({ voiceType: "male", saMidi: 49, tuning: "just" });
+testGame.setMode("flow");
+testGame.loadSong(JSON.parse(JSON.stringify(vocYamanSong)));
+testGame.seek(0.0);
+testGame.setReferenceAudio(false);
+testGame.setBackingAudio(true);
+const vocGuideBeforeOff = vocSynth.playNoteCount;
+const vocBackingBeforeOff = testGame.backingTrack.stats.totalScheduledNodes;
+testGame.play();
+testGame.step(0.20);
+testGame.step(0.45);
+if (vocSynth.playNoteCount !== vocGuideBeforeOff) {
+    throw new Error(`Vocal Play-Along OFF failed to mute VocalSynthesizer guide notes (delta=${vocSynth.playNoteCount - vocGuideBeforeOff})`);
+}
+if (testGame.backingTrack.stats.totalScheduledNodes <= vocBackingBeforeOff) {
+    throw new Error("BackingTrackEngine (Tanpura+Tabla) stopped when Vocal Play-Along was OFF");
+}
+testGame.setReferenceAudio(true);
+const vocGuideBeforeOn = vocSynth.playNoteCount;
+testGame.step(0.75);
+if (vocSynth.playNoteCount <= vocGuideBeforeOn) {
+    throw new Error("Vocal Play-Along ON did not trigger VocalSynthesizer guide notes");
+}
+testGame.setVocalLayer("tabla", false);
+if (testGame.getVocalLayers().tabla !== false || testGame.getVocalLayers().tanpura !== true) {
+    throw new Error(`GameEngine.setVocalLayer('tabla', false) mismatch: ${JSON.stringify(testGame.getVocalLayers())}`);
+}
+testGame.setVocalLayer("tabla", true);
+testGame.pause();
+if (testGame.backingTrack.getActiveVoiceCount() !== 0) {
+    throw new Error("Vocal pause() left active Tanpura/Tabla voices in BackingTrackEngine");
+}
+testGame.setInstrumentContext({ instrument: "piano", renderer, keyboard: null, synth: testSynth });
+print("PASS VocalPitchRenderer, VocalSwaraBoard (25 pads), GameEngine 3-Way Swap & Vocal Headphone Split (Tanpura+Tabla vs Guide Voice).");
+
+// 12g. 3-Way ProgressManager Isolation (Piano vs Ukulele vs Vocal) & PracticeSessionRecorder "vocal"
+const pmVoc = new ProgressManager({
+    storage: mockStorage,
+    storageKey: VOCAL_STORAGE_KEY,
+    curriculum: VOCAL_CURRICULUM,
+    ranks: VOCAL_RANKS,
+    achievements: VOCAL_ACHIEVEMENT_DEFINITIONS,
+    instrument: "vocal"
+});
+pmVoc.recordPartCompletion("voc_l1_1_p1", { accuracy: 96, score: 2100, mode: "flow", playedAt: "2026-11-12T15:00:00Z" });
+pmVoc.recordPartCompletion("voc_l1_1_p2", { accuracy: 95, score: 2200, mode: "flow", playedAt: "2026-11-12T15:05:00Z" });
+pmVoc.recordPartCompletion("voc_l1_1_p3", { accuracy: 97, score: 2600, mode: "flow", playedAt: "2026-11-12T15:10:00Z" });
+pmVoc.recordSongCompletion("wise_men_say", { accuracy: 97, score: 11000, mode: "flow", playedAt: "2026-11-12T15:15:00Z" });
+const pmVocReload = new ProgressManager({
+    storage: mockStorage,
+    storageKey: VOCAL_STORAGE_KEY,
+    curriculum: VOCAL_CURRICULUM,
+    ranks: VOCAL_RANKS,
+    achievements: VOCAL_ACHIEVEMENT_DEFINITIONS,
+    instrument: "vocal"
+});
+const pmPianoCheck3 = new ProgressManager({ storage: mockStorage, curriculum: PIANO_CURRICULUM });
+const pmUkuCheck3 = new ProgressManager({
+    storage: mockStorage,
+    storageKey: "yousician_ukulele_progress_v1",
+    curriculum: UKULELE_CURRICULUM,
+    ranks: UKULELE_RANKS,
+    achievements: UKULELE_ACHIEVEMENT_DEFINITIONS,
+    instrument: "ukulele"
+});
+if (
+    VOCAL_RANKS.length !== 6 ||
+    VOCAL_ACHIEVEMENT_DEFINITIONS.length !== 8 ||
+    !pmVocReload.isLessonCompleted("voc_l1_lesson_1") ||
+    pmPianoCheck3.isPartCompleted("voc_l1_1_p1") ||
+    pmUkuCheck3.isPartCompleted("voc_l1_1_p1") ||
+    pmPianoCheck3.getSongProgress("wise_men_say").bestAccuracy !== 94 ||
+    pmUkuCheck3.getSongProgress("wise_men_say").bestAccuracy !== 91 ||
+    pmVocReload.getSongProgress("wise_men_say").bestAccuracy !== 97
+) {
+    throw new Error("3-way ProgressManager isolation (Piano vs Ukulele vs Vocal) failed");
+}
+
+const sRecVoc = new PracticeSessionRecorder();
+sRecVoc.beginSession({
+    instrument: "vocal",
+    sessionType: "lesson_part",
+    sessionId: "voc_l2_4_p3",
+    pieceTitle: "Yaman Evening Geet",
+    bpm: 82,
+    vocalConfig: { voiceType: "female", saMidi: 56, tuning: "just", raga: "Yaman", taal: "Teentaal" }
+});
+sRecVoc.startOrResume(-2.0, { mode: "flow" });
+sRecVoc.pushAudioFrame(
+    new Float32Array(4096).fill(0.12),
+    {
+        sampleRate: 48000,
+        hopSize: 1024,
+        usingWorklet: true,
+        rms: 0.12,
+        result: {
+            rms: 0.12,
+            f0Hz: 207.65,
+            swara: "Sa",
+            swaraSymbol: "S",
+            centsFromTarget: 0.5,
+            voicingProb: 0.96,
+            onsetNotes: [{ midi: 56, noteName: "G#3", confidence: 96, cents: 0.5, swara: "Sa", swaraName: "Sa" }]
+        }
+    },
+    { currentTime: 0.02, isWaiting: false }
+);
+sRecVoc.pause(0.08);
+const vocBuilt = sRecVoc.buildPayload({ accuracy: 96, perfectCount: 1, goodCount: 0, missedCount: 0, wrongCount: 0, totalActiveNotes: 1 });
+if (
+    !vocBuilt ||
+    vocBuilt.telemetry.instrument !== "vocal" ||
+    vocBuilt.telemetry.playback?.vocalConfig?.saMidi !== 56 ||
+    vocBuilt.telemetry.playback?.vocalConfig?.raga !== "Yaman" ||
+    vocBuilt.telemetry.detectorOnsets?.length !== 1 ||
+    vocBuilt.wavBuffer.byteLength !== 44 + 4096 * 2
+) {
+    throw new Error(`PracticeSessionRecorder vocal WAV/telemetry payload mismatch: ${JSON.stringify(vocBuilt?.telemetry)}`);
+}
+print("PASS 3-Way ProgressManager Isolation (Piano/Ukulele/Vocal) & PracticeSessionRecorder 'vocal' WAV/Telemetry verification.");
 EOF
 run_js_module "$TMP_DIR/regression_suite.mjs"
 
@@ -1636,6 +2270,7 @@ routes = [
     "/style.css",
     "/api/dataset/summary",
     "/api/dataset/ukulele/summary",
+    "/api/dataset/vocal/summary",
     "/api/sessions/recordings",
     "/api/songs",
     "/js/app.js",
@@ -1654,6 +2289,16 @@ routes = [
     "/js/ukulele/renderer.js",
     "/js/ukulele/fretboard.js",
     "/js/trainer/ukulele_curriculum.js",
+    "/js/audio/vocal_synth.js",
+    "/js/audio/vocal_detector.js",
+    "/js/audio/vocal_profile.js",
+    "/js/vocal/swaras.js",
+    "/js/vocal/arranger.js",
+    "/js/vocal/curriculum.js",
+    "/js/vocal/songs.js",
+    "/js/vocal/renderer.js",
+    "/js/vocal/swara_board.js",
+    "/js/trainer/vocal_curriculum.js",
     "/js/engine/game.js",
     "/js/gamification/progress.js",
 ]
@@ -1722,9 +2367,13 @@ cal_kt = (kt_main_dir / "AcousticCalibrator.kt").read_text(encoding="utf-8")
 midi_kt = (kt_main_dir / "MidiFileParser.kt").read_text(encoding="utf-8")
 py_piano_cal = (app_dir / "scripts" / "calibrate_and_benchmark.py").read_text(encoding="utf-8")
 py_uku_cal = (app_dir / "scripts" / "calibrate_ukulele.py").read_text(encoding="utf-8")
+py_voc_cal = (app_dir / "scripts" / "calibrate_vocal.py").read_text(encoding="utf-8")
+local_srv_test_kt = (kt_test_dir / "LocalAppServerTest.kt").read_text(encoding="utf-8")
+cal_test_kt = (kt_test_dir / "AcousticCalibratorTest.kt").read_text(encoding="utf-8")
 css_text = (app_dir / "style.css").read_text(encoding="utf-8")
 kb_js = (app_dir / "js" / "engine" / "keyboard.js").read_text(encoding="utf-8")
 fret_js = (app_dir / "js" / "ukulele" / "fretboard.js").read_text(encoding="utf-8")
+swara_board_js = (app_dir / "js" / "vocal" / "swara_board.js").read_text(encoding="utf-8")
 all_js_text = "\n".join(p.read_text(encoding="utf-8") for p in sorted((app_dir / "js").rglob("*.js")))
 
 # 2. Bidirectional 1:1 GET & POST /api/* route parity (server.py <-> LocalAppServer.kt)
@@ -1742,6 +2391,10 @@ kt_get_apis = set(api_re.findall(kt_get_block))
 srv_post_apis = set(api_re.findall(srv_post_block))
 kt_post_apis = set(api_re.findall(kt_post_block))
 
+if len(srv_get_apis) < 12:
+    errors.append(f"Expected at least 12 GET /api routes in server.py (Piano+Ukulele+Vocal+Sessions+Songs), found {len(srv_get_apis)}")
+if len(srv_post_apis) < 13:
+    errors.append(f"Expected at least 13 POST /api routes in server.py (Piano+Ukulele+Vocal+Sessions+Songs+MIDI), found {len(srv_post_apis)}")
 if srv_get_apis - kt_get_apis:
     errors.append(f"GET /api routes in server.py missing in LocalAppServer.kt: {sorted(srv_get_apis - kt_get_apis)}")
 if kt_get_apis - srv_get_apis:
@@ -1751,12 +2404,14 @@ if srv_post_apis - kt_post_apis:
 if kt_post_apis - srv_post_apis:
     errors.append(f"POST /api routes in LocalAppServer.kt missing in server.py: {sorted(kt_post_apis - srv_post_apis)}")
 
-for media_route in ("/audio_dataset/samples/", "/audio_dataset/ukulele/samples/", "/session_recordings/"):
+for media_route in ("/audio_dataset/samples/", "/audio_dataset/ukulele/samples/", "/audio_dataset/vocal/samples/", "/session_recordings/"):
     if media_route not in kt_get_block:
         errors.append(f"Missing Range-capable media route '{media_route}' in LocalAppServer.kt")
+if kt_get_block.find("/audio_dataset/vocal/samples/") > kt_get_block.find("/audio_dataset/samples/"):
+    errors.append("LocalAppServer.kt must match /audio_dataset/vocal/samples/ BEFORE /audio_dataset/samples/")
 
 # 3. syncWebAssets packaging & MIME coverage parity
-for required_asset in ('include("index.html")', 'include("style.css")', 'into("js")', 'into("assets")', 'into("songs_data")', 'into("samples")', 'into("audio_dataset")', 'dependsOn(syncWebAssets)'):
+for required_asset in ('include("index.html")', 'include("style.css")', 'into("js")', 'into("assets")', 'into("songs_data")', 'into("samples")', 'into("audio_dataset")', 'include("vocal/calibrated_profile.json")', 'dependsOn(syncWebAssets)'):
     if required_asset not in gradle_kts:
         errors.append(f"Missing '{required_asset}' in android/app/build.gradle.kts syncWebAssets")
 
@@ -1778,6 +2433,11 @@ kt_bridge_methods = set(re.findall(r'@JavascriptInterface\s+fun\s+([a-zA-Z0-9_]+
 missing_kt_methods = sorted(js_bridge_calls - kt_bridge_methods)
 if missing_kt_methods:
     errors.append(f"JS calls window.LearnMusicAndroid methods missing in AndroidJsBridge.kt: {missing_kt_methods}")
+if '"vocal"' not in js_bridge_kt:
+    errors.append("AndroidJsBridge.kt downloadDatasetZip missing 'vocal' instrument routing")
+for main_voc_tok in ("/api/dataset/vocal/zip", "vocal_acoustic_dataset.zip"):
+    if main_voc_tok not in main_act_kt:
+        errors.append(f"MainActivity.kt missing vocal ZIP handling token '{main_voc_tok}'")
 
 kt_js_hooks = set(re.findall(r'window\.(__learnMusic[a-zA-Z0-9_]+)', main_act_kt))
 js_defined_hooks = set(re.findall(r'window\.(__learnMusic[a-zA-Z0-9_]+)\s*=', all_js_text))
@@ -1801,6 +2461,20 @@ for const_name, py_src, token in [
     ("Ukulele step 29 E-f3 G4", py_uku_cal, "uku_step_29_e_fret3_g4"),
     ("Ukulele step 30 G-f2 A4", py_uku_cal, "uku_step_30_g_fret2_a4"),
     ("Ukulele step 31 C-f4 E4", py_uku_cal, "uku_step_31_c_fret4_e4"),
+    ("Vocal calibrateVocal", py_voc_cal, "calibrateVocal"),
+    ("Vocal voiceProfile", py_voc_cal, "voiceProfile"),
+    ("Vocal recommendedTonicMidi", py_voc_cal, "recommendedTonicMidi"),
+    ("Vocal recommendedSaMidi", py_voc_cal, "recommendedSaMidi"),
+    ("Vocal swaraOffsetsCents", py_voc_cal, "swaraOffsetsCents"),
+    ("Vocal cmndfThreshold", py_voc_cal, "cmndfThreshold"),
+    ("Vocal voicingProbGate", py_voc_cal, "voicingProbGate"),
+    ("Vocal zcrSibilantGate", py_voc_cal, "zcrSibilantGate"),
+    ("Vocal sfmBreathGate", py_voc_cal, "sfmBreathGate"),
+    ("Vocal tanpuraPresenceExcessDb", py_voc_cal, "tanpuraPresenceExcessDb"),
+    ("Vocal Male/Female split 52.5", py_voc_cal, "52.5"),
+    ("Vocal silence floor 0.0055", py_voc_cal, "0.0055"),
+    ("Vocal sub-window 2048", py_voc_cal, "2048"),
+    ("Vocal bandpass upper 3800", py_voc_cal, "3800"),
 ]:
     if (token in py_src) != (token in cal_kt):
         errors.append(f"Calibration parity mismatch on '{const_name}' ({token}) between Python and AcousticCalibrator.kt")
@@ -1809,14 +2483,21 @@ for midi_const in ("fun clamp61(", "36", "96"):
     if midi_const not in midi_kt:
         errors.append(f"Missing 61-key MIDI clamp invariant '{midi_const}' in MidiFileParser.kt")
 
-# 6. Multi-touch & mobile/safe-area responsive parity
+# 6. Multi-touch, mobile/safe-area responsive parity & Android vocal unit tests
 if 'addEventListener("pointerdown"' not in kb_js:
     errors.append("Missing multi-touch pointerdown handler in js/engine/keyboard.js")
 if 'addEventListener("pointerdown"' not in fret_js:
     errors.append("Missing multi-touch pointerdown handler in js/ukulele/fretboard.js")
+if 'addEventListener("pointerdown"' not in swara_board_js:
+    errors.append("Missing multi-touch pointerdown handler in js/vocal/swara_board.js")
 for css_rule in ("env(safe-area-inset-", "touch-action:", "@media (max-width: 900px)", "@media (max-height: 520px) and (orientation: landscape)"):
     if css_rule not in css_text:
         errors.append(f"Missing Android/mobile responsive CSS rule '{css_rule}' in style.css")
+if "enforcesVocalDatasetAndSessionRecordingLifecycleAndIsolation" not in local_srv_test_kt:
+    errors.append("Missing Vocal dataset/session isolation unit test in LocalAppServerTest.kt")
+for cal_test_fn in ("calibratesMaleAndFemaleVocalProfilesFromSyntheticWavs", "vocalCalibrationFailsCleanlyWithZeroWavs"):
+    if cal_test_fn not in cal_test_kt:
+        errors.append(f"Missing Vocal calibration unit test '{cal_test_fn}' in AcousticCalibratorTest.kt")
 
 if errors:
     for err in errors:

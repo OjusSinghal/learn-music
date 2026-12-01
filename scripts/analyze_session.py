@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Practice Session Recording Analyzer (Piano & Ukulele)
-=====================================================
+Practice Session Recording Analyzer (Piano, Ukulele & Vocal)
+============================================================
 Inspects automatically saved last-completed-session recordings stored in
 `session_recordings/<instrument>/<session_id>.{wav,json}`.
 
@@ -9,6 +9,7 @@ Usage:
   python3 scripts/analyze_session.py                         # List all recorded sessions
   python3 scripts/analyze_session.py --latest                # Analyze most recent session
   python3 scripts/analyze_session.py ukulele uku_l1_1_p1     # Analyze specific session
+  python3 scripts/analyze_session.py vocal voc_l1_1_p1       # Analyze vocal session
 """
 
 import json
@@ -23,12 +24,28 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 REC_DIR = BASE_DIR / "session_recordings"
 INDEX_PATH = REC_DIR / "index.json"
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+SWARA_NAMES = ["Sa", "re", "Re", "ga", "Ga", "Ma", "Ma#", "Pa", "dha", "Dha", "ni", "Ni"]
+VALID_INSTRUMENTS = ("piano", "ukulele", "vocal")
 
 
 def midi_name(m):
     if m is None:
         return "--"
     return f"{NOTE_NAMES[int(m) % 12]}{int(m) // 12 - 1}"
+
+
+def swara_name(pitch, sa_midi=49):
+    if pitch is None:
+        return "--"
+    offset = int(round(pitch)) - int(round(sa_midi))
+    idx = offset % 12
+    saptak = offset // 12
+    base = SWARA_NAMES[idx]
+    if saptak < 0:
+        return f".{base}"
+    if saptak > 0:
+        return f"{base}'"
+    return base
 
 
 def load_index():
@@ -94,6 +111,14 @@ def list_sessions():
 
 
 def analyze_session(instrument, session_id):
+    instrument = str(instrument or "").strip().lower()
+    if instrument not in VALID_INSTRUMENTS:
+        print(
+            f"Error: Unsupported instrument '{instrument}'. Expected one of: {', '.join(VALID_INSTRUMENTS)}",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     meta_path = REC_DIR / instrument / f"{session_id}.json"
     wav_path = REC_DIR / instrument / f"{session_id}.wav"
     if not meta_path.exists():
@@ -104,12 +129,23 @@ def analyze_session(instrument, session_id):
     wav_stats = inspect_wav(wav_path)
     acc = meta.get("accuracyBreakdown", {})
     pb = meta.get("playback", {})
+    vocal_cfg = pb.get("vocalConfig") if isinstance(pb.get("vocalConfig"), dict) else {}
+    sa_midi = vocal_cfg.get("saMidi") or vocal_cfg.get("tonicSaMidi") or meta.get("saMidi") or 49
 
     print("=" * 84)
     print(f"SESSION REPORT: [{instrument.upper()}] {meta.get('pieceTitle', session_id)} ({session_id})")
     print("=" * 84)
     print(f"  Completed:   {meta.get('completedAt', '?')}  | Mode: {pb.get('mode', '?')} | Tempo: {pb.get('bpm')} BPM × {pb.get('tempoMultiplier', 1.0)}")
     print(f"  Audio Flags: Play-Along={pb.get('referenceAudioEnabled')} | Backing={pb.get('backingAudioEnabled')} | Metronome={pb.get('metronomeEnabled')} | MicSens={pb.get('micSensitivity')}")
+    if instrument == "vocal" or vocal_cfg:
+        v_type = vocal_cfg.get("voiceType") or vocal_cfg.get("voiceProfile") or "auto"
+        v_tuning = vocal_cfg.get("tuning") or vocal_cfg.get("tuningSystem") or "just"
+        v_raga = meta.get("raga") or pb.get("raga") or "-"
+        v_taal = meta.get("taal") or pb.get("taal") or "-"
+        print(
+            f"  Vocal Cfg:   Voice={v_type} | Sa={midi_name(sa_midi)} (MIDI {sa_midi}) | "
+            f"Tuning={v_tuning} | Raga={v_raga} | Taal={v_taal}"
+        )
     if wav_stats:
         print(
             f"  WAV File:    {wav_path.name} ({wav_stats['durationSec']}s @ {wav_stats['sr']} Hz, "
@@ -137,9 +173,13 @@ def analyze_session(instrument, session_id):
     if non_perfect:
         print(f"\n--- Non-Perfect Score Notes ({len(non_perfect)}) ---")
         for n in non_perfect:
+            swara_tag = ""
+            if instrument == "vocal":
+                sw = n.get("displayLabel") or n.get("swaraName") or n.get("swara") or swara_name(n.get("pitch"), sa_midi)
+                swara_tag = f" swara={sw:<5}"
             print(
                 f"  Note #{n.get('index'):>3} @ t={n.get('time', 0):6.3f}s  "
-                f"{midi_name(n.get('pitch')):<3} (MIDI {n.get('pitch')})  "
+                f"{midi_name(n.get('pitch')):<3} (MIDI {n.get('pitch')}){swara_tag}  "
                 f"state={n.get('state'):<7} quality={str(n.get('hitQuality')):<7} delta={n.get('deltaMs')} ms"
             )
     else:
@@ -155,6 +195,12 @@ def analyze_session(instrument, session_id):
             extra_info = ""
             if near and abs(near.get("audioSec", -99) - e.get("audioSec", 0)) <= 0.05:
                 extra_info = f" rms={near.get('rms')} active={near.get('activeMidis')} exp={near.get('expectedMidis')}"
+                if instrument == "vocal":
+                    f0 = near.get("f0Hz") or near.get("dominantFreq")
+                    sw = near.get("swaraName") or near.get("swara")
+                    cents = near.get("centsOff")
+                    if f0 is not None or sw is not None or cents is not None:
+                        extra_info += f" f0={f0}Hz swara={sw} cents={cents}"
             print(
                 f"  wav={e.get('audioSec', 0):6.3f}s  song={e.get('songTimeSec', 0):6.3f}s  "
                 f"pitch={midi_name(e.get('playedMidi')):<3} ({e.get('playedMidi')}){extra_info}"
@@ -179,7 +225,7 @@ def main():
     if len(args) >= 2:
         analyze_session(args[0].lower(), args[1])
         return
-    print("Usage: python3 scripts/analyze_session.py [--list | --latest | <piano|ukulele> <session_id>]")
+    print("Usage: python3 scripts/analyze_session.py [--list | --latest | <piano|ukulele|vocal> <session_id>]")
     sys.exit(2)
 
 

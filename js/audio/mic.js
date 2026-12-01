@@ -1,15 +1,22 @@
 /**
- * Microphone Audio Stream & Multi-Instrument Polyphonic Listener (Piano & Ukulele)
- * ==============================================================================
+ * Microphone Audio Stream & Multi-Instrument Listener (Piano, Ukulele & Vocal)
+ * ============================================================================
  * Manages Web Audio MediaStream, instrument-adaptive high-pass rumble filter
- * (52 Hz Piano / 180 Hz High-G Ukulele / 135 Hz Low-G Ukulele), off-main-thread
- * AudioWorklet frame capture (with seamless AnalyserNode fallback), and dispatches
- * polyphonic chord/note/tuner detections from CalibratedPolyphonicDetector or
- * UkulelePolyphonicDetector.
+ * (52 Hz Piano / 180 Hz High-G Ukulele / 135 Hz Low-G Ukulele / 65 Hz Male
+ * Vocal / 118 Hz Female Vocal), off-main-thread AudioWorklet frame capture
+ * (with seamless AnalyserNode fallback), and dispatches detections from
+ * CalibratedPolyphonicDetector, UkulelePolyphonicDetector, or VocalPitchDetector.
  */
 
 import { CalibratedPolyphonicDetector } from "./polyphonic_detector.js";
 import { UkulelePolyphonicDetector } from "./ukulele_detector.js";
+import { VocalPitchDetector } from "./vocal_detector.js";
+
+function _normalizeMicInstrument(raw) {
+    if (raw === "ukulele") return "ukulele";
+    if (raw === "vocal") return "vocal";
+    return "piano";
+}
 
 export class PianoMicrophone {
     constructor(audioContext = null, options = {}) {
@@ -31,34 +38,52 @@ export class PianoMicrophone {
         this.animationId = null;
 
         const sr = this.ctx ? this.ctx.sampleRate : (options.sampleRate || 48000);
-        this.instrument = options.instrument === "ukulele" ? "ukulele" : "piano";
+        this.instrument = _normalizeMicInstrument(options.instrument);
         this.ukuleleTuning = options.tuning === "low-g" ? "low-g" : "high-g";
         this._sensitivity = typeof options.sensitivity === "number" ? options.sensitivity : 0.75;
 
-        // Dual instrument polyphonic detectors (shared audio pipeline, instant hot-swap)
+        // Multi-instrument detectors (shared audio pipeline, instant hot-swap)
         this.pianoDetector = new CalibratedPolyphonicDetector({ sampleRate: sr });
         this.ukuleleDetector = new UkulelePolyphonicDetector({
             sampleRate: sr,
             tuning: this.ukuleleTuning
         });
+        this.vocalDetector = new VocalPitchDetector({
+            sampleRate: sr,
+            voiceType: options.voiceType || options.voiceProfile || "auto",
+            tonicSaMidi: options.tonicSaMidi ?? options.saMidi ?? 49,
+            tuningSystem: options.tuningSystem || options.vocalTuning || "just"
+        });
         this.pianoDetector.setSensitivity(this._sensitivity);
         this.ukuleleDetector.setSensitivity(this._sensitivity);
+        this.vocalDetector.setSensitivity(this._sensitivity);
 
-        this.polyDetector = this.instrument === "ukulele" ? this.ukuleleDetector : this.pianoDetector;
+        this.polyDetector = this._detectorFor(this.instrument);
 
-        // Callbacks (supports both onPitch and onPitchUpdate aliases)
+        // Callbacks (supports onPitch, onPitchUpdate & continuous onVocalFrame)
         this.onPitch = options.onPitch || options.onPitchUpdate || null;
         this.onPitchUpdate = options.onPitchUpdate || null;
+        this.onVocalFrame = options.onVocalFrame || null;
         this.onVolume = options.onVolume || null;
         this.onStatusChange = options.onStatusChange || null;
         this.onError = options.onError || null;
         this.getExpectedMidis = options.getExpectedMidis || null;
+        this.getExpectedTargetFreq = options.getExpectedTargetFreq || null;
         this.onAudioFrame = options.onAudioFrame || null;
+    }
+
+    _detectorFor(instrument) {
+        if (instrument === "ukulele") return this.ukuleleDetector;
+        if (instrument === "vocal") return this.vocalDetector;
+        return this.pianoDetector;
     }
 
     _getTargetHpfHz() {
         if (this.instrument === "ukulele") {
             return this.ukuleleTuning === "low-g" ? 135 : 180;
+        }
+        if (this.instrument === "vocal") {
+            return this.vocalDetector && this.vocalDetector.voiceType === "female" ? 118 : 65;
         }
         return 52;
     }
@@ -75,14 +100,21 @@ export class PianoMicrophone {
         return this.instrument;
     }
 
-    setInstrument(instrument, { tuning } = {}) {
-        const nextInst = instrument === "ukulele" ? "ukulele" : "piano";
+    setInstrument(instrument, { tuning, voiceType, voiceProfile, tonicSaMidi, saMidi, tuningSystem } = {}) {
+        const nextInst = _normalizeMicInstrument(instrument);
         if (tuning === "low-g" || tuning === "high-g") {
             this.ukuleleTuning = tuning;
             this.ukuleleDetector.setTuning(tuning);
         }
+        if (voiceType || voiceProfile || Number.isFinite(tonicSaMidi ?? saMidi) || tuningSystem) {
+            this.vocalDetector.setVocalConfig({
+                voiceType: voiceType || voiceProfile,
+                tonicSaMidi: tonicSaMidi ?? saMidi,
+                tuningSystem
+            });
+        }
         this.instrument = nextInst;
-        this.polyDetector = this.instrument === "ukulele" ? this.ukuleleDetector : this.pianoDetector;
+        this.polyDetector = this._detectorFor(nextInst);
         if (this.ctx && this.ctx.sampleRate) {
             this.polyDetector.setSampleRate(this.ctx.sampleRate);
         }
@@ -101,6 +133,18 @@ export class PianoMicrophone {
         return this.ukuleleTuning;
     }
 
+    setVocalConfig(config = {}) {
+        const updated = this.vocalDetector.setVocalConfig(config);
+        if (this.instrument === "vocal") {
+            this._applyLiveHpf();
+        }
+        return updated;
+    }
+
+    setTanpuraState(state = {}) {
+        return this.vocalDetector.setTanpuraState(state);
+    }
+
     setAudioContext(ctx) {
         if (this.ctx !== ctx) {
             this.ctx = ctx;
@@ -109,6 +153,7 @@ export class PianoMicrophone {
         if (ctx && ctx.sampleRate) {
             if (this.pianoDetector) this.pianoDetector.setSampleRate(ctx.sampleRate);
             if (this.ukuleleDetector) this.ukuleleDetector.setSampleRate(ctx.sampleRate);
+            if (this.vocalDetector) this.vocalDetector.setSampleRate(ctx.sampleRate);
         }
     }
 
@@ -117,12 +162,23 @@ export class PianoMicrophone {
         this._sensitivity = level;
         if (this.pianoDetector) this.pianoDetector.setSensitivity(level);
         if (this.ukuleleDetector) this.ukuleleDetector.setSensitivity(level);
+        if (this.vocalDetector) this.vocalDetector.setSensitivity(level);
     }
 
     reloadCalibrationProfile(newProfile, instrument = this.instrument) {
-        const target = instrument === "ukulele" ? this.ukuleleDetector : this.pianoDetector;
+        // Supports BOTH reloadCalibrationProfile(profile, "vocal") and reloadCalibrationProfile("vocal", profile)
+        let profileObj = newProfile;
+        let inst = instrument;
+        if (typeof newProfile === "string" && instrument && typeof instrument === "object") {
+            inst = newProfile;
+            profileObj = instrument;
+        }
+        const target = this._detectorFor(_normalizeMicInstrument(inst));
         if (target && typeof target.reloadProfile === "function") {
-            target.reloadProfile(newProfile);
+            target.reloadProfile(profileObj);
+            if (_normalizeMicInstrument(inst) === "vocal" && this.instrument === "vocal") {
+                this._applyLiveHpf();
+            }
         }
     }
 
@@ -150,6 +206,7 @@ export class PianoMicrophone {
 
             this.pianoDetector.setSampleRate(this.ctx.sampleRate);
             this.ukuleleDetector.setSampleRate(this.ctx.sampleRate);
+            this.vocalDetector.setSampleRate(this.ctx.sampleRate);
             this.polyDetector.resetState();
 
             // Request raw acoustic audio without voice DSP (no echo cancellation, no speech gating, no AGC)
@@ -253,6 +310,12 @@ export class PianoMicrophone {
         if (this.instrument === "ukulele" && Array.isArray(expectedMidis) && expectedMidis.length > 0) {
             detectContext.isChordExpected = expectedMidis.length > 1;
         }
+        if (this.instrument === "vocal" && typeof this.getExpectedTargetFreq === "function") {
+            const targetHz = this.getExpectedTargetFreq();
+            if (typeof targetHz === "number" && Number.isFinite(targetHz) && targetHz > 40) {
+                detectContext.expectedTargetHz = targetHz;
+            }
+        }
 
         const result = this.polyDetector.detect(frame, detectContext);
 
@@ -270,6 +333,19 @@ export class PianoMicrophone {
         const volumePercent = Math.min(100, Math.round(rms * 450));
         if (this.onVolume) {
             this.onVolume(volumePercent);
+        }
+
+        if (this.instrument === "vocal") {
+            const vocalPayload = {
+                ...result,
+                instrument: "vocal",
+                volumePercent
+            };
+            if (this.onVocalFrame) {
+                this.onVocalFrame(vocalPayload);
+            }
+            this._emitPitchResult(vocalPayload);
+            return;
         }
 
         if (!result.silence && result.activeNotes && result.activeNotes.length > 0) {

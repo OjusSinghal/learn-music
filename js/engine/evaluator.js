@@ -1,10 +1,41 @@
 /**
- * Real-Time Yousician Polyphonic Note & Chord Evaluator
- * Evaluates single notes, intervals, two-hand strikes, and full chords against the active song score.
+ * Real-Time Yousician Polyphonic Note, Chord & Continuous Vocal Evaluator
+ * Evaluates single notes, intervals, two-hand strikes, full chords, and continuous Hindustani vocal pitch
+ * against the active song score.
  * Supports:
- * - Flow Mode: Simultaneous multi-note matching within timing windows (Soft Sage = Perfect, Warm Champagne = Early/Late, Subtle Slate/Ghost = Wrong/Missed)
- * - Wait Mode: Pauses at target note/chord, lighting up each constituent chord note as struck and advancing once the beat is complete
+ * - Piano & Ukulele Flow/Wait discrete onset evaluation (preserved 100%)
+ * - Vocal Flow Mode: Continuous pitch hold-coverage scoring with attack/release grace, tiered cents windows,
+ *   fast taan 2-frame dwell, meend/andolan/gamak ornament awareness, and zero unvoiced/breath spam
+ * - Vocal Wait Mode: Steady pitch-lock dwell (180ms sustained / 85ms short) exposing waitLockProgress (0..1)
  */
+
+const VOCAL_JUST_RATIOS = [
+    1 / 1,
+    16 / 15,
+    9 / 8,
+    6 / 5,
+    5 / 4,
+    4 / 3,
+    45 / 32,
+    3 / 2,
+    8 / 5,
+    5 / 3,
+    9 / 5,
+    15 / 8
+];
+
+const VOCAL_12TET_CUSHION_SWARAS = new Set([1, 3, 4, 8, 9, 11]); // r, g, G, d, D, N
+
+function _midiTo12TetHz(midi) {
+    return 440.0 * Math.pow(2, (midi - 69) / 12);
+}
+
+function _medianNumeric(arr) {
+    if (!Array.isArray(arr) || arr.length === 0) return Infinity;
+    const sorted = [...arr].sort((a, b) => a - b);
+    const mid = sorted.length >> 1;
+    return (sorted.length & 1) === 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
+}
 
 export class NoteEvaluator {
     constructor(options = {}) {
@@ -28,6 +59,21 @@ export class NoteEvaluator {
         this.currentWaitNote = null;
         this.currentWaitChord = [];
 
+        // Vocal continuous evaluation configuration & live lock/drift telemetry
+        this.vocalConfig = {
+            voiceType: options.voiceType || "male",
+            saMidi: Number.isFinite(options.saMidi) ? Math.round(options.saMidi) : 49,
+            tuning: options.tuning === "12tet" ? "12tet" : "just",
+            tier: options.vocalTier || null
+        };
+        this.waitLockProgress = 0; // 0..1 progress ring for VocalPitchRenderer Wait lock halo
+        this.vocalDriftState = { active: false, direction: 0, centsError: 0, sustainMs: 0 };
+        this._waitLockSec = 0;
+        this._waitLockNoteIndex = null;
+        this._waitDropFrames = 0;
+        this._offTargetSustainSec = 0;
+        this._lastVocalFrameTime = null;
+
         // Callbacks
         this.onHit = options.onHit || null;
         this.onMiss = options.onMiss || null;
@@ -46,6 +92,7 @@ export class NoteEvaluator {
      */
     static getNoteHand(note) {
         if (!note) return "right";
+        if (note.lane === "vocal") return "right";
         if (note.hand === "left" || note.hand === "right") return note.hand;
         if (note.lane === "chords") return "left";
         if (note.lane === "melody") return "right";
@@ -59,6 +106,128 @@ export class NoteEvaluator {
      */
     isUkuleleSong() {
         return Boolean(this.song && this.song.instrument === "ukulele");
+    }
+
+    /**
+     * Returns true when the loaded piece is a Hindustani Classical Vocal song/lesson.
+     */
+    isVocalSong() {
+        return Boolean(this.song && this.song.instrument === "vocal");
+    }
+
+    /**
+     * Updates Vocal tonic, voice preset, intonation system ("just" | "12tet"), or optional difficulty tier.
+     */
+    setVocalConfig(config = {}) {
+        if (!config || typeof config !== "object") return { ...this.vocalConfig };
+        if (config.voiceType === "male" || config.voiceType === "female" || config.voiceType === "auto") {
+            this.vocalConfig.voiceType = config.voiceType;
+        }
+        const saVal = config.saMidi ?? config.tonicSaMidi;
+        if (Number.isFinite(saVal)) {
+            this.vocalConfig.saMidi = Math.round(saVal);
+        }
+        const tuningVal = config.tuning ?? config.intonation ?? config.tuningSystem;
+        if (tuningVal === "just" || tuningVal === "12tet") {
+            this.vocalConfig.tuning = tuningVal;
+        }
+        if (config.tier === "beginner" || config.tier === "intermediate" || config.tier === "conservatory" || config.tier === null) {
+            this.vocalConfig.tier = config.tier;
+        }
+        return { ...this.vocalConfig };
+    }
+
+    _resetVocalTracking() {
+        this.waitLockProgress = 0;
+        this.vocalDriftState = { active: false, direction: 0, centsError: 0, sustainMs: 0 };
+        this._waitLockSec = 0;
+        this._waitLockNoteIndex = null;
+        this._waitDropFrames = 0;
+        this._offTargetSustainSec = 0;
+        this._lastVocalFrameTime = null;
+    }
+
+    /**
+     * Resolves tiered vocal cents tolerances from VOCAL_ACOUSTIC_RESEARCH.md §6.1:
+     *   Beginner (L1-L3 / default):  ±30¢ Perfect, ±55¢ Good, ±38¢ Wait lock
+     *   Intermediate (L4-L6):        ±22¢ Perfect, ±55¢ Good (45¢ tighter band, 55¢ ceiling), ±30¢ Wait lock
+     *   Conservatory (L7-L9):        ±15¢ Perfect, ±35¢ Good, ±22¢ Wait lock
+     */
+    _resolveVocalTolerances(note = null) {
+        let tier = this.vocalConfig.tier;
+        if (!tier && this.song) {
+            let levelNum = Number.isFinite(this.song.level) ? this.song.level : null;
+            if (levelNum === null && typeof this.song.id === "string") {
+                const m = this.song.id.match(/voc_(?:curr_)?l(\d+)/i);
+                if (m) levelNum = Number(m[1]);
+            }
+            if (levelNum !== null) {
+                if (levelNum >= 7) tier = "conservatory";
+                else if (levelNum >= 4) tier = "intermediate";
+                else tier = "beginner";
+            } else {
+                tier = "beginner";
+            }
+        }
+        if (!tier) tier = "beginner";
+
+        let perfectCents = 30;
+        let goodCents = 55;
+        let waitLockCents = 38;
+
+        if (tier === "intermediate") {
+            perfectCents = 22;
+            goodCents = 48;
+            waitLockCents = 30;
+        } else if (tier === "conservatory") {
+            perfectCents = 15;
+            goodCents = 38;
+            waitLockCents = 22;
+        }
+
+        // 12-TET Cushion Rule (§6.1): widen perfectCents by +5¢ on pure-3rd/6th/7th swaras when in 12-TET
+        const tuning = (this.song && (this.song.tuning || this.song.intonation)) || this.vocalConfig.tuning || "just";
+        if (tuning === "12tet" && note) {
+            const saMidi = Number.isFinite(this.song?.saMidi) ? this.song.saMidi : this.vocalConfig.saMidi;
+            const swaraIdx = Number.isInteger(note.swaraIndex)
+                ? ((note.swaraIndex % 12) + 12) % 12
+                : (((Math.round(note.pitch - saMidi)) % 12) + 12) % 12;
+            if (VOCAL_12TET_CUSHION_SWARAS.has(swaraIdx)) {
+                perfectCents += 5;
+            }
+        }
+
+        return { tier, perfectCents, goodCents, waitLockCents };
+    }
+
+    /**
+     * Computes the exact target frequency (Hz) for a vocal score note in Just Intonation or 12-TET.
+     */
+    _resolveVocalNoteTargetFreq(note) {
+        if (!note) return 440.0;
+        if (Number.isFinite(note.targetFreqHz) && note.targetFreqHz > 20) {
+            return note.targetFreqHz;
+        }
+        if (Number.isFinite(note.targetFreq) && note.targetFreq > 20) {
+            return note.targetFreq;
+        }
+        const saMidi = Number.isFinite(this.song?.saMidi) ? this.song.saMidi : this.vocalConfig.saMidi;
+        const tuning = (this.song && (this.song.tuning || this.song.intonation)) || this.vocalConfig.tuning || "just";
+        const swaraOffset = Number.isFinite(note.swaraOffset)
+            ? Math.round(note.swaraOffset)
+            : (Number.isFinite(note.pitch) ? Math.round(note.pitch) - saMidi : 0);
+
+        if (tuning === "just") {
+            const saHz = _midiTo12TetHz(saMidi);
+            const saptak = Math.floor(swaraOffset / 12);
+            const swaraIdx = ((swaraOffset % 12) + 12) % 12;
+            const ratio = Number.isFinite(note.shrutiRatio) && note.shrutiRatio > 0
+                ? note.shrutiRatio
+                : (VOCAL_JUST_RATIOS[swaraIdx] || 1.0);
+            return saHz * Math.pow(2, saptak) * ratio;
+        }
+        const midi = Number.isFinite(note.pitch) ? note.pitch : (saMidi + swaraOffset);
+        return _midiTo12TetHz(midi);
     }
 
     /**
@@ -126,8 +295,12 @@ export class NoteEvaluator {
 
     /**
      * Returns true if the hand assigned to `note` is currently toggled ON.
+     * In Vocal mode, `activeHands` controls accompaniment layers (Tanpura/Tabla) and NEVER disables vocal scoring!
      */
     isNoteHandEnabled(note) {
+        if (this.isVocalSong() || (note && note.lane === "vocal")) {
+            return true;
+        }
         const hand = NoteEvaluator.getNoteHand(note);
         return hand === "left" ? Boolean(this.activeHands.left) : Boolean(this.activeHands.right);
     }
@@ -145,7 +318,7 @@ export class NoteEvaluator {
             this.activeHands.right = Boolean(hands.right);
         }
 
-        if (typeof currentTime === "number" && Array.isArray(this.notes)) {
+        if (!this.isVocalSong() && typeof currentTime === "number" && Array.isArray(this.notes)) {
             const pastCutoff = this.mode === "wait" ? 0.055 : this.goodWindowSec;
             this.notes.forEach((n) => {
                 if (n.state === "pending" && currentTime - n.time > pastCutoff) {
@@ -176,11 +349,18 @@ export class NoteEvaluator {
 
     setMode(mode) {
         this.mode = mode; // "flow" or "wait"
+        this._resetVocalTracking();
         this._refreshWaitTargets();
     }
 
     loadSong(song) {
         this.song = song;
+        if (song && song.instrument === "vocal") {
+            if (Number.isFinite(song.saMidi)) this.vocalConfig.saMidi = Math.round(song.saMidi);
+            if (song.voiceType) this.vocalConfig.voiceType = song.voiceType;
+            const t = song.tuning || song.intonation;
+            if (t === "just" || t === "12tet") this.vocalConfig.tuning = t;
+        }
         this.notes = song.notes.map((n, idx) => ({
             ...n,
             index: idx,
@@ -194,6 +374,7 @@ export class NoteEvaluator {
         this.streak = 0;
         this.multiplier = 1;
         this.noteStats = { perfect: 0, good: 0, wrong: 0, missed: 0 };
+        this._resetVocalTracking();
 
         this._refreshWaitTargets();
     }
@@ -240,11 +421,12 @@ export class NoteEvaluator {
 
     /**
      * Returns expected MIDI pitches near `currentTime` for Score-Informed Harmonic Verification
-     * (restricted strictly to currently enabled hands).
+     * (restricted strictly to currently enabled hands; in Vocal mode covers full sustained swara span).
      */
     getExpectedMidisAtTime(currentTime) {
         if (!this.notes || this.notes.length === 0) return null;
-        if (!this.activeHands.left && !this.activeHands.right) return null;
+        const isVocal = this.isVocalSong();
+        if (!isVocal && !this.activeHands.left && !this.activeHands.right) return null;
 
         if (this.mode === "wait") {
             const nextPending = this.notes.find((n) => n.state === "pending" && this.isNoteHandEnabled(n));
@@ -259,6 +441,16 @@ export class NoteEvaluator {
             return Array.from(new Set(chord.map((n) => n.pitch)));
         }
 
+        if (isVocal) {
+            const active = this.notes.filter((n) => {
+                if (n.state !== "pending") return false;
+                const dur = Math.max(0.14, Number.isFinite(n.duration) ? n.duration : 0.45);
+                return currentTime >= n.time - 0.32 && currentTime <= n.time + dur + 0.14;
+            });
+            if (active.length === 0) return null;
+            return Array.from(new Set(active.map((n) => n.pitch)));
+        }
+
         // Flow Mode: look within +/- 320ms of playhead on enabled hands
         const nearby = this.notes.filter(
             (n) =>
@@ -268,6 +460,34 @@ export class NoteEvaluator {
         );
         if (nearby.length === 0) return null;
         return Array.from(new Set(nearby.map((n) => n.pitch)));
+    }
+
+    /**
+     * Returns exact frequency / swara target metadata near `currentTime` for VocalPitchDetector priors.
+     */
+    getExpectedVocalTargetsAtTime(currentTime) {
+        if (!this.isVocalSong() || !this.notes || this.notes.length === 0) return null;
+        let targets = [];
+        if (this.mode === "wait") {
+            const nextPending = this.notes.find((n) => n.state === "pending");
+            if (nextPending && currentTime >= nextPending.time - 0.32) {
+                targets = [nextPending];
+            }
+        } else {
+            targets = this.notes.filter((n) => {
+                if (n.state !== "pending") return false;
+                const dur = Math.max(0.14, Number.isFinite(n.duration) ? n.duration : 0.45);
+                return currentTime >= n.time - 0.32 && currentTime <= n.time + dur + 0.14;
+            });
+        }
+        if (targets.length === 0) return null;
+        const primary = targets[0];
+        return {
+            expectedMidis: Array.from(new Set(targets.map((n) => n.pitch))),
+            expectedTargetFreqs: targets.map((n) => this._resolveVocalNoteTargetFreq(n)),
+            expectedTargetHz: this._resolveVocalNoteTargetFreq(primary),
+            expectedSwaraIndex: Number.isInteger(primary.swaraIndex) ? primary.swaraIndex : null
+        };
     }
 
     /**
@@ -359,14 +579,19 @@ export class NoteEvaluator {
         if (!this.notes || this.notes.length === 0 || !Array.isArray(playedMidis) || playedMidis.length === 0) {
             return null;
         }
-        // When both hands are toggled off, suppress all note accuracy reporting
-        if (!this.activeHands.left && !this.activeHands.right) {
+        // When both hands are toggled off in Piano/Ukulele mode, suppress all note accuracy reporting.
+        // In Vocal mode, activeHands controls Tanpura/Tabla accompaniment layers — vocal input stays active!
+        if (!this.isVocalSong() && !this.activeHands.left && !this.activeHands.right) {
             return null;
         }
 
         const uniqueMidis = Array.from(new Set(playedMidis));
         if (this.mode === "wait") {
-            return this.evaluateWaitModeMulti(uniqueMidis, currentTime, inputMetaByMidi);
+            const res = this.evaluateWaitModeMulti(uniqueMidis, currentTime, inputMetaByMidi);
+            if (res && res.chordCompleted && this.isVocalSong()) {
+                this._resetVocalTracking();
+            }
+            return res;
         }
         return this.evaluateFlowModeMulti(uniqueMidis, currentTime, inputMetaByMidi);
     }
@@ -390,6 +615,9 @@ export class NoteEvaluator {
      * so the toggled-off hand never reports hits or wrong-note accuracy events.
      */
     _shouldIgnoreDisabledHandInput(midi, currentTime) {
+        if (this.isVocalSong()) {
+            return false;
+        }
         if (!this.activeHands.left && !this.activeHands.right) {
             return true;
         }
@@ -559,6 +787,7 @@ export class NoteEvaluator {
         const hitMidis = [];
         const wrongMidis = [];
         const isUku = this.isUkuleleSong();
+        const isVocal = this.isVocalSong();
 
         for (const playedMidi of playedMidis) {
             const inMeta = this._resolveInputMeta(playedMidi, inputMetaByMidi);
@@ -567,6 +796,14 @@ export class NoteEvaluator {
                 if (!this.isNoteHandEnabled(n)) return false;
                 const absDiff = Math.abs(currentTime - n.time);
                 if (absDiff <= this.goodWindowSec) return true;
+
+                // Vocal mode Swara Board click: allow matching any sustained swara currently crossing the playhead
+                if (isVocal) {
+                    const dur = Math.max(0.14, Number.isFinite(n.duration) ? n.duration : 0.45);
+                    if (currentTime >= n.time - this.goodWindowSec && currentTime <= n.time + dur + 0.08) {
+                        return true;
+                    }
+                }
 
                 // Ukulele strum stagger tolerance (<= 95ms across strings of a strummed chord cluster)
                 if (isUku && this._isUkuleleStrumNote(n)) {
@@ -718,11 +955,617 @@ export class NoteEvaluator {
     }
 
     /**
+     * Finalizes any pending Vocal notes whose evaluation window has completed in Flow Mode.
+     * Sustained swaras (>= 0.45s) are scored by hold coverage (>= 65% Perfect / >= 35% Good);
+     * rapid taan notes (< 0.45s) finalize cleanly if not already credited via 2-frame dwell.
+     */
+    _finalizeElapsedVocalNotes(currentTime) {
+        if (!this.isVocalSong() || this.mode === "wait" || !Array.isArray(this.notes)) {
+            return [];
+        }
+        const finalized = [];
+        for (let i = 0; i < this.notes.length; i++) {
+            const note = this.notes[i];
+            if (note.state !== "pending") continue;
+            const dur = Math.max(0.14, Number.isFinite(note.duration) ? note.duration : 0.45);
+            const isSustained = dur >= 0.45;
+            const endCutoff = isSustained
+                ? (note.time + dur + 0.08)
+                : (note.time + Math.max(0.32, dur + 0.12));
+
+            if (currentTime < endCutoff) continue;
+
+            const tol = this._resolveVocalTolerances(note);
+            const isMeend = note.ornament === "meend";
+
+            if (isSustained) {
+                const attackGrace = Math.min(0.12, 0.25 * dur);
+                const releaseGrace = Math.min(0.08, 0.20 * dur);
+                const coreStart = isMeend ? (note.time + 0.55 * dur) : (note.time + attackGrace);
+                const coreEnd = Math.max(coreStart + 0.05, note.time + dur - releaseGrace);
+                const expectedCoreSec = Math.max(0.08, coreEnd - coreStart);
+
+                const totalCoreSec = Number(note._totalCoreSec) || 0;
+                const inTuneSec = Number(note._inTuneSec) || 0;
+                const perfectSec = Number(note._perfectSec) || 0;
+                const denomSec = Math.max(expectedCoreSec, totalCoreSec);
+
+                const holdRatio = denomSec > 1e-4
+                    ? Math.min(1, inTuneSec / denomSec)
+                    : 0;
+                const perfectRatio = denomSec > 1e-4
+                    ? Math.min(1, perfectSec / denomSec)
+                    : 0;
+                const medianAbsCents = _medianNumeric(note._absCentsSamples);
+
+                const perfectHoldMin = isMeend ? 0.50 : 0.65;
+                const goodHoldMin = isMeend ? 0.30 : 0.35;
+
+                if (holdRatio >= perfectHoldMin && (perfectRatio >= 0.45 || medianAbsCents <= tol.perfectCents || isMeend)) {
+                    note.state = "correct";
+                    note.hitTime = note.time + dur;
+                    note.hitQuality = "PERFECT";
+                    note._vocalCoverage = holdRatio;
+                    this.streak++;
+                    this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
+                    this.score += 100 * this.multiplier;
+                    this.noteStats.perfect++;
+
+                    const res = {
+                        status: "PERFECT",
+                        color: "#6EE7B7",
+                        note,
+                        playedMidi: note.pitch,
+                        holdRatio,
+                        medianAbsCents: Number.isFinite(medianAbsCents) ? Math.round(medianAbsCents * 10) / 10 : null,
+                        isCorrect: true
+                    };
+                    finalized.push(res);
+                    if (this.onHit) this.onHit(note, "PERFECT", "#6EE7B7", 0);
+                    if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
+                } else if (holdRatio >= goodHoldMin) {
+                    note.state = "correct";
+                    note.hitTime = note.time + dur;
+                    note.hitQuality = "GOOD";
+                    note._vocalCoverage = holdRatio;
+                    this.streak++;
+                    this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
+                    this.score += 60 * this.multiplier;
+                    this.noteStats.good++;
+
+                    const res = {
+                        status: "GOOD",
+                        color: "#E2C98A",
+                        note,
+                        playedMidi: note.pitch,
+                        holdRatio,
+                        medianAbsCents: Number.isFinite(medianAbsCents) ? Math.round(medianAbsCents * 10) / 10 : null,
+                        isCorrect: true
+                    };
+                    finalized.push(res);
+                    if (this.onHit) this.onHit(note, "GOOD", "#E2C98A", 0);
+                    if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
+                } else {
+                    note.state = "wrong";
+                    note.hitQuality = "MISSED";
+                    note._vocalCoverage = holdRatio;
+                    this.streak = 0;
+                    this.multiplier = 1;
+                    this.noteStats.missed++;
+
+                    const res = {
+                        status: "MISSED",
+                        color: "#64748B",
+                        note,
+                        playedMidi: note.pitch,
+                        holdRatio,
+                        isCorrect: false
+                    };
+                    finalized.push(res);
+                    if (this.onMiss) this.onMiss(note.pitch, "MISSED", "#64748B", note);
+                    if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
+                }
+            } else {
+                // Fast taan note (< 0.45s) that didn't hit 2-frame dwell
+                if ((note._fastDwellFrames || 0) >= 1 && (note._fastBestAbsCents ?? Infinity) <= tol.goodCents) {
+                    note.state = "correct";
+                    note.hitTime = note.time + dur;
+                    note.hitQuality = "GOOD";
+                    this.streak++;
+                    this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
+                    this.score += 60 * this.multiplier;
+                    this.noteStats.good++;
+
+                    const res = {
+                        status: "GOOD",
+                        color: "#E2C98A",
+                        note,
+                        playedMidi: note.pitch,
+                        isCorrect: true
+                    };
+                    finalized.push(res);
+                    if (this.onHit) this.onHit(note, "GOOD", "#E2C98A", 0);
+                    if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
+                } else {
+                    note.state = "wrong";
+                    note.hitQuality = "MISSED";
+                    this.streak = 0;
+                    this.multiplier = 1;
+                    this.noteStats.missed++;
+
+                    const res = {
+                        status: "MISSED",
+                        color: "#64748B",
+                        note,
+                        playedMidi: note.pitch,
+                        isCorrect: false
+                    };
+                    finalized.push(res);
+                    if (this.onMiss) this.onMiss(note.pitch, "MISSED", "#64748B", note);
+                    if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
+                }
+            }
+        }
+        return finalized;
+    }
+
+    /**
+     * Continuous Monophonic Vocal Frame Evaluator (Flow hold-coverage + Wait steady pitch-lock).
+     * Never penalizes unvoiced consonants, breaths, pauses, or transient pitch glides.
+     *
+     * @param {Object} frame - Output from VocalPitchDetector.detect() or compatible continuous pitch object
+     * @param {number} songTimeSec - Current song playhead time in seconds
+     * @param {number|null} deltaSec - Frame step duration in seconds (defaults to measured delta or 1024/48000s)
+     * @returns {Object} Evaluation summary including { mode, isVoiced, waitLockProgress, chordCompleted, results, drift }
+     */
+    evaluateVocalFrame(frame, songTimeSec, deltaSec = null) {
+        if (!this.isVocalSong() || !Array.isArray(this.notes) || this.notes.length === 0) {
+            return null;
+        }
+
+        const nowSec = Number.isFinite(songTimeSec) ? songTimeSec : 0;
+        let dt;
+        if (typeof deltaSec === "number" && Number.isFinite(deltaSec) && deltaSec > 0) {
+            dt = Math.max(0.004, Math.min(0.25, deltaSec));
+        } else if (this._lastVocalFrameTime !== null && nowSec > this._lastVocalFrameTime) {
+            const diff = nowSec - this._lastVocalFrameTime;
+            dt = (diff > 0.001 && diff <= 0.25) ? diff : (1024 / 48000);
+        } else {
+            dt = 1024 / 48000; // 21.333ms standard AudioWorklet hop
+        }
+        this._lastVocalFrameTime = nowSec;
+
+        const rawCenterFreq = frame && (
+            (Number.isFinite(frame.centerFreq) && frame.centerFreq > 20 ? frame.centerFreq : null) ??
+            (Number.isFinite(frame.dominantFreq) && frame.dominantFreq > 20 ? frame.dominantFreq : null) ??
+            (Number.isFinite(frame.f0Hz) && frame.f0Hz > 20 ? frame.f0Hz : null) ??
+            (Number.isFinite(frame.frequency) && frame.frequency > 20 ? frame.frequency : null) ??
+            (Number.isFinite(frame.centerMidi) ? _midiTo12TetHz(frame.centerMidi) : null) ??
+            (Number.isFinite(frame.midiFloat) ? _midiTo12TetHz(frame.midiFloat) : null) ??
+            (Number.isFinite(frame.rawMidi) ? _midiTo12TetHz(frame.rawMidi) : null)
+        );
+        const rawInstantFreq = frame && (
+            (Number.isFinite(frame.instantFreq) && frame.instantFreq > 20 ? frame.instantFreq : null) ??
+            (Number.isFinite(frame.rawFreq) && frame.rawFreq > 20 ? frame.rawFreq : null) ??
+            (Number.isFinite(frame.rawF0Hz) && frame.rawF0Hz > 20 ? frame.rawF0Hz : null) ??
+            (Number.isFinite(frame.frequency) && frame.frequency > 20 ? frame.frequency : null) ??
+            (Number.isFinite(frame.f0Hz) && frame.f0Hz > 20 ? frame.f0Hz : null) ??
+            (Number.isFinite(frame.rawMidi) ? _midiTo12TetHz(frame.rawMidi) : null) ??
+            rawCenterFreq
+        );
+
+        const explicitVoiced = frame && frame.isVoiced !== undefined ? Boolean(frame.isVoiced) : null;
+        const isSilenced = !frame || Boolean(frame.silence) || Boolean(frame.unpitched);
+        const hasValidFreq = Number.isFinite(rawCenterFreq) && rawCenterFreq > 20;
+        const isVoiced = !isSilenced && hasValidFreq && (explicitVoiced !== null ? explicitVoiced : true);
+
+        const rawMidiFloat = Number.isFinite(frame?.rawMidi)
+            ? frame.rawMidi
+            : (Number.isFinite(frame?.midiFloat)
+                ? frame.midiFloat
+                : (Number.isFinite(rawInstantFreq) && rawInstantFreq > 20
+                    ? 69 + 12 * Math.log2(rawInstantFreq / 440.0)
+                    : null));
+
+        // ===================== WAIT MODE: Steady Pitch-Lock Dwell =====================
+        if (this.mode === "wait") {
+            const target = (this.currentWaitNote && this.currentWaitNote.state === "pending" ? this.currentWaitNote : null)
+                || this.notes.find((n) => n.state === "pending")
+                || null;
+
+            if (!target || nowSec < target.time - 0.16) {
+                this._waitLockSec = 0;
+                this._waitDropFrames = 0;
+                this.waitLockProgress = 0;
+                this._offTargetSustainSec = 0;
+                this.vocalDriftState = { active: false, direction: 0, centsError: 0, sustainMs: 0 };
+                return {
+                    mode: "wait",
+                    isVoiced,
+                    locked: false,
+                    chordCompleted: false,
+                    waitLockProgress: 0,
+                    results: [],
+                    drift: { ...this.vocalDriftState }
+                };
+            }
+
+            if (this._waitLockNoteIndex !== target.index) {
+                this._waitLockNoteIndex = target.index;
+                this._waitLockSec = 0;
+                this._waitDropFrames = 0;
+                this.waitLockProgress = 0;
+            }
+
+            const dur = Math.max(0.14, Number.isFinite(target.duration) ? target.duration : 0.45);
+            const requiredHoldSec = dur >= 0.45 ? 0.180 : 0.085;
+            const tol = this._resolveVocalTolerances(target);
+            const targetFreq = this._resolveVocalNoteTargetFreq(target);
+            let lockCents = tol.waitLockCents;
+            if (target.ornament === "andolan") lockCents += 18;
+            else if (target.ornament === "gamak") lockCents += 32;
+
+            if (!isVoiced) {
+                // Zero wrong-note penalty on breaths/pauses; tolerate 1 dropped frame without resetting progress
+                this._waitDropFrames++;
+                this._offTargetSustainSec = 0;
+                this.vocalDriftState = { active: false, direction: 0, centsError: 0, sustainMs: 0 };
+                if (this._waitDropFrames > 1) {
+                    this._waitLockSec = Math.max(0, this._waitLockSec - dt * 1.6);
+                    this.waitLockProgress = Math.max(0, Math.min(1, this._waitLockSec / requiredHoldSec));
+                    target._vocalProgress = this.waitLockProgress;
+                }
+                return {
+                    mode: "wait",
+                    isVoiced: false,
+                    locked: false,
+                    chordCompleted: false,
+                    waitLockProgress: this.waitLockProgress,
+                    results: [],
+                    drift: { ...this.vocalDriftState }
+                };
+            }
+
+            const evalFreq = dur < 0.45 ? (rawInstantFreq || rawCenterFreq) : rawCenterFreq;
+            const centsError = 1200 * Math.log2(evalFreq / targetFreq);
+            const absCents = Math.abs(centsError);
+
+            if (absCents <= lockCents) {
+                this._waitDropFrames = 0;
+                this._offTargetSustainSec = 0;
+                this.vocalDriftState = { active: false, direction: 0, centsError, sustainMs: 0 };
+                this._waitLockSec += dt;
+                this.waitLockProgress = Math.min(1, this._waitLockSec / requiredHoldSec);
+                target._vocalProgress = this.waitLockProgress;
+
+                if (this._waitLockSec >= requiredHoldSec - 1e-6) {
+                    target.state = "correct";
+                    target.hitTime = nowSec;
+                    target.hitQuality = "PERFECT";
+                    target._vocalCoverage = 1;
+                    target._vocalProgress = 1;
+
+                    this.streak++;
+                    this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
+                    this.score += 100 * this.multiplier;
+                    this.noteStats.perfect++;
+
+                    const itemRes = {
+                        status: "PERFECT",
+                        color: "#6EE7B7",
+                        note: target,
+                        playedMidi: target.pitch,
+                        centsError: Math.round(centsError * 10) / 10,
+                        isCorrect: true
+                    };
+
+                    if (this.onHit) this.onHit(target, "PERFECT", "#6EE7B7", 0);
+                    if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
+
+                    this._waitLockSec = 0;
+                    this._waitDropFrames = 0;
+                    this._waitLockNoteIndex = null;
+                    this.waitLockProgress = 0;
+                    this._refreshWaitTargets();
+
+                    return {
+                        mode: "wait",
+                        isVoiced: true,
+                        locked: true,
+                        chordCompleted: true,
+                        waitLockProgress: 1,
+                        centsError: Math.round(centsError * 10) / 10,
+                        hitMidis: [target.pitch],
+                        wrongMidis: [],
+                        results: [itemRes],
+                        drift: { active: false, direction: 0, centsError: 0, sustainMs: 0 }
+                    };
+                }
+
+                return {
+                    mode: "wait",
+                    isVoiced: true,
+                    locked: false,
+                    chordCompleted: false,
+                    waitLockProgress: this.waitLockProgress,
+                    centsError: Math.round(centsError * 10) / 10,
+                    results: [],
+                    drift: { ...this.vocalDriftState }
+                };
+            }
+
+            // Voiced pitch searching/gliding away from target: NEVER emit WRONG NOTE, smoothly guide via calm drift
+            this._waitDropFrames++;
+            if (this._waitDropFrames > 1) {
+                this._waitLockSec = Math.max(0, this._waitLockSec - dt * 1.4);
+                this.waitLockProgress = Math.max(0, Math.min(1, this._waitLockSec / requiredHoldSec));
+                target._vocalProgress = this.waitLockProgress;
+            }
+            this._offTargetSustainSec += dt;
+            if (this._offTargetSustainSec >= 0.22) {
+                this.vocalDriftState = {
+                    active: true,
+                    direction: centsError > 0 ? 1 : -1,
+                    centsError: Math.round(centsError * 10) / 10,
+                    sustainMs: Math.round(this._offTargetSustainSec * 1000)
+                };
+            }
+            return {
+                mode: "wait",
+                isVoiced: true,
+                locked: false,
+                chordCompleted: false,
+                waitLockProgress: this.waitLockProgress,
+                centsError: Math.round(centsError * 10) / 10,
+                results: [],
+                drift: { ...this.vocalDriftState }
+            };
+        }
+
+        // ===================== FLOW MODE: Hold-Coverage & Fast Taan Dwell =====================
+        const results = [];
+        const hitMidis = [];
+        let activeNote = null;
+        let activeCentsError = null;
+        let matchedInTuneThisFrame = false;
+        let insideCoreForOffTarget = false;
+
+        for (let i = 0; i < this.notes.length; i++) {
+            const note = this.notes[i];
+            if (note.state !== "pending") continue;
+
+            const dur = Math.max(0.14, Number.isFinite(note.duration) ? note.duration : 0.45);
+            const isSustained = dur >= 0.45;
+            const winStart = note.time - 0.16;
+            const winEnd = isSustained
+                ? (note.time + dur + 0.08)
+                : (note.time + Math.max(0.32, dur + 0.12));
+
+            if (nowSec < winStart || nowSec > winEnd) continue;
+
+            const tol = this._resolveVocalTolerances(note);
+            const targetFreq = this._resolveVocalNoteTargetFreq(note);
+            const isMeend = note.ornament === "meend";
+            const isAndolan = note.ornament === "andolan";
+            const isGamak = note.ornament === "gamak";
+
+            let effPerfectCents = tol.perfectCents;
+            let effGoodCents = tol.goodCents;
+            if (isAndolan) {
+                effGoodCents += 35;
+                effPerfectCents += 10;
+            } else if (isGamak) {
+                effGoodCents += 80;
+                effPerfectCents += 10;
+            }
+
+            if (isSustained) {
+                const attackGrace = Math.min(0.12, 0.25 * dur);
+                const releaseGrace = Math.min(0.08, 0.20 * dur);
+                const coreStart = isMeend ? (note.time + 0.55 * dur) : (note.time + attackGrace);
+                const coreEnd = Math.max(coreStart + 0.05, note.time + dur - releaseGrace);
+                const expectedCoreSec = Math.max(0.08, coreEnd - coreStart);
+
+                if (note._totalCoreSec === undefined) {
+                    note._totalCoreSec = 0;
+                    note._inTuneSec = 0;
+                    note._perfectSec = 0;
+                    note._totalCoreFrames = 0;
+                    note._inTuneFrames = 0;
+                    note._perfectFrames = 0;
+                    note._absCentsSamples = [];
+                    note._liveLit = false;
+                    note._vocalCoverage = 0;
+                }
+
+                const insideCore = nowSec >= coreStart && nowSec <= coreEnd;
+                const inEarlyEntry = nowSec >= winStart && nowSec < coreStart;
+                const inMeendGlideHalf = isMeend && nowSec >= note.time && nowSec < coreStart;
+
+                if (insideCore) {
+                    note._totalCoreSec += dt;
+                    note._totalCoreFrames++;
+                }
+
+                if (isVoiced) {
+                    const centsError = 1200 * Math.log2(rawCenterFreq / targetFreq);
+                    const absCents = Math.abs(centsError);
+
+                    // Check meend glide corridor during first 55% of a meend note
+                    let inGlideCorridor = false;
+                    if (inMeendGlideHalf && Number.isFinite(rawMidiFloat)) {
+                        const prevNote = i > 0 ? this.notes[i - 1] : null;
+                        const saMidi = Number.isFinite(this.song?.saMidi) ? this.song.saMidi : this.vocalConfig.saMidi;
+                        const fromOff = Number.isFinite(note.glideFromOffset)
+                            ? note.glideFromOffset
+                            : (Number.isFinite(note.meendFromOffset) ? note.meendFromOffset : null);
+                        const startMidi = fromOff !== null
+                            ? (saMidi + fromOff)
+                            : (prevNote && Number.isFinite(prevNote.pitch) ? prevNote.pitch : note.pitch);
+                        const u = Math.max(0, Math.min(1, (nowSec - note.time) / Math.max(0.05, 0.55 * dur)));
+                        const corridorMidi = startMidi + (note.pitch - startMidi) * u;
+                        const minSpan = Math.min(startMidi, note.pitch) - 0.85;
+                        const maxSpan = Math.max(startMidi, note.pitch) + 0.85;
+                        if (Math.abs(rawMidiFloat - corridorMidi) <= 1.2 || (rawMidiFloat >= minSpan && rawMidiFloat <= maxSpan)) {
+                            inGlideCorridor = true;
+                        }
+                    }
+
+                    if (!activeNote || Math.abs(nowSec - (note.time + dur * 0.5)) < Math.abs(nowSec - (activeNote.time + (activeNote.duration || 0.45) * 0.5))) {
+                        activeNote = note;
+                        activeCentsError = centsError;
+                    }
+
+                    if (absCents <= effGoodCents) {
+                        matchedInTuneThisFrame = true;
+                        if (insideCore) {
+                            note._inTuneSec += dt;
+                            note._inTuneFrames++;
+                            if (absCents <= effPerfectCents) {
+                                note._perfectSec += dt;
+                                note._perfectFrames++;
+                            }
+                            if (note._absCentsSamples.length < 256) {
+                                note._absCentsSamples.push(absCents);
+                            }
+                        } else if (inEarlyEntry && !isMeend) {
+                            // Early-entry gentle credit (capped so early lock rewards prompt breath without exceeding core)
+                            const maxEarlyBonus = Math.min(0.06, attackGrace * 0.6);
+                            note._earlyCreditSec = Math.min(maxEarlyBonus, (note._earlyCreditSec || 0) + dt * 0.5);
+                            note._inTuneSec = Math.min(expectedCoreSec, note._inTuneSec + dt * 0.5);
+                            if (absCents <= effPerfectCents) {
+                                note._perfectSec = Math.min(expectedCoreSec, note._perfectSec + dt * 0.5);
+                            }
+                        }
+                    } else if (inGlideCorridor) {
+                        matchedInTuneThisFrame = true;
+                    } else if (insideCore) {
+                        insideCoreForOffTarget = true;
+                    }
+                }
+
+                const denomSec = Math.max(expectedCoreSec, note._totalCoreSec);
+                note._vocalCoverage = denomSec > 1e-4 ? Math.min(1, note._inTuneSec / denomSec) : 0;
+                const expectedCoreFrames = Math.max(5, Math.ceil(0.55 * (expectedCoreSec / (1024 / 48000))));
+                if (!note._liveLit && (note._inTuneSec >= 0.55 * expectedCoreSec || note._inTuneFrames >= expectedCoreFrames)) {
+                    note._liveLit = true;
+                }
+            } else {
+                // Fast taan note (< 0.45s): 2-frame dwell using low-lag instantaneous frequency
+                if (isVoiced) {
+                    const evalFreq = rawInstantFreq || rawCenterFreq;
+                    const centsError = 1200 * Math.log2(evalFreq / targetFreq);
+                    const absCents = Math.abs(centsError);
+
+                    if (!activeNote) {
+                        activeNote = note;
+                        activeCentsError = centsError;
+                    }
+
+                    if (absCents <= effGoodCents) {
+                        matchedInTuneThisFrame = true;
+                        note._fastDwellFrames = (note._fastDwellFrames || 0) + 1;
+                        note._fastDwellSec = (note._fastDwellSec || 0) + dt;
+                        note._fastBestAbsCents = Math.min(note._fastBestAbsCents ?? Infinity, absCents);
+
+                        if (note._fastDwellFrames >= 2 || note._fastDwellSec >= 0.038) {
+                            const timeDiff = nowSec - note.time;
+                            const isPerf = note._fastBestAbsCents <= effPerfectCents && Math.abs(timeDiff) <= 0.18;
+                            const hitStatus = isPerf ? "PERFECT" : (Math.abs(timeDiff) > 0.18 ? (timeDiff < 0 ? "EARLY" : "LATE") : "GOOD");
+                            const hitColor = isPerf ? "#6EE7B7" : "#E2C98A";
+                            const pts = isPerf ? 100 : 60;
+
+                            note.state = "correct";
+                            note.hitTime = nowSec;
+                            note.hitQuality = hitStatus;
+                            note._vocalCoverage = 1;
+                            note._liveLit = true;
+
+                            if (isPerf) this.noteStats.perfect++;
+                            else this.noteStats.good++;
+
+                            this.streak++;
+                            this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
+                            this.score += pts * this.multiplier;
+
+                            const itemRes = {
+                                status: hitStatus,
+                                color: hitColor,
+                                note,
+                                playedMidi: note.pitch,
+                                deltaMs: Math.round(timeDiff * 1000),
+                                centsError: Math.round(centsError * 10) / 10,
+                                isCorrect: true
+                            };
+                            results.push(itemRes);
+                            hitMidis.push(note.pitch);
+
+                            if (this.onHit) this.onHit(note, hitStatus, hitColor, timeDiff);
+                            if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
+                        }
+                    } else {
+                        note._fastDwellFrames = 0;
+                        note._fastDwellSec = 0;
+                    }
+                } else {
+                    note._fastDwellFrames = 0;
+                    note._fastDwellSec = 0;
+                }
+            }
+        }
+
+        // Calm non-punitive pitch-drift indicator (appears only after >= 220ms continuous off-target singing inside core)
+        if (isVoiced && insideCoreForOffTarget && !matchedInTuneThisFrame && activeCentsError !== null) {
+            this._offTargetSustainSec += dt;
+            if (this._offTargetSustainSec >= 0.22) {
+                this.vocalDriftState = {
+                    active: true,
+                    direction: activeCentsError > 0 ? 1 : -1,
+                    centsError: Math.round(activeCentsError * 10) / 10,
+                    sustainMs: Math.round(this._offTargetSustainSec * 1000)
+                };
+            }
+        } else {
+            this._offTargetSustainSec = 0;
+            this.vocalDriftState = { active: false, direction: 0, centsError: 0, sustainMs: 0 };
+        }
+
+        const finalized = this._finalizeElapsedVocalNotes(nowSec);
+        for (let i = 0; i < finalized.length; i++) {
+            results.push(finalized[i]);
+            if (finalized[i].isCorrect) {
+                hitMidis.push(finalized[i].playedMidi);
+            }
+        }
+
+        return {
+            mode: "flow",
+            isVoiced,
+            locked: false,
+            chordCompleted: false,
+            waitLockProgress: 0,
+            activeNote,
+            centsError: activeCentsError !== null ? Math.round(activeCentsError * 10) / 10 : null,
+            hitMidis,
+            wrongMidis: [],
+            results,
+            drift: { ...this.vocalDriftState }
+        };
+    }
+
+    /**
      * Check for notes that passed playhead without being hit (Flow Mode only).
      * Notes on a toggled-off hand silently transition to "skipped" without reporting accuracy.
      */
     checkMissedNotes(currentTime) {
         if (this.mode === "wait") return;
+
+        // Vocal mode finalizes sustained & rapid notes cleanly at the end of their duration windows
+        if (this.isVocalSong()) {
+            this._finalizeElapsedVocalNotes(currentTime);
+            return;
+        }
+
         const isUku = this.isUkuleleSong();
 
         this.notes.forEach((note) => {

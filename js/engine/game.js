@@ -22,6 +22,23 @@ const UKULELE_FINGER_STYLES = {
     4: { finger: 4, diagramLabel: "4", name: "Pinky",  primary: "#E86078", light: "#F0A8B8", dark: "#C93B56", text: "#FFFFFF" }
 };
 
+const VOCAL_SWARA_STYLE_DEFAULTS = {
+    achal:            { primary: "#48A870", light: "#74C695", dark: "#2F8554", text: "#FFFFFF" },
+    shuddha_poorvang: { primary: "#4090F8", light: "#98D8F8", dark: "#256EE0", text: "#FFFFFF" },
+    shuddha_uttarang: { primary: "#F0C830", light: "#F8E080", dark: "#C89D14", text: "#0E131B" },
+    komal:            { primary: "#6848F8", light: "#B0A0F8", dark: "#4C2FD9", text: "#FFFFFF" },
+    tivra:            { primary: "#E86078", light: "#F0A8B8", dark: "#C93B56", text: "#FFFFFF" }
+};
+
+function _vocalRoleForSwaraIndex(swaraIdx) {
+    const idx = ((Math.round(swaraIdx) % 12) + 12) % 12;
+    if (idx === 0 || idx === 7) return "achal";
+    if (idx === 1 || idx === 3 || idx === 8 || idx === 10) return "komal";
+    if (idx === 6) return "tivra";
+    if (idx === 9 || idx === 11) return "shuddha_uttarang";
+    return "shuddha_poorvang";
+}
+
 function _nowMs() {
     return typeof performance !== "undefined" && typeof performance.now === "function"
         ? performance.now()
@@ -43,7 +60,9 @@ function _cancelFrame(id) {
 
 export class GameEngine {
     constructor(renderer, keyboard, synth, options = {}) {
-        this.instrument = options.instrument === "ukulele" ? "ukulele" : "piano";
+        this.instrument = options.instrument === "ukulele"
+            ? "ukulele"
+            : (options.instrument === "vocal" ? "vocal" : "piano");
         this.renderer = renderer || null;
         this.keyboard = keyboard || null;
         this.synth = synth || null;
@@ -51,6 +70,19 @@ export class GameEngine {
         if (this.keyboard) {
             this.keyboard.getFingerStyleForMidi = (midi) => this._resolveFingerStyleForMidi(midi);
         }
+
+        // Hindustani Classical Vocal configuration & independent accompaniment layer toggles
+        const initVocalCfg = (options.vocalConfig && typeof options.vocalConfig === "object") ? options.vocalConfig : {};
+        this.vocalConfig = {
+            voiceType: initVocalCfg.voiceType === "female" ? "female" : (initVocalCfg.voiceType === "auto" ? "auto" : "male"),
+            saMidi: Number.isFinite(initVocalCfg.saMidi) ? Math.round(initVocalCfg.saMidi) : 49,
+            tuning: (initVocalCfg.tuning || initVocalCfg.intonation) === "12tet" ? "12tet" : "just",
+            tanpuraTuning: initVocalCfg.tanpuraTuning || initVocalCfg.droneNote || "Pa"
+        };
+        this.vocalLayers = {
+            tanpura: options.activeHands && options.activeHands.left !== undefined ? Boolean(options.activeHands.left) : true,
+            tabla: options.activeHands && options.activeHands.right !== undefined ? Boolean(options.activeHands.right) : true
+        };
 
         this.song = null;
         this.songDuration = 10;
@@ -131,7 +163,33 @@ export class GameEngine {
         return this.instrument === "ukulele" || Boolean(this.song && this.song.instrument === "ukulele");
     }
 
+    _isVocalMode() {
+        return this.instrument === "vocal" || Boolean(this.song && this.song.instrument === "vocal");
+    }
+
     _resolveNoteFingerStyle(note) {
+        if (this._isVocalMode() || (note && note.lane === "vocal")) {
+            const saMidi = Number.isFinite(this.song?.saMidi) ? this.song.saMidi : this.vocalConfig.saMidi;
+            const swaraIdx = note && Number.isInteger(note.swaraIndex)
+                ? ((note.swaraIndex % 12) + 12) % 12
+                : (note && Number.isFinite(note.pitch) ? (((Math.round(note.pitch) - saMidi) % 12) + 12) % 12 : 0);
+            const role = (note && note.swaraRole && VOCAL_SWARA_STYLE_DEFAULTS[note.swaraRole])
+                ? note.swaraRole
+                : _vocalRoleForSwaraIndex(swaraIdx);
+            const base = VOCAL_SWARA_STYLE_DEFAULTS[role] || VOCAL_SWARA_STYLE_DEFAULTS.achal;
+            const primary = (note && typeof note.swaraColor === "string" && note.swaraColor.startsWith("#"))
+                ? note.swaraColor
+                : base.primary;
+            return {
+                finger: 0,
+                diagramLabel: (note && (note.displayLabel || note.sargam || note.swaraName || note.swaraCode)) || "S",
+                name: (note && (note.swaraName || note.sargam || note.swaraCode)) || "Sa",
+                primary,
+                light: base.light,
+                dark: base.dark,
+                text: base.text
+            };
+        }
         if (!note) {
             return this._isUkuleleMode()
                 ? UKULELE_FINGER_STYLES[0]
@@ -160,6 +218,92 @@ export class GameEngine {
     }
 
     /**
+     * Updates Vocal tonic, voice preset, and tuning ("just" | "12tet") across evaluator, renderer,
+     * Swara board, vocal synth, and Tanpura/Tabla backing track.
+     */
+    setVocalConfig(config = {}) {
+        if (!config || typeof config !== "object") return { ...this.vocalConfig };
+        if (config.voiceType === "male" || config.voiceType === "female" || config.voiceType === "auto") {
+            this.vocalConfig.voiceType = config.voiceType;
+        }
+        const saVal = config.saMidi ?? config.tonicSaMidi;
+        if (Number.isFinite(saVal)) {
+            this.vocalConfig.saMidi = Math.round(saVal);
+        }
+        const tuningVal = config.tuning ?? config.intonation ?? config.tuningSystem;
+        if (tuningVal === "just" || tuningVal === "12tet") {
+            this.vocalConfig.tuning = tuningVal;
+        }
+        const droneVal = config.tanpuraTuning ?? config.droneNote;
+        if (typeof droneVal === "string" && droneVal.trim()) {
+            this.vocalConfig.tanpuraTuning = droneVal.trim();
+        }
+
+        if (this.evaluator && typeof this.evaluator.setVocalConfig === "function") {
+            this.evaluator.setVocalConfig(this.vocalConfig);
+        }
+        if (this.renderer && typeof this.renderer.setVocalConfig === "function") {
+            this.renderer.setVocalConfig(this.vocalConfig);
+        }
+        if (this.keyboard && typeof this.keyboard.setVocalConfig === "function") {
+            this.keyboard.setVocalConfig(this.vocalConfig);
+        }
+        if (this.synth && typeof this.synth.setVocalConfig === "function") {
+            this.synth.setVocalConfig(this.vocalConfig);
+        }
+        if (this.backingTrack && typeof this.backingTrack.setVocalTonic === "function") {
+            this.backingTrack.setVocalTonic(
+                this.vocalConfig.saMidi,
+                this.vocalConfig.tuning,
+                this.vocalConfig.tanpuraTuning || this.song?.tanpuraTuning || this.song?.droneNote || "Pa"
+            );
+        }
+
+        this.updateKeyboardTargetHighlights();
+        this.renderCurrentFrame();
+        return { ...this.vocalConfig };
+    }
+
+    getVocalConfig() {
+        return { ...this.vocalConfig };
+    }
+
+    setVocalLayer(layer, enabled) {
+        if (layer !== "tanpura" && layer !== "tabla") {
+            return this.getVocalLayers();
+        }
+        this.vocalLayers[layer] = Boolean(enabled);
+        const mappedHand = layer === "tanpura" ? "left" : "right";
+        this.activeHands[mappedHand] = Boolean(enabled);
+
+        if (this.backingTrack && typeof this.backingTrack.setVocalLayers === "function") {
+            this.backingTrack.setVocalLayers({ ...this.vocalLayers });
+        }
+        if (this.evaluator) {
+            this.evaluator.setActiveHands(this.activeHands, this.currentTime);
+        }
+        if (this.renderer && typeof this.renderer.setActiveHands === "function") {
+            this.renderer.setActiveHands(this.activeHands);
+        }
+        this.renderCurrentFrame();
+        if (this.onHandChange) {
+            this.onHandChange(this.getActiveHands());
+        }
+        return this.getVocalLayers();
+    }
+
+    toggleVocalLayer(layer) {
+        if (layer !== "tanpura" && layer !== "tabla") {
+            return this.getVocalLayers();
+        }
+        return this.setVocalLayer(layer, !this.vocalLayers[layer]);
+    }
+
+    getVocalLayers() {
+        return { ...this.vocalLayers };
+    }
+
+    /**
      * Hot-swaps the active instrument context (Piano <-> Ukulele) while preserving
      * the single shared BackingTrackEngine, headphone audio split, tempo, mode,
      * metronome, and `onSongComplete` lifecycle.
@@ -184,7 +328,7 @@ export class GameEngine {
             this.renderer.resetEffects();
         }
 
-        if (instrument === "piano" || instrument === "ukulele") {
+        if (instrument === "piano" || instrument === "ukulele" || instrument === "vocal") {
             this.instrument = instrument;
         }
         if (renderer !== undefined) {
@@ -200,6 +344,9 @@ export class GameEngine {
         if (this.keyboard) {
             this.keyboard.getFingerStyleForMidi = (midi) => this._resolveFingerStyleForMidi(midi);
             if (typeof this.keyboard.clearAll === "function") this.keyboard.clearAll();
+            if (this.instrument === "vocal" && typeof this.keyboard.setVocalConfig === "function") {
+                this.keyboard.setVocalConfig(this.vocalConfig);
+            }
         }
 
         // Keep the single shared BackingTrackEngine bound to the active synth & AudioContext
@@ -215,15 +362,33 @@ export class GameEngine {
             }
             this.backingTrack.setEnabled(this.backingAudioEnabled);
             this.backingTrack.setVolume(this.backingVolume);
+            if (this.instrument === "vocal") {
+                if (typeof this.backingTrack.setVocalLayers === "function") {
+                    this.backingTrack.setVocalLayers({ ...this.vocalLayers });
+                }
+                if (typeof this.backingTrack.setVocalTonic === "function") {
+                    this.backingTrack.setVocalTonic(
+                        this.vocalConfig.saMidi,
+                        this.vocalConfig.tuning,
+                        this.vocalConfig.tanpuraTuning || "Pa"
+                    );
+                }
+            }
         }
 
         if (this.renderer) {
             if (typeof this.renderer.setActiveHands === "function") {
                 this.renderer.setActiveHands(this.activeHands);
             }
+            if (this.instrument === "vocal" && typeof this.renderer.setVocalConfig === "function") {
+                this.renderer.setVocalConfig(this.vocalConfig);
+            }
             if (typeof this.renderer.resetEffects === "function") {
                 this.renderer.resetEffects();
             }
+        }
+        if (this.instrument === "vocal" && this.synth && typeof this.synth.setVocalConfig === "function") {
+            this.synth.setVocalConfig(this.vocalConfig);
         }
 
         this.updateKeyboardTargetHighlights();
@@ -291,20 +456,33 @@ export class GameEngine {
             this.activeHands.right = Boolean(hands.right);
         }
 
+        // In Vocal mode, left -> Tanpura drone layer & right -> Tabla theka layer (NEVER disables vocal scoring!)
+        if (this._isVocalMode()) {
+            if (hands.left !== undefined) {
+                this.vocalLayers.tanpura = Boolean(hands.left);
+            }
+            if (hands.right !== undefined) {
+                this.vocalLayers.tabla = Boolean(hands.right);
+            }
+            if (this.backingTrack && typeof this.backingTrack.setVocalLayers === "function") {
+                this.backingTrack.setVocalLayers({ ...this.vocalLayers });
+            }
+        }
+
         this.evaluator.setActiveHands(this.activeHands, this.currentTime);
         if (this.renderer && typeof this.renderer.setActiveHands === "function") {
             this.renderer.setActiveHands(this.activeHands);
         }
 
-        // Unfreeze Wait Mode immediately if disabling a hand satisfied the current chord beat
-        if (this.mode === "wait" && this.isWaiting) {
+        // Unfreeze Wait Mode immediately if disabling a hand satisfied the current chord beat (Piano/Ukulele only)
+        if (!this._isVocalMode() && this.mode === "wait" && this.isWaiting) {
             const stillWaiting = this.evaluator.shouldWaitAtTime(this.currentTime);
             if (!stillWaiting) {
                 this.isWaiting = false;
             }
         }
 
-        if (this.keyboard) {
+        if (this.keyboard && !this._isVocalMode()) {
             this.keyboard.clearAll();
         }
         this.updateKeyboardTargetHighlights();
@@ -362,7 +540,10 @@ export class GameEngine {
         const secPerBeat = 60 / bpm;
 
         // 1 full count-in measure by default; double if a single measure is very short (< 1.6s)
-        let beats = Math.max(2, beatsPerMeasure);
+        // For wide Hindustani vibhag meters (e.g. Rupak 7/4, Ektaal 6/4), cap count-in at 4 beats for crisp entry
+        let beats = (song && song.instrument === "vocal" && beatsPerMeasure >= 6)
+            ? 4
+            : Math.max(2, beatsPerMeasure);
         if (beats * secPerBeat < 1.6) {
             beats *= 2;
         }
@@ -401,7 +582,7 @@ export class GameEngine {
             this.renderer.resetEffects();
         }
 
-        if (options && (options.instrument === "piano" || options.instrument === "ukulele")) {
+        if (options && (options.instrument === "piano" || options.instrument === "ukulele" || options.instrument === "vocal")) {
             this.instrument = options.instrument;
         }
 
@@ -416,11 +597,25 @@ export class GameEngine {
         }
 
         const clonedSong = JSON.parse(JSON.stringify(song));
-        if (clonedSong && clonedSong.instrument === "ukulele") {
-            // Preserve exact ukulele tab/fret/finger/chord metadata without piano fingering rewrite
+        if (clonedSong && (clonedSong.instrument === "ukulele" || clonedSong.instrument === "vocal")) {
+            // Preserve exact ukulele tab/fret/chord or Hindustani vocal swara metadata without piano fingering rewrite
             this.song = clonedSong;
         } else {
             this.song = PianoFingeringEngine.ensureSongFingering(clonedSong);
+        }
+
+        // Sync Vocal config & accompaniment layer state when loading a vocal piece
+        if (this.song && this.song.instrument === "vocal") {
+            if (Number.isFinite(this.song.saMidi)) this.vocalConfig.saMidi = Math.round(this.song.saMidi);
+            if (this.song.voiceType) this.vocalConfig.voiceType = this.song.voiceType;
+            const songTuning = this.song.tuning || this.song.intonation;
+            if (songTuning === "just" || songTuning === "12tet") this.vocalConfig.tuning = songTuning;
+            const songDrone = this.song.tanpuraTuning || this.song.droneNote;
+            if (typeof songDrone === "string" && songDrone.trim()) this.vocalConfig.tanpuraTuning = songDrone.trim();
+            if (handsUpdated) {
+                if (options.activeHands.left !== undefined) this.vocalLayers.tanpura = Boolean(options.activeHands.left);
+                if (options.activeHands.right !== undefined) this.vocalLayers.tabla = Boolean(options.activeHands.right);
+            }
         }
         this.baseBpm = this.song.bpm || 100;
 
@@ -438,12 +633,49 @@ export class GameEngine {
 
         this.evaluator.loadSong(this.song);
         this.evaluator.setActiveHands(this.activeHands);
+        if (this.song && this.song.instrument === "vocal") {
+            if (typeof this.evaluator.setVocalConfig === "function") {
+                this.evaluator.setVocalConfig(this.vocalConfig);
+            }
+            if (this.renderer && typeof this.renderer.setVocalConfig === "function") {
+                this.renderer.setVocalConfig({
+                    ...this.vocalConfig,
+                    raga: this.song.raga || null,
+                    thaat: this.song.thaat || null,
+                    taal: this.song.taal || null,
+                    ragaSwaras: Array.isArray(this.song.ragaSwaras) ? this.song.ragaSwaras : null
+                });
+            }
+            if (this.keyboard && typeof this.keyboard.setVocalConfig === "function") {
+                this.keyboard.setVocalConfig({
+                    ...this.vocalConfig,
+                    raga: this.song.raga || null,
+                    thaat: this.song.thaat || null,
+                    ragaSwaras: Array.isArray(this.song.ragaSwaras) ? this.song.ragaSwaras : null
+                });
+            }
+            if (this.synth && typeof this.synth.setVocalConfig === "function") {
+                this.synth.setVocalConfig(this.vocalConfig);
+            }
+        }
         if (this.renderer && typeof this.renderer.setActiveHands === "function") {
             this.renderer.setActiveHands(this.activeHands);
         }
 
         if (this.backingTrack) {
             this.backingTrack.prepareSong(this.song);
+            if (this.song && this.song.instrument === "vocal") {
+                if (typeof this.backingTrack.setVocalLayers === "function") {
+                    this.backingTrack.setVocalLayers({ ...this.vocalLayers });
+                }
+                if (typeof this.backingTrack.setVocalTonic === "function") {
+                    this.backingTrack.setVocalTonic(
+                        this.vocalConfig.saMidi,
+                        this.vocalConfig.tuning,
+                        this.vocalConfig.tanpuraTuning || "Pa"
+                    );
+                }
+            }
         }
 
         if (this.keyboard) {
@@ -487,9 +719,18 @@ export class GameEngine {
      * Background song accompaniment (`BackingTrackEngine`) continues playing in headphones!
      */
     setReferenceAudio(enabled) {
-        this.referenceAudioEnabled = Boolean(enabled);
+        const next = Boolean(enabled);
+        const wasDisabled = !this.referenceAudioEnabled;
+        this.referenceAudioEnabled = next;
         if (!this.referenceAudioEnabled && this.synth && typeof this.synth.stopAllNotes === "function") {
             this.synth.stopAllNotes();
+        } else if (next && wasDisabled && this.evaluator && Array.isArray(this.evaluator.notes)) {
+            // Avoid blasting already-passed notes if Play-Along is toggled ON mid-song
+            this.evaluator.notes.forEach((n, idx) => {
+                if (n && n.time < this.currentTime - 0.02) {
+                    this.scheduledNoteIndices.add(idx);
+                }
+            });
         }
         return this.referenceAudioEnabled;
     }
@@ -594,6 +835,10 @@ export class GameEngine {
                 hand: NoteEvaluator.getNoteHand(n),
                 lane: n.lane || null,
                 chordSymbol: n.chordSymbol || null,
+                swaraOffset: Number.isFinite(n.swaraOffset) ? n.swaraOffset : undefined,
+                swaraName: n.swaraName || n.sargam || n.swaraCode || undefined,
+                targetFreqHz: Number.isFinite(n.targetFreqHz) ? n.targetFreqHz : undefined,
+                ornament: n.ornament || undefined,
                 state: n.state,
                 hitTime: n.hitTime,
                 hitQuality: n.hitQuality
@@ -609,6 +854,20 @@ export class GameEngine {
             return null;
         }
         return this.evaluator.getExpectedMidisAtTime(this.currentTime);
+    }
+
+    /**
+     * Supplies active Vocal score targets (MIDIs, exact Just/12-TET frequencies, swara index)
+     * to VocalPitchDetector / PianoMicrophone for score-informed pitch tracking.
+     */
+    getExpectedVocalTargetsAtPlayhead() {
+        if (!this.song || !this._isVocalMode() || (!this.isPlaying && this.mode !== "wait")) {
+            return null;
+        }
+        if (this.evaluator && typeof this.evaluator.getExpectedVocalTargetsAtTime === "function") {
+            return this.evaluator.getExpectedVocalTargetsAtTime(this.currentTime);
+        }
+        return null;
     }
 
     play() {
@@ -763,8 +1022,8 @@ export class GameEngine {
         }
 
         // Free-play preview when paused (and not actively waiting at a note), during empty count-in beats,
-        // or when both hands are toggled off
-        const bothHandsDisabled = !this.activeHands.left && !this.activeHands.right;
+        // or when both hands are toggled off (Piano/Ukulele only — in Vocal mode Tanpura/Tabla never mute scoring!)
+        const bothHandsDisabled = !this._isVocalMode() && !this.activeHands.left && !this.activeHands.right;
         const inPreRoll = this.evaluator.isInLeadIn(this.currentTime);
         if (bothHandsDisabled || (!this.isPlaying && !(this.mode === "wait" && !inPreRoll)) || inPreRoll) {
             if (this.keyboard) {
@@ -875,6 +1134,96 @@ export class GameEngine {
         this.renderCurrentFrame();
     }
 
+    /**
+     * Continuous Vocal Pitch Frame Router:
+     * Feeds live continuous pitch frames from VocalPitchDetector / PianoMicrophone into
+     * VocalPitchRenderer (live pitch trace + mini tuner), VocalSwaraBoard (pitch needle + swara glow),
+     * and NoteEvaluator.evaluateVocalFrame (Flow hold-coverage + Wait steady pitch-lock).
+     */
+    handleVocalPitchFrame(frame, deltaSec = null) {
+        if (!frame || typeof frame !== "object") return null;
+
+        // 1. Forward live continuous pitch sample to renderer pitch ribbon
+        if (this.renderer && typeof this.renderer.pushLivePitch === "function") {
+            this.renderer.pushLivePitch(frame, this.currentTime);
+        }
+
+        // 2. Forward live swara/cents/ornament tuner payload to renderer & Swara board
+        const tunerPayload = {
+            active: true,
+            isVoiced: frame.isVoiced !== undefined ? Boolean(frame.isVoiced) : (!frame.silence && !frame.unpitched),
+            silence: Boolean(frame.silence),
+            unpitched: Boolean(frame.unpitched),
+            midi: Number.isFinite(frame.midi) ? Math.round(frame.midi) : (Number.isFinite(frame.dominantMidi) ? Math.round(frame.dominantMidi) : null),
+            rawMidi: Number.isFinite(frame.rawMidi) ? frame.rawMidi : (Number.isFinite(frame.midiFloat) ? frame.midiFloat : null),
+            centerMidi: Number.isFinite(frame.centerMidi) ? frame.centerMidi : (Number.isFinite(frame.midiFloat) ? frame.midiFloat : null),
+            f0Hz: Number.isFinite(frame.centerFreq) ? frame.centerFreq : (Number.isFinite(frame.f0Hz) ? frame.f0Hz : (Number.isFinite(frame.frequency) ? frame.frequency : null)),
+            instantFreq: Number.isFinite(frame.instantFreq) ? frame.instantFreq : (Number.isFinite(frame.rawF0Hz) ? frame.rawF0Hz : (Number.isFinite(frame.frequency) ? frame.frequency : null)),
+            swara: frame.swara || frame.swaraName || frame.tunerNote?.swara || frame.tunerNote?.swaraName || null,
+            swaraName: frame.swaraName || frame.swara || frame.tunerNote?.swaraName || frame.tunerNote?.swara || null,
+            swaraSymbol: frame.swaraSymbol || frame.tunerNote?.swaraSymbol || null,
+            swaraIndex: Number.isInteger(frame.swaraIndex) ? frame.swaraIndex : (Number.isInteger(frame.tunerNote?.swaraIndex) ? frame.tunerNote.swaraIndex : null),
+            saptak: frame.saptak || frame.tunerNote?.saptak || null,
+            saptakOffset: Number.isInteger(frame.saptakOffset) ? frame.saptakOffset : (Number.isInteger(frame.tunerNote?.saptakOffset) ? frame.tunerNote.saptakOffset : null),
+            cents: Number.isFinite(frame.centsFromTarget)
+                ? Math.round(frame.centsFromTarget)
+                : (Number.isFinite(frame.centsOff) ? Math.round(frame.centsOff) : (Number.isFinite(frame.cents) ? Math.round(frame.cents) : 0)),
+            centsOff: Number.isFinite(frame.centsFromTarget)
+                ? frame.centsFromTarget
+                : (Number.isFinite(frame.centsOff) ? frame.centsOff : (Number.isFinite(frame.cents) ? frame.cents : 0)),
+            confidence: Number.isFinite(frame.voicingProb)
+                ? frame.voicingProb
+                : (Number.isFinite(frame.voicingConfidence) ? frame.voicingConfidence : (Number.isFinite(frame.confidence) ? frame.confidence : 0)),
+            ornament: frame.ornament || "steady",
+            noteName: frame.noteName || frame.tunerNote?.westernName || frame.tunerNote?.name || "--",
+            shrutiName: frame.shrutiName || frame.tunerNote?.shrutiName || null,
+            tonicSaMidi: Number.isFinite(frame.tonicSaMidi) ? frame.tonicSaMidi : this.vocalConfig.saMidi,
+            tuningSystem: frame.tuningSystem || this.vocalConfig.tuning
+        };
+        this.setTunerState(tunerPayload);
+
+        if (!this.song || !this._isVocalMode()) {
+            return null;
+        }
+
+        const inPreRoll = this.evaluator.isInLeadIn(this.currentTime);
+        if ((!this.isPlaying && !(this.mode === "wait" && !inPreRoll)) || inPreRoll) {
+            if (!this.isPlaying) {
+                this.renderCurrentFrame();
+            }
+            return {
+                mode: this.mode,
+                isVoiced: tunerPayload.isVoiced,
+                inPreRoll,
+                locked: false,
+                chordCompleted: false,
+                waitLockProgress: 0,
+                results: []
+            };
+        }
+
+        // 3. Evaluate continuous singing against active score swaras
+        const evalRes = this.evaluator.evaluateVocalFrame(frame, this.currentTime, deltaSec);
+        if (evalRes) {
+            if (this.evaluator.streak > this.maxStreak) {
+                this.maxStreak = this.evaluator.streak;
+            }
+            if (this.mode === "wait" && evalRes.chordCompleted) {
+                const wasWaiting = this.isWaiting;
+                this.isWaiting = false;
+                if (wasWaiting && this.onWaitStatusChange) {
+                    this.onWaitStatusChange(false, null);
+                }
+            }
+        }
+
+        this.updateKeyboardTargetHighlights();
+        if (this.isWaiting || !this.isPlaying) {
+            this.renderCurrentFrame();
+        }
+        return evalRes;
+    }
+
     _resolveFeedbackStaff(pitch, note = null) {
         if (this.activeHands.right && !this.activeHands.left) return true;
         if (this.activeHands.left && !this.activeHands.right) return false;
@@ -888,7 +1237,7 @@ export class GameEngine {
         if (this.evaluator && this.evaluator.streak > this.maxStreak) {
             this.maxStreak = this.evaluator.streak;
         }
-        if (!this.activeHands.left && !this.activeHands.right) return;
+        if (!this._isVocalMode() && !this.activeHands.left && !this.activeHands.right) return;
         const pitch = note ? note.pitch : 60;
         if (typeof this.onEvaluatorEvent === "function") {
             this.onEvaluatorEvent({
@@ -901,6 +1250,8 @@ export class GameEngine {
                 deltaMs: typeof delta === "number" ? Math.round(delta * 1000) : 0,
                 string: note && Number.isInteger(note.string) ? note.string : null,
                 fret: note && Number.isInteger(note.fret) ? note.fret : null,
+                swaraOffset: note && Number.isFinite(note.swaraOffset) ? note.swaraOffset : null,
+                swaraName: note ? (note.swaraName || note.sargam || note.swaraCode || null) : null,
                 songTimeSec: this.currentTime
             });
         }
@@ -912,13 +1263,14 @@ export class GameEngine {
             note,
             pitch,
             string: note && Number.isInteger(note.string) ? note.string : null,
+            swaraOffset: note && Number.isFinite(note.swaraOffset) ? note.swaraOffset : null,
             hand,
             delta
         });
     }
 
     handleMiss(pitch, status, color, note = null, extraMeta = null) {
-        if (!this.activeHands.left && !this.activeHands.right) return;
+        if (!this._isVocalMode() && !this.activeHands.left && !this.activeHands.right) return;
         const isUnplayedPass = note !== null && note.state === "wrong";
         const resolvedString = note && Number.isInteger(note.string)
             ? note.string
@@ -937,6 +1289,7 @@ export class GameEngine {
                 deltaMs: null,
                 string: resolvedString,
                 fret: resolvedFret,
+                swaraOffset: note && Number.isFinite(note.swaraOffset) ? note.swaraOffset : null,
                 songTimeSec: this.currentTime
             });
         }
@@ -948,6 +1301,7 @@ export class GameEngine {
             note,
             pitch,
             string: resolvedString,
+            swaraOffset: note && Number.isFinite(note.swaraOffset) ? note.swaraOffset : null,
             hand
         });
     }
@@ -1018,7 +1372,7 @@ export class GameEngine {
             }
         }
 
-        if (!this.activeHands.left && !this.activeHands.right) {
+        if (!this._isVocalMode() && !this.activeHands.left && !this.activeHands.right) {
             if (supportsTargetNotes) {
                 this.keyboard.setTargetNotes([]);
             }
@@ -1178,12 +1532,47 @@ export class GameEngine {
     }
 
     /**
-     * Dispatches Play-Along guide notes for Piano or Ukulele.
+     * Dispatches Play-Along guide notes for Piano, Ukulele, or Vocal.
+     * In Vocal mode, invokes VocalSynthesizer.playNote with exact Just Intonation / 12-TET frequency.
      * In Ukulele mode, simultaneous chord notes (`chordGroupId` or onset within 15ms) are batched into
      * an authentic arpeggiated `synth.playStrum()` call; single notes pass `{ string, fret }`.
      */
     _playGuideNotesBatch(notesToPlay, isWaitPreview = false) {
         if (!Array.isArray(notesToPlay) || notesToPlay.length === 0 || !this.synth) return;
+
+        if (this._isVocalMode()) {
+            if (typeof this.synth.playNote !== "function") return;
+            for (let i = 0; i < notesToPlay.length; i++) {
+                const note = notesToPlay[i];
+                const freqHz = this.evaluator && typeof this.evaluator._resolveVocalNoteTargetFreq === "function"
+                    ? this.evaluator._resolveVocalNoteTargetFreq(note)
+                    : (Number.isFinite(note.targetFreqHz) ? note.targetFreqHz : 440 * Math.pow(2, (note.pitch - 69) / 12));
+                let meendFromFreqHz = null;
+                const fromOff = Number.isFinite(note.glideFromOffset)
+                    ? note.glideFromOffset
+                    : (Number.isFinite(note.meendFromOffset) ? note.meendFromOffset : null);
+                if (note.ornament === "meend" && fromOff !== null && this.evaluator) {
+                    meendFromFreqHz = this.evaluator._resolveVocalNoteTargetFreq({
+                        swaraOffset: fromOff,
+                        pitch: this.vocalConfig.saMidi + fromOff
+                    });
+                }
+                const dur = isWaitPreview
+                    ? Math.min(0.95, Math.max(0.55, Number.isFinite(note.duration) ? note.duration : 0.7))
+                    : Math.max(0.14, Number.isFinite(note.duration) ? note.duration : 0.5);
+                this.synth.playNote(note.pitch, dur, 0.85, {
+                    freqHz,
+                    targetFreqHz: freqHz,
+                    swaraOffset: Number.isFinite(note.swaraOffset) ? note.swaraOffset : (note.pitch - this.vocalConfig.saMidi),
+                    swaraIndex: Number.isInteger(note.swaraIndex) ? note.swaraIndex : undefined,
+                    swaraName: note.swaraName || note.sargam || note.swaraCode || undefined,
+                    ornament: note.ornament || null,
+                    meendFromFreqHz,
+                    isWaitPreview
+                });
+            }
+            return;
+        }
 
         if (!this._isUkuleleMode()) {
             if (typeof this.synth.playNote !== "function") return;
@@ -1278,6 +1667,22 @@ export class GameEngine {
                     this.isWaiting,
                     this.tempoMultiplier
                 );
+            } else if (
+                this._isVocalMode() &&
+                this.isPlaying &&
+                this.isWaiting &&
+                this.backingAudioEnabled &&
+                this.vocalLayers.tanpura &&
+                typeof this.backingTrack.stopRhythm === "function"
+            ) {
+                // In Vocal Wait mode, stop Tabla immediately while allowing gentle Tanpura tonic sustain
+                this.backingTrack.stopRhythm();
+                this.backingTrack.onTick(
+                    this.currentTime,
+                    this.isPlaying,
+                    true,
+                    this.tempoMultiplier
+                );
             } else {
                 this.backingTrack.stopAll();
             }
@@ -1354,6 +1759,10 @@ export class GameEngine {
             isWaiting: this.isWaiting,
             waitTargetNote: this.evaluator.currentWaitNote,
             waitTargetChord: this.evaluator.currentWaitChord || [],
+            waitLockProgress: this.evaluator ? (this.evaluator.waitLockProgress || 0) : 0,
+            vocalDriftState: this.evaluator ? this.evaluator.vocalDriftState : null,
+            vocalConfig: { ...this.vocalConfig },
+            vocalLayers: { ...this.vocalLayers },
             mode: this.mode,
             activeHands: { ...this.activeHands }
         });

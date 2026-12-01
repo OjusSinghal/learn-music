@@ -52,6 +52,8 @@ val syncWebAssets by tasks.registering(Sync::class) {
     from(File(repoRootDir, "audio_dataset")) {
         into("audio_dataset")
         include("calibrated_profile.json")
+        include("ukulele/calibrated_profile.json")
+        include("vocal/calibrated_profile.json")
     }
 }
 

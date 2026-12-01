@@ -1,14 +1,26 @@
 /**
- * Acoustic Sound & Data Trainer Controller (61-Key Piano & G-C-E-A Ukulele)
- * =========================================================================
+ * Acoustic Sound & Data Trainer Controller (61-Key Piano, G-C-E-A Ukulele & Hindustani Vocal)
+ * ===========================================================================================
  * Guides the user step-by-step through acoustic WAV data collection with play-along
- * reference tones/strums, synchronized countdown metronome, instrument-aware mini
- * visualizer (61-key keyboard OR 4-string ukulele fretboard diagram), live audio
- * level meter, instant playback review, and live server recalibration.
+ * reference tones/strums/swaras, synchronized countdown metronome, instrument-aware mini
+ * visualizer (61-key keyboard, 4-string ukulele diagram, OR Hindustani Swara guide),
+ * live audio level meter, instant playback review, and live server recalibration.
  */
 
 import { DATASET_STEPS, CATEGORIES } from "./curriculum.js";
 import { UKULELE_TRAINING_CURRICULUM, UKULELE_DATASET_CATEGORIES } from "./ukulele_curriculum.js";
+import {
+    VOCAL_TRAINING_CURRICULUM,
+    VOCAL_DATASET_CATEGORIES,
+    getVocalTrainingSteps
+} from "./vocal_curriculum.js";
+import {
+    swaraOffsetToInfo,
+    swaraToFreq,
+    midiToNoteName,
+    freqToSwaraInfo,
+    TONIC_SA_OPTIONS
+} from "../vocal/swaras.js";
 import { AudioDatasetRecorder } from "./recorder.js";
 import { DatasetStorage } from "./storage.js";
 
@@ -167,7 +179,19 @@ export class SoundCollectionTrainer {
         this.onProgressUpdate = options.onProgressUpdate || null;
         this.onProfileUpdated = options.onProfileUpdated || null;
 
-        this.instrument = options.instrument === "ukulele" ? "ukulele" : "piano";
+        this.instrument = options.instrument === "ukulele"
+            ? "ukulele"
+            : (options.instrument === "vocal" ? "vocal" : "piano");
+        this.vocalConfig = {
+            voiceType: options.vocalConfig?.voiceType === "female" ? "female" : "male",
+            saMidi: Number.isFinite(Number(options.vocalConfig?.saMidi))
+                ? Math.round(Number(options.vocalConfig.saMidi))
+                : 49,
+            tuningSystem: (options.vocalConfig?.tuningSystem === "12tet" || options.vocalConfig?.tuning === "12tet")
+                ? "12tet"
+                : "just"
+        };
+
         this.storage = new DatasetStorage(this.instrument);
         this.recorder = new AudioDatasetRecorder(this.synth ? this.synth.ctx : null);
 
@@ -176,10 +200,17 @@ export class SoundCollectionTrainer {
         this.pianoCategories = [...CATEGORIES];
         this.ukuleleSteps = [...UKULELE_TRAINING_CURRICULUM];
         this.ukuleleCategories = [...UKULELE_DATASET_CATEGORIES];
+        this.vocalStepsRaw = Array.isArray(VOCAL_TRAINING_CURRICULUM) ? [...VOCAL_TRAINING_CURRICULUM] : [];
+        this.vocalCategories = Array.isArray(VOCAL_DATASET_CATEGORIES) ? [...VOCAL_DATASET_CATEGORIES] : [];
+        this.vocalSteps = this._resolveVocalSteps(this.vocalStepsRaw, this.vocalConfig);
 
         // Active curriculum state
-        this.steps = this.instrument === "ukulele" ? [...this.ukuleleSteps] : [...this.pianoSteps];
-        this.categories = this.instrument === "ukulele" ? [...this.ukuleleCategories] : [...this.pianoCategories];
+        this.steps = this.instrument === "ukulele"
+            ? [...this.ukuleleSteps]
+            : (this.instrument === "vocal" ? [...this.vocalSteps] : [...this.pianoSteps]);
+        this.categories = this.instrument === "ukulele"
+            ? [...this.ukuleleCategories]
+            : (this.instrument === "vocal" ? [...this.vocalCategories] : [...this.pianoCategories]);
         this.activeCategory = "all";
         this.filteredSteps = [...this.steps];
         this.currentStepIdx = 0; // Index in filteredSteps
@@ -193,6 +224,8 @@ export class SoundCollectionTrainer {
         this.autoAdvanceTimeout = null;
         this.countdownInterval = null;
         this.recordingTimeout = null;
+        this._resetConfirmPending = false;
+        this._resetConfirmTimer = null;
 
         // UI references
         this.dom = {};
@@ -205,15 +238,120 @@ export class SoundCollectionTrainer {
         this.updateTotalProgressBadge();
     }
 
+    _resolveVocalSteps(_rawSteps, vocalConfig = this.vocalConfig) {
+        const saMidi = Number.isFinite(Number(vocalConfig?.saMidi)) ? Math.round(Number(vocalConfig.saMidi)) : 49;
+        const voiceType = vocalConfig?.voiceType === "female" ? "female" : "male";
+        const tuning = (vocalConfig?.tuningSystem === "12tet" || vocalConfig?.tuning === "12tet") ? "12tet" : "just";
+        const resolved = typeof getVocalTrainingSteps === "function"
+            ? getVocalTrainingSteps(saMidi, voiceType, tuning)
+            : (Array.isArray(_rawSteps) ? _rawSteps : []);
+
+        return resolved.map((step) => {
+            const enrichedNotes = (step.targetNotes || []).map((n) => {
+                const off = Number.isFinite(Number(n.swaraOffset)) ? Math.round(Number(n.swaraOffset)) : (n.midi - saMidi);
+                const info = swaraOffsetToInfo(off);
+                const freq = Number.isFinite(Number(n.freq)) ? Number(n.freq) : swaraToFreq(off, saMidi, tuning);
+                return {
+                    ...n,
+                    freq,
+                    freqHz: freq,
+                    name: n.name || midiToNoteName(n.midi),
+                    swaraOffset: off,
+                    swaraName: n.swaraSymbol || info.swaraCode,
+                    sargam: info.sargam,
+                    displayLabel: info.displayLabel,
+                    devanagari: n.swaraDevanagari || info.devanagari,
+                    swaraColor: info.swaraColor,
+                    saptak: info.saptak
+                };
+            });
+            return {
+                ...step,
+                quickEssential: Boolean(step.quickEssential || step.essential),
+                rangeLabel: step.swaraLabel || null,
+                targetNotes: enrichedNotes
+            };
+        });
+    }
+
+    setVocalConfig(vocalConfig = {}) {
+        if (!vocalConfig || typeof vocalConfig !== "object") return { ...this.vocalConfig };
+        if (vocalConfig.voiceType === "male" || vocalConfig.voiceType === "female") {
+            this.vocalConfig.voiceType = vocalConfig.voiceType;
+        }
+        const saVal = vocalConfig.saMidi ?? vocalConfig.tonicSaMidi;
+        if (Number.isFinite(Number(saVal))) {
+            this.vocalConfig.saMidi = Math.round(Number(saVal));
+        }
+        const tuningVal = vocalConfig.tuningSystem ?? vocalConfig.tuning ?? vocalConfig.intonation;
+        if (tuningVal === "just" || tuningVal === "12tet") {
+            this.vocalConfig.tuningSystem = tuningVal;
+        }
+
+        this.vocalSteps = this._resolveVocalSteps(this.vocalStepsRaw, this.vocalConfig);
+        if (this.instrument === "vocal") {
+            this.steps = [...this.vocalSteps];
+            if (this.activeCategory === "all") {
+                this.filteredSteps = [...this.steps];
+            } else if (this.activeCategory === "quick" || this.activeCategory === "essential") {
+                this.filteredSteps = this.steps.filter((s) => s.quickEssential || s.essential);
+            } else {
+                this.filteredSteps = this.steps.filter((s) => s.category === this.activeCategory);
+            }
+            if (this.currentStepIdx >= this.filteredSteps.length) {
+                this.currentStepIdx = Math.max(0, this.filteredSteps.length - 1);
+            }
+            if (this.dom.modal) {
+                this._refreshModalInstrumentChrome();
+                if (this.isOpen) {
+                    this.renderActiveStep({ skipAutoRef: true });
+                    this.renderStepGrid();
+                }
+            }
+        }
+        return { ...this.vocalConfig };
+    }
+
+    _clearResetConfirm() {
+        this._resetConfirmPending = false;
+        if (this._resetConfirmTimer) {
+            clearTimeout(this._resetConfirmTimer);
+            this._resetConfirmTimer = null;
+        }
+        if (this.dom.btnResetDataset) {
+            this.dom.btnResetDataset.classList.remove("confirm-pending");
+            this.dom.btnResetDataset.innerHTML = "<span>Reset</span>";
+        }
+    }
+
     /**
-     * Hot-swap between `"piano"` (61-key 28 steps) and `"ukulele"` (G-C-E-A 28 steps).
+     * Hot-swap between `"piano"` (61-key 28 steps), `"ukulele"` (G-C-E-A 31 steps),
+     * and `"vocal"` (Hindustani 18-step / Quick 8 voice & tonic calibration).
      */
-    setInstrument(instrument, { synth, keyboard, steps, categories } = {}) {
-        const nextMode = instrument === "ukulele" ? "ukulele" : "piano";
+    setInstrument(instrument, { synth, keyboard, steps, categories, vocalConfig } = {}) {
+        const nextMode = instrument === "ukulele"
+            ? "ukulele"
+            : (instrument === "vocal" ? "vocal" : "piano");
 
         this.stopAutoAdvanceTimer();
         this.abortRecording();
         this.clearActiveHighlights();
+        this._clearResetConfirm();
+
+        if (vocalConfig && typeof vocalConfig === "object") {
+            if (vocalConfig.voiceType === "male" || vocalConfig.voiceType === "female") {
+                this.vocalConfig.voiceType = vocalConfig.voiceType;
+            }
+            const saVal = vocalConfig.saMidi ?? vocalConfig.tonicSaMidi;
+            if (Number.isFinite(Number(saVal))) {
+                this.vocalConfig.saMidi = Math.round(Number(saVal));
+            }
+            const tuningVal = vocalConfig.tuningSystem ?? vocalConfig.tuning ?? vocalConfig.intonation;
+            if (tuningVal === "just" || tuningVal === "12tet") {
+                this.vocalConfig.tuningSystem = tuningVal;
+            }
+            this.vocalSteps = this._resolveVocalSteps(this.vocalStepsRaw, this.vocalConfig);
+        }
 
         this.instrument = nextMode;
         if (synth !== undefined) {
@@ -230,14 +368,22 @@ export class SoundCollectionTrainer {
 
         if (Array.isArray(steps) && steps.length > 0) {
             this.steps = [...steps];
+        } else if (nextMode === "ukulele") {
+            this.steps = [...this.ukuleleSteps];
+        } else if (nextMode === "vocal") {
+            this.steps = [...this.vocalSteps];
         } else {
-            this.steps = nextMode === "ukulele" ? [...this.ukuleleSteps] : [...this.pianoSteps];
+            this.steps = [...this.pianoSteps];
         }
 
         if (Array.isArray(categories) && categories.length > 0) {
             this.categories = [...categories];
+        } else if (nextMode === "ukulele") {
+            this.categories = [...this.ukuleleCategories];
+        } else if (nextMode === "vocal") {
+            this.categories = [...this.vocalCategories];
         } else {
-            this.categories = nextMode === "ukulele" ? [...this.ukuleleCategories] : [...this.pianoCategories];
+            this.categories = [...this.pianoCategories];
         }
 
         this.activeCategory = "all";
@@ -276,6 +422,20 @@ export class SoundCollectionTrainer {
                 subtitle: "Standard High-G 4-String Calibration (Open G4-C4-E4-A4 · Frets 0–12 · Chords & Unisons)",
                 recalBtn: "Recalibrate Ukulele Detector",
                 recalBusy: "Calibrating Ukulele…"
+            };
+        }
+        if (this.instrument === "vocal") {
+            const saOpt = TONIC_SA_OPTIONS.find((o) => o.midi === this.vocalConfig.saMidi);
+            const scaleLabel = saOpt
+                ? `${saOpt.noteName} · ${saOpt.harmoniumName}`
+                : midiToNoteName(this.vocalConfig.saMidi);
+            const voiceLabel = this.vocalConfig.voiceType === "female" ? "Female" : "Male";
+            const tuningLabel = this.vocalConfig.tuningSystem === "12tet" ? "12-TET" : "Just Intonation";
+            return {
+                title: "Vocal Voice & Tonic Calibration Trainer",
+                subtitle: `Hindustani Classical (${voiceLabel} · Sa = ${scaleLabel} · ${tuningLabel} · Quick 8 Essential <45s)`,
+                recalBtn: "Recalibrate Vocal Detector",
+                recalBusy: "Calibrating Voice…"
             };
         }
         return {
@@ -583,7 +743,7 @@ export class SoundCollectionTrainer {
         this.dom.btnClose.addEventListener("click", () => this.close());
         this.dom.btnPrevStep.addEventListener("click", () => this.prevStep());
         this.dom.btnNextStep.addEventListener("click", () => this.nextStep());
-        this.dom.btnPlayRefTone.addEventListener("click", () => this.playReferenceTone());
+        this.dom.btnPlayRefTone.addEventListener("click", () => this.playReferenceTone({ manual: true }));
         this.dom.btnStartPlayAlong.addEventListener("click", () => this.togglePlayAlong());
         this.dom.btnReRecord.addEventListener("click", () => this.startPlayAlong());
 
@@ -623,23 +783,40 @@ export class SoundCollectionTrainer {
                     if (typeof this.onProfileUpdated === "function") {
                         this.onProfileUpdated(data.profile, activeInst);
                     }
-                    const polyF1 =
-                        activeInst === "ukulele"
-                            ? data.profile?.benchmarkSummary?.strummedChordsZeroShot?.f1
-                            : data.profile?.benchmarkSummary?.polyphonicSubset?.calibratedPolyZeroShot?.f1;
-                    const metricLabel = activeInst === "ukulele" ? "Chord F1" : "Poly F1";
-                    this.dom.btnRecalibrateDetector.innerHTML = `<span>✓ Calibrated (${polyF1 ?? 100}% ${metricLabel})</span>`;
-                    if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
-                        window.showAppToast(
-                            `${activeInst === "ukulele" ? "Ukulele" : "Piano"} detector calibrated (${polyF1 ?? 100}% ${metricLabel})`,
-                            "success"
-                        );
+                    if (activeInst === "vocal") {
+                        const vp = data.profile?.voiceProfile || {};
+                        const recVoice = (vp.detectedVoiceType || vp.voiceType || this.vocalConfig.voiceType) === "female"
+                            ? "Female"
+                            : "Male";
+                        const recMidi = Number(vp.recommendedTonicMidi ?? vp.recommendedSaMidi);
+                        const recScale = vp.recommendedScaleName
+                            || (Number.isFinite(recMidi) ? midiToNoteName(Math.round(recMidi)) : midiToNoteName(this.vocalConfig.saMidi));
+                        this.dom.btnRecalibrateDetector.innerHTML = `<span>✓ Calibrated (${recVoice} · Sa ${recScale})</span>`;
+                        if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
+                            window.showAppToast(
+                                `Vocal detector calibrated · ${recVoice} voice · Recommended Sa: ${recScale}`,
+                                "success"
+                            );
+                        }
+                    } else {
+                        const polyF1 =
+                            activeInst === "ukulele"
+                                ? data.profile?.benchmarkSummary?.strummedChordsZeroShot?.f1
+                                : data.profile?.benchmarkSummary?.polyphonicSubset?.calibratedPolyZeroShot?.f1;
+                        const metricLabel = activeInst === "ukulele" ? "Chord F1" : "Poly F1";
+                        this.dom.btnRecalibrateDetector.innerHTML = `<span>✓ Calibrated (${polyF1 ?? 100}% ${metricLabel})</span>`;
+                        if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
+                            window.showAppToast(
+                                `${activeInst === "ukulele" ? "Ukulele" : "Piano"} detector calibrated (${polyF1 ?? 100}% ${metricLabel})`,
+                                "success"
+                            );
+                        }
                     }
                     setTimeout(() => {
                         const latestCopy = this._getInstrumentHeaderCopy();
                         this.dom.btnRecalibrateDetector.innerHTML = `<span>${latestCopy.recalBtn}</span>`;
                         this.dom.btnRecalibrateDetector.disabled = false;
-                    }, 3200);
+                    }, 3400);
                 } catch (err) {
                     if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
                         window.showAppToast("Recalibration error: " + err.message, "error");
@@ -662,12 +839,32 @@ export class SoundCollectionTrainer {
         });
 
         this.dom.btnResetDataset.addEventListener("click", async () => {
-            const label = this.instrument === "ukulele" ? "ukulele" : "piano";
-            if (confirm(`Reset and clear all collected ${label} acoustic recordings? This cannot be undone.`)) {
-                await this.storage.resetDataset();
-                this.renderActiveStep();
-                this.renderStepGrid();
-                this.updateTotalProgressBadge();
+            const label = this.instrument === "ukulele"
+                ? "ukulele"
+                : (this.instrument === "vocal" ? "vocal" : "piano");
+            if (!this._resetConfirmPending) {
+                this._resetConfirmPending = true;
+                this.dom.btnResetDataset.classList.add("confirm-pending");
+                this.dom.btnResetDataset.innerHTML = "<span>Confirm Reset?</span>";
+                if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
+                    window.showAppToast(
+                        `Click "Confirm Reset?" again within 4s to clear all ${label} recordings.`,
+                        "info"
+                    );
+                }
+                if (this._resetConfirmTimer) clearTimeout(this._resetConfirmTimer);
+                this._resetConfirmTimer = setTimeout(() => {
+                    this._clearResetConfirm();
+                }, 4000);
+                return;
+            }
+            this._clearResetConfirm();
+            await this.storage.resetDataset();
+            this.renderActiveStep({ skipAutoRef: true });
+            this.renderStepGrid();
+            this.updateTotalProgressBadge();
+            if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
+                window.showAppToast(`Cleared all ${label} calibration recordings.`, "success");
             }
         });
 
@@ -695,7 +892,7 @@ export class SoundCollectionTrainer {
                     this.prevStep();
                 } else if (e.key === "p" || e.key === "P") {
                     e.preventDefault();
-                    this.playReferenceTone();
+                    this.playReferenceTone({ manual: true });
                 } else if (e.key === "r" || e.key === "R") {
                     e.preventDefault();
                     this.startPlayAlong();
@@ -747,6 +944,7 @@ export class SoundCollectionTrainer {
         if (this.dom.modal) {
             this.dom.modal.style.display = "none";
         }
+        this._clearResetConfirm();
         this.stopAutoAdvanceTimer();
         this.abortRecording();
         this.clearActiveHighlights();
@@ -767,8 +965,8 @@ export class SoundCollectionTrainer {
 
         if (catId === "all") {
             this.filteredSteps = [...this.steps];
-        } else if (catId === "quick") {
-            this.filteredSteps = this.steps.filter((s) => s.quickEssential);
+        } else if (catId === "quick" || catId === "essential") {
+            this.filteredSteps = this.steps.filter((s) => s.quickEssential || s.essential);
         } else {
             this.filteredSteps = this.steps.filter((s) => s.category === catId);
         }
@@ -781,16 +979,19 @@ export class SoundCollectionTrainer {
     /**
      * Render the active training step
      */
-    renderActiveStep() {
+    renderActiveStep({ skipAutoRef = false } = {}) {
         this.stopAutoAdvanceTimer();
         const step = this.filteredSteps[this.currentStepIdx];
         if (!step || !this.dom.stepPill) return;
 
         // Update titles and labels
         this.dom.stepPill.textContent = `Step ${this.currentStepIdx + 1} of ${this.filteredSteps.length}`;
-        this.dom.targetCatTag.textContent = step.categoryLabel;
+        const quickBadge = this.instrument === "vocal" && (step.quickEssential || step.essential)
+            ? " · Quick 8"
+            : "";
+        this.dom.targetCatTag.textContent = `${step.categoryLabel || step.category || "Step"}${quickBadge}`;
         this.dom.targetStepTitle.textContent = step.title;
-        this.dom.targetStepSub.textContent = step.subtitle;
+        this.dom.targetStepSub.textContent = step.subtitle || "";
         this.dom.targetInstruction.textContent = step.instruction || step.instructions || "";
         this.dom.stepCounterText.textContent = `${this.currentStepIdx + 1} / ${this.filteredSteps.length}`;
 
@@ -806,9 +1007,32 @@ export class SoundCollectionTrainer {
         this.dom.targetNotesContainer.innerHTML = "";
         if (!step.targetNotes || step.targetNotes.length === 0) {
             const capsule = document.createElement("div");
-            capsule.className = "target-note-capsule silence";
-            capsule.innerHTML = `<span class="capsule-clef">𝄽</span><span class="capsule-name">ROOM SILENCE</span>`;
+            if (this.instrument === "vocal" && step.category !== "silence") {
+                capsule.className = "target-note-capsule";
+                capsule.style.background = "#B89D58";
+                capsule.innerHTML = `
+                    <span class="capsule-clef">♪</span>
+                    <span class="capsule-name">${step.rangeLabel || "NATURAL VOICE"}</span>
+                    <span class="capsule-freq">Sing Comfortably · Auto-Detects Your Sa</span>
+                `;
+            } else {
+                capsule.className = "target-note-capsule silence";
+                capsule.innerHTML = `<span class="capsule-clef">𝄽</span><span class="capsule-name">ROOM SILENCE</span>`;
+            }
             this.dom.targetNotesContainer.appendChild(capsule);
+        } else if (this.instrument === "vocal") {
+            step.targetNotes.forEach((n) => {
+                const bg = n.swaraColor || "#48A870";
+                const capsule = document.createElement("div");
+                capsule.className = "target-note-capsule";
+                capsule.style.background = bg;
+                capsule.innerHTML = `
+                    <span class="capsule-clef">${n.devanagari || n.sargam || "सा"}</span>
+                    <span class="capsule-name">${n.displayLabel || n.sargam || n.name}</span>
+                    <span class="capsule-freq">${n.name} · ${Math.round(n.freq)} Hz</span>
+                `;
+                this.dom.targetNotesContainer.appendChild(capsule);
+            });
         } else if (this.instrument === "ukulele") {
             step.targetNotes.forEach((n) => {
                 const finger = typeof n.finger === "number" ? n.finger : (n.fret === 0 ? 0 : Math.min(4, n.fret || 1));
@@ -847,8 +1071,10 @@ export class SoundCollectionTrainer {
             });
         }
 
-        // Render mini visual preview (61-key piano OR 4-string ukulele fretboard diagram)
-        if (this.instrument === "ukulele") {
+        // Render mini visual preview (61-key piano, 4-string ukulele diagram, OR Hindustani Swara guide)
+        if (this.instrument === "vocal") {
+            this.renderMiniVocalGuide(step);
+        } else if (this.instrument === "ukulele") {
             this.renderMiniUkuleleDiagram(step);
         } else {
             this.renderMiniKeyboard(step);
@@ -866,7 +1092,11 @@ export class SoundCollectionTrainer {
             this.dom.reviewTitle.textContent = "Recorded Sample";
             const stats = record.stats || record;
             let detNote = "";
-            if (stats.detectedNote) {
+            if (this.instrument === "vocal" && stats.dominantFreq > 50) {
+                const sw = freqToSwaraInfo(stats.dominantFreq, this.vocalConfig.saMidi, this.vocalConfig.tuningSystem);
+                const swTag = sw ? `${sw.displayLabel} (${sw.devanagari}) · ` : "";
+                detNote = ` · Detected: ${swTag}${stats.detectedNote || ""} (${Math.round(stats.dominantFreq)} Hz)`;
+            } else if (stats.detectedNote) {
                 detNote =
                     this.instrument === "ukulele"
                         ? ` · Detected: ${stats.detectedNote} (${stats.dominantFreq} Hz)`
@@ -892,14 +1122,106 @@ export class SoundCollectionTrainer {
         // Reset countdown UI
         this.resetCountdownStage("READY", "3");
 
-        // Highlight keys/frets on main studio instrument
+        // Highlight keys/frets/swaras on main studio instrument
         this.highlightActiveKeys(step);
 
         // Auto-play reference tone on initial step entry
-        this.playReferenceTone();
+        if (!skipAutoRef) {
+            this.playReferenceTone({ manual: false });
+        }
 
         // Update step grid highlights
         this.updateStepGridActive();
+    }
+
+    /**
+     * Render a calm Studio Obsidian Hindustani Swara reference & audition strip inside Trainer
+     */
+    renderMiniVocalGuide(step) {
+        const container = this.dom.miniKeysPreview;
+        if (!container) return;
+        container.innerHTML = "";
+
+        const saMidi = this.vocalConfig.saMidi || 49;
+        const tuning = this.vocalConfig.tuningSystem || "just";
+        const saOpt = TONIC_SA_OPTIONS.find((o) => o.midi === saMidi);
+        const saFreq = swaraToFreq(0, saMidi, tuning);
+        const saBadgeLabel = saOpt
+            ? `Tonic Sa = ${saOpt.noteName} (${saOpt.harmoniumName}) · ${Math.round(saFreq)} Hz`
+            : `Tonic Sa = ${midiToNoteName(saMidi)} · ${Math.round(saFreq)} Hz`;
+
+        const root = document.createElement("div");
+        root.className = "vocal-trainer-diagram";
+
+        const head = document.createElement("div");
+        head.className = "vocal-trainer-diagram-head";
+
+        const badge = document.createElement("span");
+        badge.className = "vocal-trainer-badge";
+        badge.textContent = saBadgeLabel;
+
+        const saBtn = document.createElement("button");
+        saBtn.type = "button";
+        saBtn.className = "vocal-trainer-meta";
+        saBtn.style.cursor = "pointer";
+        saBtn.title = "Play Tonic Sa Reference Tone";
+        saBtn.textContent = step.quickEssential || step.essential ? "♪ Audition Sa · Quick 8" : "♪ Audition Sa";
+        saBtn.addEventListener("click", () => {
+            if (this.synth) {
+                if (typeof this.synth.init === "function") this.synth.init();
+                if (typeof this.synth.resume === "function") this.synth.resume();
+                this.synth.playNote(saMidi, 1.3, 0.85, { freqHz: saFreq, targetFreqHz: saFreq, swaraOffset: 0 });
+            }
+        });
+
+        head.appendChild(badge);
+        head.appendChild(saBtn);
+        root.appendChild(head);
+
+        if (step.category === "silence") {
+            const msg = document.createElement("div");
+            msg.className = "uku-trainer-silence-note";
+            msg.textContent = "Stay completely silent for 3 seconds while your ambient room floor is profiled.";
+            root.appendChild(msg);
+            container.appendChild(root);
+            return;
+        }
+
+        // Build clickable Swara strip (Mandra Pa .. Taar Sa + any Vikrit swara targeted by this step)
+        const baseOffsets = [-5, 0, 2, 4, 5, 7, 9, 11, 12];
+        const targetOffsets = new Set((step.targetNotes || []).map((n) => n.swaraOffset));
+        const allOffsets = Array.from(new Set([...baseOffsets, ...Array.from(targetOffsets)])).sort((a, b) => a - b);
+
+        const strip = document.createElement("div");
+        strip.className = "vocal-trainer-swara-strip";
+
+        allOffsets.forEach((off) => {
+            const info = swaraOffsetToInfo(off);
+            const midi = saMidi + off;
+            const freq = swaraToFreq(off, saMidi, tuning);
+            const isTarget = targetOffsets.has(off);
+
+            const pad = document.createElement("button");
+            pad.type = "button";
+            pad.className = `vocal-trainer-swara-pad${isTarget ? " is-target" : ""}`;
+            pad.style.setProperty("--swara-accent", info.swaraColor || "#48A870");
+            pad.title = `${info.displayLabel} (${info.devanagari}) · ${midiToNoteName(midi)} · ${Math.round(freq)} Hz — click to hear`;
+            pad.innerHTML = `
+                <span>${info.displayLabel}</span>
+                <span class="pad-dev">${info.devanagari}</span>
+            `;
+            pad.addEventListener("click", () => {
+                if (this.synth) {
+                    if (typeof this.synth.init === "function") this.synth.init();
+                    if (typeof this.synth.resume === "function") this.synth.resume();
+                    this.synth.playNote(midi, 1.2, 0.85, { freqHz: freq, targetFreqHz: freq, swaraOffset: off });
+                }
+            });
+            strip.appendChild(pad);
+        });
+
+        root.appendChild(strip);
+        container.appendChild(root);
     }
 
     /**
@@ -1126,6 +1448,18 @@ export class SoundCollectionTrainer {
         this.clearActiveHighlights();
         if (!this.keyboard || !step || !step.targetNotes || step.targetNotes.length === 0) return;
 
+        if (this.instrument === "vocal" && typeof this.keyboard.setTargetNotes === "function") {
+            const targets = step.targetNotes.map((n) => ({
+                pitch: n.midi,
+                midi: n.midi,
+                swaraOffset: n.swaraOffset,
+                swaraName: n.swaraName,
+                swaraColor: n.swaraColor || "#48A870"
+            }));
+            this.keyboard.setTargetNotes(targets);
+            return;
+        }
+
         if (this.instrument === "ukulele" && typeof this.keyboard.setTargetNotes === "function") {
             const targets = step.targetNotes.map((n) => ({
                 pitch: n.midi,
@@ -1166,17 +1500,58 @@ export class SoundCollectionTrainer {
     }
 
     /**
-     * Play synthesized reference note(s) or ukulele strum
+     * Play synthesized reference note(s), ukulele strum, or vocal tonic/swara guide
      */
-    playReferenceTone() {
+    playReferenceTone({ manual = false } = {}) {
         if (!this.synth) return;
         if (typeof this.synth.init === "function") this.synth.init();
         if (typeof this.synth.resume === "function") this.synth.resume();
 
         const step = this.filteredSteps[this.currentStepIdx];
-        if (!step || !step.targetNotes || step.targetNotes.length === 0) return;
+        if (!step) return;
+
+        if (!step.targetNotes || step.targetNotes.length === 0) {
+            if (this.instrument === "vocal" && manual && step.category !== "silence") {
+                const saMidi = this.vocalConfig.saMidi || 49;
+                const saFreq = swaraToFreq(0, saMidi, this.vocalConfig.tuningSystem || "just");
+                this.synth.playNote(saMidi, 1.3, 0.8, { freqHz: saFreq, targetFreqHz: saFreq, swaraOffset: 0 });
+            }
+            return;
+        }
 
         const velocity = step.expectedDynamic === "soft" ? 0.45 : step.expectedDynamic === "loud" ? 1.0 : 0.8;
+
+        if (this.instrument === "vocal") {
+            if (step.targetNotes.length >= 2) {
+                const [fromNote, toNote] = step.targetNotes;
+                if (typeof this.synth.playGlide === "function") {
+                    this.synth.playGlide(fromNote.freq, toNote.freq, 1.8, velocity);
+                } else {
+                    this.synth.playNote(fromNote.midi, 0.85, velocity, {
+                        freqHz: fromNote.freq,
+                        targetFreqHz: fromNote.freq,
+                        swaraOffset: fromNote.swaraOffset
+                    });
+                    setTimeout(() => {
+                        if (this.isOpen && this.instrument === "vocal" && this.synth) {
+                            this.synth.playNote(toNote.midi, 1.1, velocity, {
+                                freqHz: toNote.freq,
+                                targetFreqHz: toNote.freq,
+                                swaraOffset: toNote.swaraOffset
+                            });
+                        }
+                    }, 760);
+                }
+            } else {
+                const n = step.targetNotes[0];
+                this.synth.playNote(n.midi, 1.5, velocity, {
+                    freqHz: n.freq,
+                    targetFreqHz: n.freq,
+                    swaraOffset: n.swaraOffset
+                });
+            }
+            return;
+        }
 
         if (
             this.instrument === "ukulele" &&
@@ -1266,9 +1641,13 @@ export class SoundCollectionTrainer {
         this.isRecording = true;
 
         this.dom.countdownNumber.textContent = "●";
-        this.dom.countdownStatus.textContent = this.instrument === "ukulele" && step.category === "chords"
-            ? "STRUM & LET RING"
-            : "PLAY & HOLD";
+        this.dom.countdownStatus.textContent = step.category === "silence"
+            ? "STAY SILENT"
+            : this.instrument === "vocal"
+                ? "SING & HOLD"
+                : this.instrument === "ukulele" && step.category === "chords"
+                    ? "STRUM & LET RING"
+                    : "PLAY & HOLD";
         this.dom.countdownStage.classList.add("recording");
 
         if (this.synth) {
@@ -1278,7 +1657,14 @@ export class SoundCollectionTrainer {
 
             if (this.playReferenceOnBeat && step.targetNotes && step.targetNotes.length > 0) {
                 const dur = (step.recordDurationSec || step.durationSec || 2.2) * 0.9;
-                if (
+                if (this.instrument === "vocal") {
+                    const n = step.targetNotes[0];
+                    this.synth.playNote(n.midi, dur, 0.72, {
+                        freqHz: n.freq,
+                        targetFreqHz: n.freq,
+                        swaraOffset: n.swaraOffset
+                    });
+                } else if (
                     this.instrument === "ukulele" &&
                     step.targetNotes.length > 1 &&
                     typeof this.synth.playStrum === "function"
@@ -1342,7 +1728,8 @@ export class SoundCollectionTrainer {
         const result = await this.recorder.stopRecording();
         const stats = result.stats;
 
-        let isQuiet = stats.rms < (this.instrument === "ukulele" ? 0.006 : 0.008);
+        const minRmsGate = this.instrument === "vocal" ? 0.005 : (this.instrument === "ukulele" ? 0.006 : 0.008);
+        let isQuiet = stats.rms < minRmsGate;
         if (step.category === "silence") {
             isQuiet = false;
         }
@@ -1359,6 +1746,12 @@ export class SoundCollectionTrainer {
             expectedMidis: step.expectedMidis || (step.targetNotes || []).map((n) => n.midi),
             strumType: step.strumType || null,
             expectedDynamic: step.expectedDynamic || "normal",
+            tonicSaMidi: this.instrument === "vocal" ? this.vocalConfig.saMidi : null,
+            voiceType: this.instrument === "vocal" ? this.vocalConfig.voiceType : null,
+            tuningSystem: this.instrument === "vocal" ? this.vocalConfig.tuningSystem : null,
+            swaraOffsets: this.instrument === "vocal"
+                ? (step.targetNotes || []).map((n) => n.swaraOffset).filter((v) => Number.isFinite(v))
+                : null,
             duration: stats.durationSec,
             sampleRate: stats.sampleRate,
             rms: stats.rms,
@@ -1374,11 +1767,16 @@ export class SoundCollectionTrainer {
 
         this.dom.recordReviewCard.style.display = "block";
         this.dom.reviewTitle.textContent = isQuiet ? "Recorded (Low Signal Level)" : "Sample Captured & Saved";
-        const detSummary = stats.detectedNote
-            ? this.instrument === "ukulele"
+        let detSummary = `Peak: ${stats.dominantFreq} Hz`;
+        if (this.instrument === "vocal" && stats.dominantFreq > 50) {
+            const sw = freqToSwaraInfo(stats.dominantFreq, this.vocalConfig.saMidi, this.vocalConfig.tuningSystem);
+            const swTag = sw ? `${sw.displayLabel} (${sw.devanagari}) · ` : "";
+            detSummary = `Detected: ${swTag}${stats.detectedNote || ""} (${Math.round(stats.dominantFreq)} Hz)`;
+        } else if (stats.detectedNote) {
+            detSummary = this.instrument === "ukulele"
                 ? `Detected: ${stats.detectedNote} (${stats.dominantFreq} Hz)`
-                : `Detected: ${stats.detectedNote} (Key #${stats.detectedKey61} · ${stats.dominantFreq} Hz)`
-            : `Peak: ${stats.dominantFreq} Hz`;
+                : `Detected: ${stats.detectedNote} (Key #${stats.detectedKey61} · ${stats.dominantFreq} Hz)`;
+        }
         this.dom.reviewStats.textContent = `WAV 16-bit · ${stats.durationSec}s · RMS: ${stats.rms} · ${detSummary}`;
         this.dom.targetStatusBadge.className = "target-status-badge recorded";
         this.dom.targetStatusBadge.textContent = "✓ Recorded";
@@ -1387,10 +1785,6 @@ export class SoundCollectionTrainer {
         this.resetCountdownStage("SAVED", "✓");
         this.updateTotalProgressBadge();
         this.renderStepGrid();
-
-        if (this.onProgressUpdate) {
-            this.onProgressUpdate(this.getRecordedCount(), this.steps.length);
-        }
 
         if (this.autoAdvance && !isQuiet && this.currentStepIdx < this.filteredSteps.length - 1) {
             const delaySec = 1.6;
@@ -1535,6 +1929,14 @@ export class SoundCollectionTrainer {
                 badge.classList.toggle("has-progress", count > 0);
                 badge.classList.toggle("complete", count === total);
             }
+            const homeBadge = document.getElementById("homeTrainerBadge");
+            if (homeBadge) {
+                homeBadge.textContent = `${count}/${total}`;
+            }
+        }
+
+        if (typeof this.onProgressUpdate === "function") {
+            this.onProgressUpdate(count, total);
         }
     }
 }

@@ -1,21 +1,34 @@
 /**
- * Yousician Piano App — Main Application Controller
+ * Yousician Learn Music — Main Application Controller (Piano, Ukulele & Hindustani Vocal)
  * Coordinates Minimal Conservatory Home, Structured Curriculum (Levels 1–9),
- * Repertoire Song Play-Alongs, 60 FPS Studio Staves, Stereo Headphone Backing Band,
+ * Repertoire Song Play-Alongs, 60 FPS Studio Canvases, Stereo Headphone Backing Band,
  * Gamified Mastery Progress, and Sheet/MIDI/MusicXML Ingestion.
  */
 
 import { SONG_LIBRARY } from "./songs/library.js";
 import { PianoSynthesizer } from "./audio/synth.js";
 import { UkuleleSynthesizer } from "./audio/ukulele_synth.js";
+import { VocalSynthesizer } from "./audio/vocal_synth.js";
 import { PianoMicrophone } from "./audio/mic.js";
 import { PracticeSessionRecorder } from "./audio/session_recorder.js";
 import { MidiInputManager } from "./audio/midi.js";
 import { YousicianRenderer } from "./engine/renderer.js";
 import { UkuleleTabRenderer } from "./ukulele/renderer.js";
+import { VocalPitchRenderer } from "./vocal/renderer.js";
 import { PianoKeyboard } from "./engine/keyboard.js";
 import { UkuleleFretboard } from "./ukulele/fretboard.js";
+import { VocalSwaraBoard } from "./vocal/swara_board.js";
 import { UkuleleArranger } from "./ukulele/arranger.js";
+import { VocalArranger } from "./vocal/arranger.js";
+import { VOCAL_SONGS } from "./vocal/songs.js";
+import {
+    VOICE_PRESETS,
+    TONIC_SA_OPTIONS,
+    resolveVocalSongForTonic,
+    swaraToFreq,
+    midiToNoteName,
+    freqToSwaraInfo
+} from "./vocal/swaras.js";
 import { GameEngine } from "./engine/game.js";
 import { PianoFingeringEngine } from "./engine/fingering.js";
 import { MidiFileParser } from "./parser/midi.js";
@@ -27,7 +40,10 @@ import { DatasetStorage } from "./trainer/storage.js";
 import {
     ProgressManager,
     UKULELE_RANKS,
-    UKULELE_ACHIEVEMENT_DEFINITIONS
+    UKULELE_ACHIEVEMENT_DEFINITIONS,
+    VOCAL_RANKS,
+    VOCAL_ACHIEVEMENT_DEFINITIONS,
+    VOCAL_STORAGE_KEY
 } from "./gamification/progress.js";
 import {
     PIANO_CURRICULUM,
@@ -43,8 +59,40 @@ import {
     getNextUkulelePart,
     getAllUkuleleCurriculumParts
 } from "./ukulele/curriculum.js";
+import {
+    VOCAL_CURRICULUM,
+    getVocalLevelByNumber,
+    getVocalLessonById,
+    getVocalPartById,
+    getNextVocalPart,
+    getAllVocalCurriculumParts
+} from "./vocal/curriculum.js";
 
 const ACTIVE_INSTRUMENT_STORAGE_KEY = "yousician_active_instrument";
+const VOCAL_SETTINGS_STORAGE_KEY = "yousician_vocal_settings_v1";
+
+// Safe computer-keyboard-to-swara mapping in Studio Vocal mode (offsets relative to active Tonic Sa)
+// (intentionally leaves Space, ArrowLeft/Right, KeyL, KeyR, KeyM free for transport & Tanpura/Tabla shortcuts)
+const VOCAL_KEY_MAP = {
+    Digit1: -5, // Mandra Pa (P̣)
+    Digit2: -3, // Mandra Dha (Ḍ)
+    Digit3: -1, // Mandra Ni (Ṇ)
+    KeyA: 0,    // Madhya Sa (S)
+    KeyW: 1,    // Komal re (r)
+    KeyS: 2,    // Shuddha Re (R)
+    KeyE: 3,    // Komal ga (g)
+    KeyD: 4,    // Shuddha Ga (G)
+    KeyF: 5,    // Shuddha Ma (m)
+    KeyT: 6,    // Tivra Ma (M)
+    KeyG: 7,    // Pancham Pa (P)
+    KeyY: 8,    // Komal dha (d)
+    KeyH: 9,    // Shuddha Dha (D)
+    KeyU: 10,   // Komal ni (n)
+    KeyJ: 11,   // Shuddha Ni (N)
+    KeyK: 12,   // Taar Sa (Ṡ)
+    KeyO: 14,   // Taar Re (Ṙ)
+    KeyP: 16    // Taar Ga (Ġ)
+};
 
 // Safe computer-keyboard-to-ukulele mapping in Studio Ukulele mode
 // (intentionally leaves Space, ArrowLeft/Right, KeyL, KeyR, KeyM free for transport & lane shortcuts)
@@ -113,24 +161,50 @@ function renderCompletionStarsSvgHtml(earnedStars = 0) {
 
 export class PianoApp {
     constructor() {
-        // Restore persisted instrument preference ("piano" | "ukulele"), headless-safe
+        // Restore persisted instrument preference ("piano" | "ukulele" | "vocal"), headless-safe
         let savedInstrument = "piano";
+        let savedVocalConfig = {
+            voiceType: "male",
+            saMidi: VOICE_PRESETS.male?.defaultSaMidi || 49,
+            tuningSystem: "just"
+        };
         try {
             if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
                 const stored = localStorage.getItem(ACTIVE_INSTRUMENT_STORAGE_KEY);
-                if (stored === "ukulele" || stored === "piano") {
+                if (stored === "ukulele" || stored === "piano" || stored === "vocal") {
                     savedInstrument = stored;
+                }
+                const rawVocal = localStorage.getItem(VOCAL_SETTINGS_STORAGE_KEY);
+                if (rawVocal) {
+                    const parsed = JSON.parse(rawVocal);
+                    if (parsed && typeof parsed === "object") {
+                        const vt = parsed.voiceType === "female" ? "female" : "male";
+                        const saVal = Number(parsed.saMidi ?? parsed.tonicSaMidi);
+                        const tun = (parsed.tuningSystem === "12tet" || parsed.tuning === "12tet") ? "12tet" : "just";
+                        savedVocalConfig = {
+                            voiceType: vt,
+                            saMidi: Number.isFinite(saVal) ? Math.max(43, Math.min(64, Math.round(saVal))) : (vt === "female" ? 56 : 49),
+                            tuningSystem: tun
+                        };
+                    }
                 }
             }
         } catch (_err) {}
         this.activeInstrument = savedInstrument;
+        this.vocalConfig = savedVocalConfig;
 
-        // Shared AudioContext & Dual Synthesizers (Piano + Nylon Ukulele)
+        // Shared AudioContext & Tri-Instrument Synthesizers (Piano + Nylon Ukulele + Harmonium/Vocal Guide)
         this.pianoSynth = new PianoSynthesizer();
         this.ukuleleSynth = new UkuleleSynthesizer(this.pianoSynth);
+        this.vocalSynth = new VocalSynthesizer(this.pianoSynth);
+        this.vocalSynth.setVocalConfig({
+            voiceType: this.vocalConfig.voiceType,
+            saMidi: this.vocalConfig.saMidi,
+            tuningSystem: this.vocalConfig.tuningSystem
+        });
         this.synth = this.pianoSynth;
 
-        // Dual 60 FPS Canvas Visualizers sharing #yousicianCanvas
+        // Tri-Instrument 60 FPS Canvas Visualizers sharing #yousicianCanvas
         this.canvas = document.getElementById("yousicianCanvas");
         this.pianoRenderer = new YousicianRenderer(this.canvas, {
             onToggleHand: (hand) => this.toggleHandPractice(hand)
@@ -139,17 +213,26 @@ export class PianoApp {
             pixelsPerSecond: 180,
             onToggleHand: (hand) => this.toggleHandPractice(hand)
         });
+        this.vocalRenderer = new VocalPitchRenderer(this.canvas, {
+            pixelsPerSecond: 170,
+            voiceType: this.vocalConfig.voiceType,
+            saMidi: this.vocalConfig.saMidi,
+            tuning: this.vocalConfig.tuningSystem,
+            onToggleHand: (hand) => this.toggleHandPractice(hand)
+        });
         this.renderer = this.pianoRenderer;
 
-        // Deduplicated canonical repertoire & custom song list + arranged ukulele cache
+        // Deduplicated canonical repertoire & custom song list + native Vocal songs + arranged caches
         this.songs = this._mergeUniqueSongs(SONG_LIBRARY, SongStorage.getLocalSongs());
+        this.vocalSongs = Array.isArray(VOCAL_SONGS) ? [...VOCAL_SONGS] : [];
         this._ukuleleSongCache = new Map();
+        this._vocalSongCache = new Map();
         this.currentRawSongId = null;
 
         // Multi-view & curriculum state
         this.currentView = "home"; // "home" | "learn" | "songs" | "studio"
         this.selectedLevelNumber = 1;
-        this.selectedLevelByInstrument = { piano: 1, ukulele: 1 };
+        this.selectedLevelByInstrument = { piano: 1, ukulele: 1, vocal: 1 };
         this.activeCurriculumPartId = null;
         this.collapsedLessonIds = new Set();
         this.songsFilter = "all"; // "all" | "completed" | "in_progress"
@@ -166,10 +249,21 @@ export class PianoApp {
             achievements: UKULELE_ACHIEVEMENT_DEFINITIONS,
             instrument: "ukulele"
         });
+        this.vocalProgress = new ProgressManager({
+            storageKey: VOCAL_STORAGE_KEY,
+            curriculum: VOCAL_CURRICULUM,
+            ranks: VOCAL_RANKS,
+            achievements: VOCAL_ACHIEVEMENT_DEFINITIONS,
+            instrument: "vocal"
+        });
         this.progress = this.pianoProgress;
 
         // Initialize selected levels per instrument from Continue Learning
-        for (const [instKey, progMgr] of [["piano", this.pianoProgress], ["ukulele", this.ukuleleProgress]]) {
+        for (const [instKey, progMgr] of [
+            ["piano", this.pianoProgress],
+            ["ukulele", this.ukuleleProgress],
+            ["vocal", this.vocalProgress]
+        ]) {
             const cont = progMgr.getContinueLearning();
             if (cont && cont.level) {
                 const lvNum = typeof cont.level === "object"
@@ -182,7 +276,7 @@ export class PianoApp {
         }
         this.selectedLevelNumber = this.selectedLevelByInstrument[this.activeInstrument] || 1;
 
-        // Setup bottom interactive instruments: 61-Key Piano Keyboard & 4-String Ukulele Fretboard
+        // Setup bottom interactive instruments: 61-Key Piano, 4-String Ukulele & 25-Pad Hindustani Swara Board
         this.keyboardContainer = document.getElementById("pianoKeyboard");
         this.pianoKeyboard = new PianoKeyboard(this.keyboardContainer, {
             startMidi: 36,
@@ -205,6 +299,17 @@ export class PianoApp {
                 } : null);
             }
         });
+        this.vocalSwaraBoardEl = document.getElementById("vocalSwaraBoard");
+        this.vocalSwaraBoard = new VocalSwaraBoard(this.vocalSwaraBoardEl, {
+            voiceType: this.vocalConfig.voiceType,
+            saMidi: this.vocalConfig.saMidi,
+            tuning: this.vocalConfig.tuningSystem,
+            onNotePlay: (midi, info) => {
+                this.vocalSynth.init();
+                this.vocalSynth.playNote(midi, 0.72, 0.85, info || null);
+                this.game.handleUserInputNote(midi, true, info || null);
+            }
+        });
         this.keyboard = this.pianoKeyboard;
 
         // Automatic last-completed-session audio & telemetry recorder (per lesson/song)
@@ -212,6 +317,11 @@ export class PianoApp {
 
         // Setup Game Engine (with stereo headphone backing + end-of-piece completion callback)
         this.game = new GameEngine(this.renderer, this.keyboard, this.synth, {
+            vocalConfig: {
+                voiceType: this.vocalConfig.voiceType,
+                saMidi: this.vocalConfig.saMidi,
+                tuning: this.vocalConfig.tuningSystem
+            },
             onTimeUpdate: (current, total) => this.updateTimelineUI(current, total),
             onHandChange: (hands) => this.updateHandToggleUI(hands),
             onSongComplete: (summary) => this.handleSongComplete(summary),
@@ -226,8 +336,11 @@ export class PianoApp {
             }
         });
 
-        // Setup Microphone Listener (supports switching between Calibrated 61-Key Piano & Ukulele Detectors)
+        // Setup Microphone Listener (Calibrated 61-Key Piano, G-C-E-A Ukulele & Hindustani Vocal Detectors)
         this.mic = new PianoMicrophone(this.pianoSynth.ctx, {
+            voiceType: this.vocalConfig.voiceType,
+            tonicSaMidi: this.vocalConfig.saMidi,
+            tuningSystem: this.vocalConfig.tuningSystem,
             onVolume: (vol) => this.updateVuMeter(vol),
             onPitch: (pitchResult) => this.handleDetectedPitch(pitchResult),
             onAudioFrame: (frame, info) => {
@@ -240,11 +353,17 @@ export class PianoApp {
             },
             onStatusChange: (status) => this.updateMicStatusUI(status),
             onError: (err) => this.showToast("Microphone access error: " + err.message, "error"),
-            getExpectedMidis: () => this.game.getExpectedMidisAtPlayhead()
+            getExpectedMidis: () => this.game.getExpectedMidisAtPlayhead(),
+            getExpectedTargetFreq: () => {
+                if (!this.game || typeof this.game.getExpectedVocalTargetsAtPlayhead !== "function") return null;
+                const targets = this.game.getExpectedVocalTargetsAtPlayhead();
+                return targets && Number.isFinite(targets.expectedTargetHz) ? targets.expectedTargetHz : null;
+            }
         });
 
-        // Setup Acoustic Sound Collection & Calibration Trainer (Piano & Ukulele datasets)
+        // Setup Acoustic Sound Collection & Calibration Trainer (Piano, Ukulele & Vocal datasets)
         this.trainer = new SoundCollectionTrainer(this.synth, this.keyboard, this.mic, {
+            vocalConfig: { ...this.vocalConfig },
             onProgressUpdate: (done, total) => {
                 const text = `${done}/${total}`;
                 const badge = document.getElementById("trainerProgressBadge");
@@ -253,8 +372,20 @@ export class PianoApp {
                 if (homeBadge) homeBadge.textContent = text;
             },
             onProfileUpdated: (profile, inst) => {
+                const targetInst = inst || this.activeInstrument;
                 if (this.mic && typeof this.mic.reloadCalibrationProfile === "function") {
-                    this.mic.reloadCalibrationProfile(profile, inst || this.activeInstrument);
+                    this.mic.reloadCalibrationProfile(profile, targetInst);
+                }
+                if (targetInst === "vocal" && profile && profile.voiceProfile) {
+                    const vp = profile.voiceProfile;
+                    const recVoice = vp.detectedVoiceType || vp.voiceType;
+                    const recSa = Number(vp.recommendedTonicMidi ?? vp.recommendedSaMidi);
+                    const patch = {};
+                    if (recVoice === "male" || recVoice === "female") patch.voiceType = recVoice;
+                    if (Number.isFinite(recSa) && recSa >= 43 && recSa <= 64) patch.saMidi = Math.round(recSa);
+                    if (Object.keys(patch).length > 0) {
+                        this.setVocalConfig(patch, { skipToast: true });
+                    }
                 }
             }
         });
@@ -273,7 +404,7 @@ export class PianoApp {
         this.stagedMxmlSong = null;
         this.stagedSheetDataUrl = null;
 
-        // UI DOM references (100% consistent with index.html — all 143 Piano IDs preserved + Ukulele IDs)
+        // UI DOM references (100% consistent with index.html — 172/172 matched across Piano, Ukulele & Vocal)
         this.dom = {
             // Top Navigation, Instrument Switcher & Views
             btnBrandHome: document.getElementById("btnBrandHome"),
@@ -282,6 +413,7 @@ export class PianoApp {
             instrumentSwitcher: document.getElementById("instrumentSwitcher"),
             btnInstrumentPiano: document.getElementById("btnInstrumentPiano"),
             btnInstrumentUkulele: document.getElementById("btnInstrumentUkulele"),
+            btnInstrumentVocal: document.getElementById("btnInstrumentVocal"),
             navBtnHome: document.getElementById("navBtnHome"),
             navBtnLearn: document.getElementById("navBtnLearn"),
             navBtnSongs: document.getElementById("navBtnSongs"),
@@ -291,10 +423,17 @@ export class PianoApp {
             viewSongs: document.getElementById("viewSongs"),
             viewStudio: document.getElementById("viewStudio"),
             studioHeaderControls: document.getElementById("studioHeaderControls"),
+            vocalControlWrap: document.getElementById("vocalControlWrap"),
+            btnVoiceMale: document.getElementById("btnVoiceMale"),
+            btnVoiceFemale: document.getElementById("btnVoiceFemale"),
+            vocalSaSelect: document.getElementById("vocalSaSelect"),
+            btnVocalTuningToggle: document.getElementById("btnVocalTuningToggle"),
             studioRightHints: document.getElementById("studioRightHints"),
             fingerLegendPill: document.getElementById("fingerLegendPill"),
+            vocalLegendPill: document.getElementById("vocalLegendPill"),
             fingerChip0: document.getElementById("fingerChip0"),
             shortcutsHandsLabel: document.getElementById("shortcutsHandsLabel"),
+            vocalSwaraBoard: this.vocalSwaraBoardEl,
 
             // Studio Curriculum Breadcrumb & Mutually Exclusive Piece Controls
             studioCurriculumBar: document.getElementById("studioCurriculumBar"),
@@ -487,6 +626,8 @@ export class PianoApp {
     }
 
     async init() {
+        this._populateVocalSaSelect();
+        this._syncVocalControlsUI();
         this.populateSongSelector();
         this.bindEvents();
         this.bindNavigationAndCatalogEvents();
@@ -503,7 +644,7 @@ export class PianoApp {
             }
         } catch (_err) {}
 
-        // Apply initial instrument context ("piano" | "ukulele") before rendering views
+        // Apply initial instrument context ("piano" | "ukulele" | "vocal") before rendering views
         this.setInstrument(this.activeInstrument, { initial: true, skipToast: true });
 
         // Initial render of Minimal Home, Learn, Songs, and Header Gamification Pill
@@ -513,19 +654,24 @@ export class PianoApp {
         // Fetch server-persisted songs from songs_data/ and deduplicate cleanly
         await this.loadServerSongs();
 
-        // Hydrate any device/server recalibrated acoustic profiles (Piano & Ukulele)
+        // Hydrate any device/server recalibrated acoustic profiles (Piano, Ukulele & Vocal)
         this._hydrateCustomCalibrationProfiles();
 
         // Preload first song into Studio so Free Studio is immediately ready
-        if (this.songs.length > 0) {
-            this.loadSongById(this.songs[0].id);
+        const initialSongs = this.getActiveSongs();
+        if (initialSongs.length > 0) {
+            this.loadSongById(initialSongs[0].id);
         }
     }
 
     async _hydrateCustomCalibrationProfiles() {
         try {
-            for (const inst of ["piano", "ukulele"]) {
+            for (const inst of ["piano", "ukulele", "vocal"]) {
                 const store = new DatasetStorage(inst);
+                const summary = await store.fetchServerSummary();
+                if (!summary || ((summary.wav_file_count || 0) === 0 && (summary.total_samples || 0) === 0)) {
+                    continue;
+                }
                 const profile = await store.fetchCustomProfile();
                 if (profile && this.mic && typeof this.mic.reloadCalibrationProfile === "function") {
                     this.mic.reloadCalibrationProfile(profile, inst);
@@ -577,48 +723,276 @@ export class PianoApp {
     }
 
     /* ======================================================================
-       Active Instrument Helpers & Seamless Piano ↔ Ukulele Mode Switching
+       Active Instrument Helpers & Seamless Piano ↔ Ukulele ↔ Vocal Switching
        ====================================================================== */
 
     isUkuleleMode() {
         return this.activeInstrument === "ukulele";
     }
 
+    isVocalMode() {
+        return this.activeInstrument === "vocal";
+    }
+
     getActiveProgress() {
-        return this.activeInstrument === "ukulele" ? this.ukuleleProgress : this.pianoProgress;
+        if (this.activeInstrument === "ukulele") return this.ukuleleProgress;
+        if (this.activeInstrument === "vocal") return this.vocalProgress;
+        return this.pianoProgress;
     }
 
     getActiveCurriculum() {
-        return this.activeInstrument === "ukulele" ? UKULELE_CURRICULUM : PIANO_CURRICULUM;
+        if (this.activeInstrument === "ukulele") return UKULELE_CURRICULUM;
+        if (this.activeInstrument === "vocal") return VOCAL_CURRICULUM;
+        return PIANO_CURRICULUM;
+    }
+
+    getActiveSongs() {
+        if (this.activeInstrument === "vocal") {
+            return this._mergeUniqueSongs(this.vocalSongs, this.songs);
+        }
+        return this.songs;
     }
 
     getActiveLevelByNumber(levelNum) {
         if (this.activeInstrument === "ukulele") {
             return getUkuleleLevelByNumber(levelNum);
         }
+        if (this.activeInstrument === "vocal") {
+            return getVocalLevelByNumber(levelNum);
+        }
         return PIANO_CURRICULUM.find((l) => l.level === Number(levelNum)) || null;
     }
 
     getActivePartById(partId) {
-        if (this.activeInstrument === "ukulele" || String(partId || "").startsWith("uku_")) {
+        const idStr = String(partId || "");
+        if (idStr.startsWith("voc_") || (!idStr.startsWith("uku_") && this.activeInstrument === "vocal")) {
+            return getVocalPartById(partId);
+        }
+        if (idStr.startsWith("uku_") || this.activeInstrument === "ukulele") {
             return getUkulelePartById(partId);
         }
         return getPartById(partId);
     }
 
     getActiveNextPart(partId) {
-        if (this.activeInstrument === "ukulele" || String(partId || "").startsWith("uku_")) {
+        const idStr = String(partId || "");
+        if (idStr.startsWith("voc_") || (!idStr.startsWith("uku_") && this.activeInstrument === "vocal")) {
+            return getNextVocalPart(partId);
+        }
+        if (idStr.startsWith("uku_") || this.activeInstrument === "ukulele") {
             return getNextUkulelePart(partId);
         }
         return getNextPart(partId);
     }
 
     getActiveAllCurriculumParts() {
-        return this.activeInstrument === "ukulele" ? getAllUkuleleCurriculumParts() : getAllCurriculumParts();
+        if (this.activeInstrument === "ukulele") return getAllUkuleleCurriculumParts();
+        if (this.activeInstrument === "vocal") return getAllVocalCurriculumParts();
+        return getAllCurriculumParts();
+    }
+
+    _getVocalSaNoteName(saMidi = this.vocalConfig?.saMidi) {
+        const safeSa = Number.isFinite(Number(saMidi)) ? Math.round(Number(saMidi)) : 49;
+        return midiToNoteName(safeSa);
+    }
+
+    _saveVocalSettings() {
+        try {
+            if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
+                localStorage.setItem(VOCAL_SETTINGS_STORAGE_KEY, JSON.stringify({
+                    voiceType: this.vocalConfig.voiceType,
+                    saMidi: this.vocalConfig.saMidi,
+                    tuningSystem: this.vocalConfig.tuningSystem
+                }));
+            }
+        } catch (_err) {}
+    }
+
+    _populateVocalSaSelect() {
+        if (!this.dom.vocalSaSelect || typeof document === "undefined") return;
+        this.dom.vocalSaSelect.innerHTML = "";
+        const options = Array.isArray(TONIC_SA_OPTIONS) ? TONIC_SA_OPTIONS : [];
+        options.forEach((opt) => {
+            const el = document.createElement("option");
+            el.value = String(opt.midi);
+            el.textContent = `Sa: ${opt.noteName} · ${opt.harmoniumName}`;
+            this.dom.vocalSaSelect.appendChild(el);
+        });
+        this.dom.vocalSaSelect.value = String(this.vocalConfig.saMidi);
+    }
+
+    _syncVocalControlsUI() {
+        const isFemale = this.vocalConfig.voiceType === "female";
+        const is12Tet = this.vocalConfig.tuningSystem === "12tet";
+        if (this.dom.btnVoiceMale) {
+            this.dom.btnVoiceMale.classList.toggle("active", !isFemale);
+            this.dom.btnVoiceMale.setAttribute("aria-pressed", !isFemale ? "true" : "false");
+        }
+        if (this.dom.btnVoiceFemale) {
+            this.dom.btnVoiceFemale.classList.toggle("active", isFemale);
+            this.dom.btnVoiceFemale.setAttribute("aria-pressed", isFemale ? "true" : "false");
+        }
+        if (this.dom.vocalSaSelect) {
+            const valStr = String(this.vocalConfig.saMidi);
+            if (!Array.from(this.dom.vocalSaSelect.options || []).some((o) => o.value === valStr)) {
+                const extra = document.createElement("option");
+                extra.value = valStr;
+                extra.textContent = `Sa: ${this._getVocalSaNoteName(this.vocalConfig.saMidi)}`;
+                this.dom.vocalSaSelect.appendChild(extra);
+            }
+            this.dom.vocalSaSelect.value = valStr;
+        }
+        if (this.dom.btnVocalTuningToggle) {
+            this.dom.btnVocalTuningToggle.textContent = is12Tet ? "12-TET" : "Just";
+            this.dom.btnVocalTuningToggle.classList.toggle("active", !is12Tet);
+            this.dom.btnVocalTuningToggle.setAttribute("aria-pressed", !is12Tet ? "true" : "false");
+            this.dom.btnVocalTuningToggle.title = is12Tet
+                ? "Equal Temperament (12-TET) — Click for Pure 5-Limit Just Intonation"
+                : "Pure 5-Limit Just Intonation (Natural Tanpura Harmonics) — Click for 12-TET";
+        }
+    }
+
+    /**
+     * Updates active Vocal preset (`voiceType`), Tonic `Sa` (`saMidi`), and intonation (`tuningSystem`),
+     * persists to localStorage, syncs DSP/Synth/Renderer/SwaraBoard/Trainer, and live-transposes
+     * any loaded vocal piece without disrupting playback!
+     */
+    setVocalConfig(partial = {}, { skipToast = false, preservePlayback = true } = {}) {
+        if (!partial || typeof partial !== "object") return { ...this.vocalConfig };
+
+        const next = { ...this.vocalConfig };
+        if (partial.voiceType === "male" || partial.voiceType === "female") {
+            next.voiceType = partial.voiceType;
+        }
+        const rawSa = partial.saMidi ?? partial.tonicSaMidi;
+        if (Number.isFinite(Number(rawSa))) {
+            next.saMidi = Math.max(43, Math.min(64, Math.round(Number(rawSa))));
+        }
+        const rawTun = partial.tuningSystem ?? partial.tuning ?? partial.intonation;
+        if (rawTun === "just" || rawTun === "12tet") {
+            next.tuningSystem = rawTun;
+        }
+
+        const changed = (
+            next.voiceType !== this.vocalConfig.voiceType ||
+            next.saMidi !== this.vocalConfig.saMidi ||
+            next.tuningSystem !== this.vocalConfig.tuningSystem
+        );
+        this.vocalConfig = next;
+        this._saveVocalSettings();
+        this._syncVocalControlsUI();
+
+        const gameVocalPayload = {
+            voiceType: this.vocalConfig.voiceType,
+            saMidi: this.vocalConfig.saMidi,
+            tuning: this.vocalConfig.tuningSystem,
+            tuningSystem: this.vocalConfig.tuningSystem
+        };
+
+        if (this.vocalSynth && typeof this.vocalSynth.setVocalConfig === "function") {
+            this.vocalSynth.setVocalConfig(gameVocalPayload);
+        }
+        if (this.vocalRenderer && typeof this.vocalRenderer.setVocalConfig === "function") {
+            this.vocalRenderer.setVocalConfig(gameVocalPayload);
+        }
+        if (this.vocalSwaraBoard && typeof this.vocalSwaraBoard.setVocalConfig === "function") {
+            this.vocalSwaraBoard.setVocalConfig(gameVocalPayload);
+        }
+        if (this.mic && typeof this.mic.setVocalConfig === "function") {
+            this.mic.setVocalConfig({
+                voiceType: this.vocalConfig.voiceType,
+                tonicSaMidi: this.vocalConfig.saMidi,
+                tuningSystem: this.vocalConfig.tuningSystem
+            });
+        }
+        if (this.trainer && typeof this.trainer.setVocalConfig === "function") {
+            this.trainer.setVocalConfig(this.vocalConfig);
+        }
+        if (this.game && typeof this.game.setVocalConfig === "function") {
+            this.game.setVocalConfig(gameVocalPayload);
+        }
+
+        this.updateInstrumentCopyUI();
+
+        // Live-transpose the currently loaded vocal piece seamlessly without breaking playback
+        if (changed && this.isVocalMode() && this.game && this.game.song) {
+            const wasPlaying = Boolean(preservePlayback && this.game.isPlaying);
+            const savedTime = this.game.currentTime;
+            const savedTempoMult = this.game.tempoMultiplier || 1.0;
+            const savedMode = this.game.mode || "flow";
+            const savedHands = this.game.getActiveHands();
+
+            let retransposed = null;
+            if (this.activeCurriculumPartId && String(this.activeCurriculumPartId).startsWith("voc_")) {
+                const entry = this._resolvePartEntry(this.activeCurriculumPartId);
+                if (entry?.part?.song) {
+                    retransposed = resolveVocalSongForTonic(entry.part.song, {
+                        saMidi: this.vocalConfig.saMidi,
+                        voiceType: this.vocalConfig.voiceType,
+                        tuning: this.vocalConfig.tuningSystem
+                    });
+                }
+            } else if (this.currentRawSongId) {
+                const rawSong = this.getActiveSongs().find((s) => s.id === this.currentRawSongId);
+                if (rawSong) {
+                    retransposed = this.getPlayableSongForInstrument(rawSong, "vocal");
+                }
+            } else if (this.game.song.instrument === "vocal") {
+                retransposed = resolveVocalSongForTonic(this.game.song, {
+                    saMidi: this.vocalConfig.saMidi,
+                    voiceType: this.vocalConfig.voiceType,
+                    tuning: this.vocalConfig.tuningSystem
+                });
+            }
+
+            if (retransposed) {
+                if (wasPlaying) this.game.pause();
+                this.game.loadSong(retransposed, { activeHands: savedHands });
+                this.game.setMode(savedMode);
+                this.game.setTempoMultiplier(savedTempoMult);
+                if (Number.isFinite(savedTime) && savedTime > (this.game.startTime || 0) + 0.05) {
+                    this.game.seek(savedTime);
+                }
+                this.updateHandToggleUI(this.game.getActiveHands());
+                this.updateTempoUI();
+                if (wasPlaying) {
+                    this.game.play();
+                    if (this.dom.playIcon) this.dom.playIcon.textContent = "⏸";
+                }
+            }
+        }
+
+        if (this.currentView === "songs" && this.isVocalMode()) {
+            this.renderSongsView();
+        } else if (this.currentView === "learn" && this.isVocalMode()) {
+            this.renderLearnView();
+        }
+
+        if (!skipToast && changed && this.isVocalMode()) {
+            const saName = this._getVocalSaNoteName(this.vocalConfig.saMidi);
+            const vLabel = this.vocalConfig.voiceType === "female" ? "Female" : "Male";
+            const tLabel = this.vocalConfig.tuningSystem === "12tet" ? "12-TET" : "Just Intonation";
+            this.showToast(`Vocal Tonic updated: ${vLabel} · Sa = ${saName} (${tLabel})`, "info");
+        }
+        return { ...this.vocalConfig };
     }
 
     getPlayableSongForInstrument(rawSong, instrument = this.activeInstrument) {
         if (!rawSong) return null;
+        if (instrument === "vocal") {
+            const saMidi = this.vocalConfig?.saMidi || 49;
+            const voiceType = this.vocalConfig?.voiceType || "male";
+            const tuning = this.vocalConfig?.tuningSystem || "just";
+            const cacheKey = `${rawSong.id || rawSong.title || "song"}:${rawSong.notes?.length || 0}:${rawSong.bpm || 0}:${saMidi}:${voiceType}:${tuning}`;
+            if (this._vocalSongCache.has(cacheKey)) {
+                return this._vocalSongCache.get(cacheKey);
+            }
+            const arranged = rawSong.instrument === "vocal"
+                ? resolveVocalSongForTonic(rawSong, { saMidi, voiceType, tuning })
+                : VocalArranger.arrangeSongForVocal(rawSong, { saMidi, voiceType, tuning });
+            this._vocalSongCache.set(cacheKey, arranged);
+            return arranged;
+        }
         if (instrument === "ukulele") {
             if (rawSong.instrument === "ukulele") {
                 return rawSong;
@@ -637,87 +1011,121 @@ export class PianoApp {
 
     updateInstrumentCopyUI() {
         const isUku = this.isUkuleleMode();
+        const isVocal = this.isVocalMode();
+        const saName = this._getVocalSaNoteName(this.vocalConfig?.saMidi);
+        const tuningShort = this.vocalConfig?.tuningSystem === "12tet" ? "12-TET" : "Just";
 
         if (this.dom.brandInstrumentLabel) {
-            this.dom.brandInstrumentLabel.textContent = isUku ? "Ukulele" : "Piano";
+            this.dom.brandInstrumentLabel.textContent = isVocal ? "Vocal" : (isUku ? "Ukulele" : "Piano");
         }
         if (this.dom.brandStageBadge) {
-            this.dom.brandStageBadge.textContent = isUku ? "G-C-E-A" : "61-Key";
-            this.dom.brandStageBadge.title = isUku
-                ? "Standard Re-Entrant High-G Ukulele (G4–C4–E4–A4, Frets 0–12) with KL-NMF Acoustic Chord Detection"
-                : "Calibrated from your 28 WAV samples for 61-key polyphonic chord & single-note detection (Key #1 C2 to Key #61 C7)";
+            this.dom.brandStageBadge.textContent = isVocal ? `Sa · ${saName}` : (isUku ? "G-C-E-A" : "61-Key");
+            this.dom.brandStageBadge.title = isVocal
+                ? `Hindustani Classical Vocal · Active Tonic Sa = ${saName} (${tuningShort}) · Continuous Pitch & Swara Detection`
+                : (isUku
+                    ? "Standard Re-Entrant High-G Ukulele (G4–C4–E4–A4, Frets 0–12) with KL-NMF Acoustic Chord Detection"
+                    : "Calibrated from your 28 WAV samples for 61-key polyphonic chord & single-note detection (Key #1 C2 to Key #61 C7)");
         }
 
         // Home View Copy
         if (this.dom.homeConservatoryEyebrow) {
-            this.dom.homeConservatoryEyebrow.textContent = isUku
-                ? "High-G Ukulele Conservatory · G4–C4–E4–A4"
-                : "61-Key Personal Conservatory · C2–C7";
+            this.dom.homeConservatoryEyebrow.textContent = isVocal
+                ? "Hindustani Classical Vocal · Movable Sa"
+                : (isUku
+                    ? "High-G Ukulele Conservatory · G4–C4–E4–A4"
+                    : "61-Key Personal Conservatory · C2–C7");
         }
         if (this.dom.homeLearnDesc) {
-            this.dom.homeLearnDesc.textContent = isUku
-                ? "Step-by-step ukulele syllabus from open strings & first chords to island strumming, barre shapes, fingerpicking, and chord-melody mastery — pairing Solo & Chords in every lesson."
-                : "Step-by-step conservatory progression from Middle C foundations to chord inversions, Alberti bass, 7th grooves, and two-hand mastery — pairing Solo & Chords in every lesson.";
+            this.dom.homeLearnDesc.textContent = isVocal
+                ? "Step-by-step Hindustani Classical vocal syllabus from Swara Sthapana & Bilawal foundations to all 10 Thaats, Raga Alankars, Meend, Taans, and Bandishes with Tanpura & Tabla accompaniment."
+                : (isUku
+                    ? "Step-by-step ukulele syllabus from open strings & first chords to island strumming, barre shapes, fingerpicking, and chord-melody mastery — pairing Solo & Chords in every lesson."
+                    : "Step-by-step conservatory progression from Middle C foundations to chord inversions, Alberti bass, 7th grooves, and two-hand mastery — pairing Solo & Chords in every lesson.");
         }
         if (this.dom.homeSongsDesc) {
-            this.dom.homeSongsDesc.textContent = isUku
-                ? "Every built-in, saved, and imported song automatically arranged for 4-string ukulele tab & chords with stereo headphone accompaniment — toggle guide ukulele notes anytime."
-                : "Full 61-key repertoire and imported arrangements backed by warm stereo headphone accompaniment — toggle Play-Along piano notes ON or OFF while the song band plays on.";
+            this.dom.homeSongsDesc.textContent = isVocal
+                ? "Sing 8 authentic Raga Bandishes, Sargam Geets, and Taranas — plus automatic movable-Sa Sargam arrangements of every library or imported song with live Tanpura & Tabla backing."
+                : (isUku
+                    ? "Every built-in, saved, and imported song automatically arranged for 4-string ukulele tab & chords with stereo headphone accompaniment — toggle guide ukulele notes anytime."
+                    : "Full 61-key repertoire and imported arrangements backed by warm stereo headphone accompaniment — toggle Play-Along piano notes ON or OFF while the song band plays on.");
         }
         if (this.dom.homeTrainerLabel) {
-            this.dom.homeTrainerLabel.textContent = isUku
-                ? "Ukulele Acoustic Data Trainer"
-                : "61-Key Acoustic Data Trainer";
+            this.dom.homeTrainerLabel.textContent = isVocal
+                ? "Vocal Voice & Tonic Calibration"
+                : (isUku
+                    ? "Ukulele Acoustic Data Trainer"
+                    : "61-Key Acoustic Data Trainer");
         }
 
         // Learn View Copy
         if (this.dom.learnEyebrow) {
-            this.dom.learnEyebrow.textContent = isUku
-                ? "Structured Ukulele Syllabus · High-G (G-C-E-A · Frets 0–12)"
-                : "Structured Piano Syllabus · 61 Keys (C2–C7)";
+            this.dom.learnEyebrow.textContent = isVocal
+                ? `Structured Hindustani Vocal Syllabus · Levels 1–9 (Movable Sa · ${saName})`
+                : (isUku
+                    ? "Structured Ukulele Syllabus · High-G (G-C-E-A · Frets 0–12)"
+                    : "Structured Piano Syllabus · 61 Keys (C2–C7)");
         }
         if (this.dom.learnTitle) {
-            this.dom.learnTitle.textContent = isUku
-                ? "Learn Ukulele · Levels 1–9"
-                : "Learn Piano · Levels 1–9";
+            this.dom.learnTitle.textContent = isVocal
+                ? "Learn Vocal · Levels 1–9"
+                : (isUku ? "Learn Ukulele · Levels 1–9" : "Learn Piano · Levels 1–9");
         }
         if (this.dom.learnSubtitle) {
-            this.dom.learnSubtitle.textContent = isUku
-                ? "Every lesson develops Single-Note Picking, Authentic Strumming Chords, and Chord-Melody Groove with stereo headphone backing tracks."
-                : "Every lesson builds Solo melody fluency, Harmonic Chords, and Bimanual Performance with headphone backing tracks.";
+            this.dom.learnSubtitle.textContent = isVocal
+                ? "Every lesson develops pure Swara intonation, Alankar & Raga Pakad fluency, and complete Bandish performance with Tanpura & Tabla headphone accompaniment."
+                : (isUku
+                    ? "Every lesson develops Single-Note Picking, Authentic Strumming Chords, and Chord-Melody Groove with stereo headphone backing tracks."
+                    : "Every lesson builds Solo melody fluency, Harmonic Chords, and Bimanual Performance with headphone backing tracks.");
         }
 
         // Songs View Copy
         if (this.dom.songsEyebrow) {
-            this.dom.songsEyebrow.textContent = isUku
-                ? "4-String Ukulele Arrangements & Headphone Accompaniment"
-                : "Repertoire Library & Headphone Accompaniment";
+            this.dom.songsEyebrow.textContent = isVocal
+                ? "Raga Bandish, Sargam Geet & Movable-Sa Play-Alongs"
+                : (isUku
+                    ? "4-String Ukulele Arrangements & Headphone Accompaniment"
+                    : "Repertoire Library & Headphone Accompaniment");
         }
         if (this.dom.songsSubtitle) {
-            this.dom.songsSubtitle.textContent = isUku
-                ? "Play any built-in or imported song arranged automatically for 4-string ukulele tab & chords with stereo headphone backing music."
-                : "Play full 61-key arrangements with stereo backing music in your headphones. Toggle guide piano notes anytime in Studio.";
+            this.dom.songsSubtitle.textContent = isVocal
+                ? `Sing authentic Raga compositions or auto-arranged Sargam melodies transposed to your active Tonic Sa (${saName} · ${tuningShort}) with live Tanpura & Tabla.`
+                : (isUku
+                    ? "Play any built-in or imported song arranged automatically for 4-string ukulele tab & chords with stereo headphone backing music."
+                    : "Play full 61-key arrangements with stereo backing music in your headphones. Toggle guide piano notes anytime in Studio.");
         }
 
         // Studio Toolbar & Dock Labels
+        if (this.dom.vocalControlWrap) {
+            this.dom.vocalControlWrap.style.display = isVocal ? "inline-flex" : "none";
+        }
+        if (this.dom.fingerLegendPill) {
+            this.dom.fingerLegendPill.style.display = isVocal ? "none" : "";
+        }
+        if (this.dom.vocalLegendPill) {
+            this.dom.vocalLegendPill.style.display = isVocal ? "inline-flex" : "none";
+        }
         if (this.dom.handLeftLabel) {
-            this.dom.handLeftLabel.textContent = isUku ? "Chords" : "Left";
+            this.dom.handLeftLabel.textContent = isVocal ? "Tanpura" : (isUku ? "Chords" : "Left");
         }
         if (this.dom.handRightLabel) {
-            this.dom.handRightLabel.textContent = isUku ? "Melody" : "Right";
+            this.dom.handRightLabel.textContent = isVocal ? "Tabla" : (isUku ? "Melody" : "Right");
         }
         if (this.dom.btnHandLeft) {
-            this.dom.btnHandLeft.title = isUku
-                ? "Toggle Ukulele Chords / Strumming Track On or Off (Shortcut: L)"
-                : "Toggle Left Hand / Lower Bass Staff On or Off (Shortcut: L)";
+            this.dom.btnHandLeft.title = isVocal
+                ? "Toggle Stereo Tanpura Drone Accompaniment On or Off (Shortcut: L — Vocal pitch evaluation stays active)"
+                : (isUku
+                    ? "Toggle Ukulele Chords / Strumming Track On or Off (Shortcut: L)"
+                    : "Toggle Left Hand / Lower Bass Staff On or Off (Shortcut: L)");
         }
         if (this.dom.btnHandRight) {
-            this.dom.btnHandRight.title = isUku
-                ? "Toggle Ukulele Melody / Picking Track On or Off (Shortcut: R)"
-                : "Toggle Right Hand / Upper Treble Staff On or Off (Shortcut: R)";
+            this.dom.btnHandRight.title = isVocal
+                ? "Toggle Tabla Theka Accompaniment On or Off (Shortcut: R — Vocal pitch evaluation stays active)"
+                : (isUku
+                    ? "Toggle Ukulele Melody / Picking Track On or Off (Shortcut: R)"
+                    : "Toggle Right Hand / Upper Treble Staff On or Off (Shortcut: R)");
         }
         if (this.dom.shortcutsHandsLabel) {
-            this.dom.shortcutsHandsLabel.textContent = isUku ? "Tracks" : "Hands";
+            this.dom.shortcutsHandsLabel.textContent = isVocal ? "Accomp" : (isUku ? "Tracks" : "Hands");
         }
         if (this.dom.fingerChip0) {
             this.dom.fingerChip0.textContent = isUku ? "0" : "T";
@@ -728,27 +1136,37 @@ export class PianoApp {
                 : "Finger Color Scheme — Left Hand (L→R): 4 3 2 1 T • Right Hand (L→R): T 1 2 3 4\nT = Thumb (Green) • 1 = Index (Yellow) • 2 = Middle (Purple) • 3 = Ring (Blue) • 4 = Pinky (Coral)";
         }
         if (this.dom.btnPlayAlongToggle) {
-            this.dom.btnPlayAlongToggle.title = isUku
-                ? "Play-Along Ukulele Notes (ON/OFF): Plays or mutes guide ukulele tab notes at the playhead while Song Backing Music continues in your headphones"
-                : "Play-Along Piano Notes (ON/OFF): Plays or mutes guide piano notes at the playhead while Song Backing Music continues playing in your headphones";
+            this.dom.btnPlayAlongToggle.title = isVocal
+                ? "Play-Along Guide Voice (ON/OFF): Plays or mutes Harmonium/Vocal guide swaras while Tanpura & Tabla backing continues in your headphones"
+                : (isUku
+                    ? "Play-Along Ukulele Notes (ON/OFF): Plays or mutes guide ukulele tab notes at the playhead while Song Backing Music continues in your headphones"
+                    : "Play-Along Piano Notes (ON/OFF): Plays or mutes guide piano notes at the playhead while Song Backing Music continues playing in your headphones");
         }
         if (this.dom.btnMicToggle) {
-            this.dom.btnMicToggle.title = isUku
-                ? "Turn On Acoustic Ukulele Microphone Listening (G-C-E-A Polyphonic + Chord Detector)"
-                : "Turn On Acoustic Piano Microphone Listening";
+            this.dom.btnMicToggle.title = isVocal
+                ? "Turn On Hindustani Vocal Microphone Listening (Continuous Pitch, Vibrato & Swara Detector)"
+                : (isUku
+                    ? "Turn On Acoustic Ukulele Microphone Listening (G-C-E-A Polyphonic + Chord Detector)"
+                    : "Turn On Acoustic Piano Microphone Listening");
         }
         if (this.dom.btnOpenTrainer) {
-            this.dom.btnOpenTrainer.title = isUku
-                ? "Open 31-Step Ukulele Acoustic Data Collection & Calibration Trainer (G-C-E-A + Same-Pitch Positions)"
-                : "Open 61-Key Sound & Data Collection Trainer (Keys #1 C2 to #61 C7)";
+            this.dom.btnOpenTrainer.title = isVocal
+                ? "Open 18-Step (Quick 8) Vocal Voice & Tonic Sa Calibration Trainer"
+                : (isUku
+                    ? "Open 31-Step Ukulele Acoustic Data Collection & Calibration Trainer (G-C-E-A + Same-Pitch Positions)"
+                    : "Open 61-Key Sound & Data Collection Trainer (Keys #1 C2 to #61 C7)");
         }
         if (this.dom.tunerNote && this.dom.tunerNote.textContent === "--" && this.dom.tunerCents) {
-            this.dom.tunerCents.textContent = isUku ? "G·C·E·A" : "Calibrated";
+            this.dom.tunerCents.textContent = isVocal
+                ? `Sa=${saName} · ${this.vocalConfig?.tuningSystem === "12tet" ? "12T" : "JI"}`
+                : (isUku ? "G·C·E·A" : "Calibrated");
         }
     }
 
     setInstrument(instrument, { initial = false, skipToast = false } = {}) {
-        const next = instrument === "ukulele" ? "ukulele" : "piano";
+        const next = instrument === "ukulele"
+            ? "ukulele"
+            : (instrument === "vocal" ? "vocal" : "piano");
         if (!initial && next === this.activeInstrument) {
             return;
         }
@@ -782,7 +1200,7 @@ export class PianoApp {
             document.body.dataset.instrument = next;
         }
 
-        // Update active switcher pill states
+        // Update active 3-way switcher pill states
         if (this.dom.btnInstrumentPiano) {
             const isPiano = next === "piano";
             this.dom.btnInstrumentPiano.classList.toggle("active", isPiano);
@@ -793,12 +1211,25 @@ export class PianoApp {
             this.dom.btnInstrumentUkulele.classList.toggle("active", isUku);
             this.dom.btnInstrumentUkulele.setAttribute("aria-pressed", isUku ? "true" : "false");
         }
+        if (this.dom.btnInstrumentVocal) {
+            const isVoc = next === "vocal";
+            this.dom.btnInstrumentVocal.classList.toggle("active", isVoc);
+            this.dom.btnInstrumentVocal.setAttribute("aria-pressed", isVoc ? "true" : "false");
+        }
 
         // Swap active runtime references
-        this.progress = next === "ukulele" ? this.ukuleleProgress : this.pianoProgress;
-        this.synth = next === "ukulele" ? this.ukuleleSynth : this.pianoSynth;
-        this.renderer = next === "ukulele" ? this.ukuleleRenderer : this.pianoRenderer;
-        this.keyboard = next === "ukulele" ? this.ukuleleFretboard : this.pianoKeyboard;
+        this.progress = next === "ukulele"
+            ? this.ukuleleProgress
+            : (next === "vocal" ? this.vocalProgress : this.pianoProgress);
+        this.synth = next === "ukulele"
+            ? this.ukuleleSynth
+            : (next === "vocal" ? this.vocalSynth : this.pianoSynth);
+        this.renderer = next === "ukulele"
+            ? this.ukuleleRenderer
+            : (next === "vocal" ? this.vocalRenderer : this.pianoRenderer);
+        this.keyboard = next === "ukulele"
+            ? this.ukuleleFretboard
+            : (next === "vocal" ? this.vocalSwaraBoard : this.pianoKeyboard);
 
         // Apply current master volume slider to active synth
         if (this.dom.volumeSlider && typeof this.synth?.setVolume === "function") {
@@ -806,12 +1237,15 @@ export class PianoApp {
             if (Number.isFinite(vol)) this.synth.setVolume(vol);
         }
 
-        // Swap bottom interactive instrument dock (#pianoKeyboard vs #ukuleleFretboard)
+        // Swap bottom interactive instrument dock (#pianoKeyboard vs #ukuleleFretboard vs #vocalSwaraBoard)
         if (this.keyboardContainer) {
             this.keyboardContainer.style.display = next === "piano" ? "" : "none";
         }
         if (this.ukuleleFretboardEl) {
             this.ukuleleFretboardEl.style.display = next === "ukulele" ? "block" : "none";
+        }
+        if (this.vocalSwaraBoardEl) {
+            this.vocalSwaraBoardEl.style.display = next === "vocal" ? "block" : "none";
         }
 
         // Hot-swap GameEngine, Microphone Detector, and Acoustic Data Trainer
@@ -822,6 +1256,13 @@ export class PianoApp {
                 keyboard: this.keyboard,
                 synth: this.synth
             });
+            if (next === "vocal" && typeof this.game.setVocalConfig === "function") {
+                this.game.setVocalConfig({
+                    voiceType: this.vocalConfig.voiceType,
+                    saMidi: this.vocalConfig.saMidi,
+                    tuning: this.vocalConfig.tuningSystem
+                });
+            }
         } else if (this.game) {
             this.game.renderer = this.renderer;
             this.game.keyboard = this.keyboard;
@@ -830,12 +1271,17 @@ export class PianoApp {
         }
 
         if (this.mic && typeof this.mic.setInstrument === "function") {
-            this.mic.setInstrument(next);
+            this.mic.setInstrument(next, next === "vocal" ? {
+                voiceType: this.vocalConfig.voiceType,
+                tonicSaMidi: this.vocalConfig.saMidi,
+                tuningSystem: this.vocalConfig.tuningSystem
+            } : {});
         }
         if (this.trainer && typeof this.trainer.setInstrument === "function") {
             this.trainer.setInstrument(next, {
                 synth: this.synth,
-                keyboard: this.keyboard
+                keyboard: this.keyboard,
+                vocalConfig: this.vocalConfig
             });
         }
 
@@ -846,10 +1292,13 @@ export class PianoApp {
             : 1;
         this.selectedLevelNumber = this.selectedLevelByInstrument[next] || fallbackLv || 1;
 
+        this.populateSongSelector();
+        this._syncVocalControlsUI();
         this.updateInstrumentCopyUI();
 
         // Reload active Studio content seamlessly when switching instruments
         if (!initial) {
+            const activeSongs = this.getActiveSongs();
             if (this.activeCurriculumPartId) {
                 const targetParts = this.getActiveAllCurriculumParts();
                 const targetContinue = this.progress.getContinueLearning();
@@ -858,15 +1307,21 @@ export class PianoApp {
                     this.startCurriculumPart(nextPartId);
                 } else {
                     this.activeCurriculumPartId = null;
-                    const songId = this.currentRawSongId || this.dom.songSelect?.value || this.songs[0]?.id;
-                    if (songId) {
-                        this.loadSongById(songId, { activeHands: { left: true, right: true } });
+                    const preferredId = next === "vocal"
+                        ? (activeSongs.some((s) => s.id === this.currentRawSongId) ? this.currentRawSongId : activeSongs[0]?.id)
+                        : (this.songs.some((s) => s.id === this.currentRawSongId) ? this.currentRawSongId : this.songs[0]?.id);
+                    if (preferredId) {
+                        if (this.dom.songSelect) this.dom.songSelect.value = preferredId;
+                        this.loadSongById(preferredId, { activeHands: { left: true, right: true } });
                     }
                 }
             } else {
-                const songId = this.currentRawSongId || this.dom.songSelect?.value || this.songs[0]?.id;
-                if (songId) {
-                    this.loadSongById(songId, { activeHands: { left: true, right: true } });
+                const preferredId = next === "vocal"
+                    ? (this.vocalSongs.some((s) => s.id === this.currentRawSongId) ? this.currentRawSongId : (activeSongs[0]?.id))
+                    : (this.songs.some((s) => s.id === this.currentRawSongId) ? this.currentRawSongId : this.songs[0]?.id);
+                if (preferredId) {
+                    if (this.dom.songSelect) this.dom.songSelect.value = preferredId;
+                    this.loadSongById(preferredId, { activeHands: { left: true, right: true } });
                 }
             }
 
@@ -878,10 +1333,13 @@ export class PianoApp {
             }
 
             if (!skipToast) {
+                const saName = this._getVocalSaNoteName(this.vocalConfig.saMidi);
                 this.showToast(
-                    next === "ukulele"
-                        ? "Switched to Ukulele Studio (G-C-E-A)."
-                        : "Switched to 61-Key Piano Studio (C2–C7).",
+                    next === "vocal"
+                        ? `Switched to Hindustani Vocal Studio (Sa = ${saName}).`
+                        : (next === "ukulele"
+                            ? "Switched to Ukulele Studio (G-C-E-A)."
+                            : "Switched to 61-Key Piano Studio (C2–C7)."),
                     "info"
                 );
             }
@@ -903,13 +1361,24 @@ export class PianoApp {
 
     populateSongSelector() {
         if (!this.dom.songSelect) return;
+        const prevVal = this.dom.songSelect.value;
+        const songList = this.getActiveSongs();
         this.dom.songSelect.innerHTML = "";
-        this.songs.forEach((song) => {
+        songList.forEach((song) => {
             const opt = document.createElement("option");
             opt.value = song.id;
-            opt.textContent = `${song.title}${song.artist ? " — " + song.artist : ""}`;
+            if (this.isVocalMode() && song.instrument === "vocal" && song.raga) {
+                opt.textContent = `${song.title} — Raga ${song.raga}${song.taal ? " · " + song.taal : ""}`;
+            } else if (this.isVocalMode()) {
+                opt.textContent = `${song.title} (Sargam Arranged)`;
+            } else {
+                opt.textContent = `${song.title}${song.artist ? " — " + song.artist : ""}`;
+            }
             this.dom.songSelect.appendChild(opt);
         });
+        if (prevVal && songList.some((s) => s.id === prevVal)) {
+            this.dom.songSelect.value = prevVal;
+        }
     }
 
     /* ======================================================================
@@ -983,7 +1452,7 @@ export class PianoApp {
                 requestAnimationFrame(() => {
                     this.renderer.resize();
                     this.game.renderCurrentFrame();
-                    if (!this.isUkuleleMode() && this.pianoKeyboard && typeof this.pianoKeyboard.scrollToMiddleC === "function") {
+                    if (!this.isUkuleleMode() && !this.isVocalMode() && this.pianoKeyboard && typeof this.pianoKeyboard.scrollToMiddleC === "function") {
                         this.pianoKeyboard.scrollToMiddleC();
                     }
                 });
@@ -993,11 +1462,15 @@ export class PianoApp {
 
     _resolvePartEntry(partId) {
         if (!partId) return null;
-        const isUku = this.activeInstrument === "ukulele" || String(partId).startsWith("uku_");
-        const found = isUku ? getUkulelePartById(partId) : getPartById(partId);
+        const idStr = String(partId);
+        const isVocal = idStr.startsWith("voc_") || (!idStr.startsWith("uku_") && this.activeInstrument === "vocal");
+        const isUku = !isVocal && (idStr.startsWith("uku_") || this.activeInstrument === "ukulele");
+        const found = isVocal
+            ? getVocalPartById(partId)
+            : (isUku ? getUkulelePartById(partId) : getPartById(partId));
         if (!found || !found.part) return null;
 
-        const curriculum = isUku ? UKULELE_CURRICULUM : PIANO_CURRICULUM;
+        const curriculum = isVocal ? VOCAL_CURRICULUM : (isUku ? UKULELE_CURRICULUM : PIANO_CURRICULUM);
         let levelObj = null;
         let levelNum = 1;
         if (typeof found.level === "object" && found.level !== null) {
@@ -1016,10 +1489,14 @@ export class PianoApp {
     }
 
     startCurriculumPart(partId) {
-        const isUkuPart = String(partId || "").startsWith("uku_");
-        if (isUkuPart && this.activeInstrument !== "ukulele") {
+        const idStr = String(partId || "");
+        const isVocalPart = idStr.startsWith("voc_");
+        const isUkuPart = idStr.startsWith("uku_");
+        if (isVocalPart && this.activeInstrument !== "vocal") {
+            this.setInstrument("vocal", { skipToast: true });
+        } else if (isUkuPart && this.activeInstrument !== "ukulele") {
             this.setInstrument("ukulele", { skipToast: true });
-        } else if (!isUkuPart && this.activeInstrument === "ukulele") {
+        } else if (!isVocalPart && !isUkuPart && this.activeInstrument !== "piano") {
             this.setInstrument("piano", { skipToast: true });
         }
 
@@ -1039,8 +1516,14 @@ export class PianoApp {
         this.selectedLevelByInstrument[this.activeInstrument] = entry.levelNum;
         this.getActiveProgress().setLastPlayedPart(entry.part.id);
 
-        const partSong = entry.part.song;
-        if (partSong.instrument !== "ukulele") {
+        let partSong = entry.part.song;
+        if (partSong.instrument === "vocal") {
+            partSong = resolveVocalSongForTonic(partSong, {
+                saMidi: this.vocalConfig.saMidi,
+                voiceType: this.vocalConfig.voiceType,
+                tuning: this.vocalConfig.tuningSystem
+            });
+        } else if (partSong.instrument !== "ukulele") {
             PianoFingeringEngine.ensureSongFingering(partSong);
         }
 
@@ -1096,6 +1579,9 @@ export class PianoApp {
         if (this.dom.btnOpenImport) {
             this.dom.btnOpenImport.style.display = inCurriculumMode ? "none" : "inline-flex";
         }
+        if (this.dom.vocalControlWrap) {
+            this.dom.vocalControlWrap.style.display = this.activeInstrument === "vocal" ? "inline-flex" : "none";
+        }
 
         if (!inCurriculumMode) {
             return;
@@ -1113,8 +1599,12 @@ export class PianoApp {
             this.dom.studioContextLabel.title = `${entry.lesson?.title || ""} — ${entry.part.title}`;
         }
 
-        const isUku = this.activeInstrument === "ukulele" || String(entry.part.id || "").startsWith("uku_");
-        const nextEntry = isUku ? getNextUkulelePart(entry.part.id) : getNextPart(entry.part.id);
+        const partIdStr = String(entry.part.id || "");
+        const isVocal = partIdStr.startsWith("voc_") || (!partIdStr.startsWith("uku_") && this.activeInstrument === "vocal");
+        const isUku = !isVocal && (partIdStr.startsWith("uku_") || this.activeInstrument === "ukulele");
+        const nextEntry = isVocal
+            ? getNextVocalPart(entry.part.id)
+            : (isUku ? getNextUkulelePart(entry.part.id) : getNextPart(entry.part.id));
         if (this.dom.btnStudioNextPart) {
             this.dom.btnStudioNextPart.disabled = !nextEntry;
             this.dom.btnStudioNextPart.title = nextEntry
@@ -1139,7 +1629,7 @@ export class PianoApp {
     }
 
     refreshHeaderGamification() {
-        const summary = this.progress.getSummary(this.songs);
+        const summary = this.progress.getSummary(this.getActiveSongs());
         const streakDays = summary.streak.streakDays;
 
         if (this.dom.headerStreakCount) {
@@ -1157,7 +1647,7 @@ export class PianoApp {
     }
 
     refreshHomeView() {
-        const summary = this.progress.getSummary(this.songs);
+        const summary = this.progress.getSummary(this.getActiveSongs());
         const { rank, streak, curriculum, songs, continueLearning, achievements } = summary;
 
         if (this.dom.homeRankTitle) {
@@ -1227,6 +1717,7 @@ export class PianoApp {
         if (!this.dom.levelTabsRail || !this.dom.lessonsListContainer) return;
 
         const isUku = this.isUkuleleMode();
+        const isVocal = this.isVocalMode();
         const activeCurriculum = this.getActiveCurriculum();
         const activeProgress = this.getActiveProgress();
         const currSummary = activeProgress.getCurriculumSummary();
@@ -1294,16 +1785,28 @@ export class PianoApp {
 
         // 3. Render Lessons & Multi-Part Rows
         const lessons = Array.isArray(activeLevelObj.lessons) ? activeLevelObj.lessons : [];
+        const activeSaName = this._getVocalSaNoteName(this.vocalConfig?.saMidi);
         this.dom.lessonsListContainer.innerHTML = lessons.map((lesson, idx) => {
             const lProg = activeProgress.getLessonProgress(lesson.id);
             const isCollapsed = this.collapsedLessonIds.has(lesson.id);
             const orderStr = String(lesson.order || idx + 1).padStart(2, "0");
-            const focusLabel = lesson.modeFocus === "solo"
-                ? "Solo"
-                : (lesson.modeFocus === "chords" ? "Chords" : "Chords & Solo");
-            const focusClass = lesson.modeFocus === "solo"
-                ? "type-solo"
-                : (lesson.modeFocus === "chords" ? "type-chords" : "type-combined");
+
+            let focusLabel;
+            let focusClass;
+            if (isVocal) {
+                const ragaTag = lesson.raga ? `Raga ${lesson.raga}` : "Vocal Riyaz";
+                const thaatTag = lesson.thaat ? ` · ${lesson.thaat}` : "";
+                const taalTag = lesson.taal ? ` · ${lesson.taal}` : "";
+                focusLabel = `${ragaTag}${thaatTag}${taalTag}`;
+                focusClass = "type-combined";
+            } else {
+                focusLabel = lesson.modeFocus === "solo"
+                    ? "Solo"
+                    : (lesson.modeFocus === "chords" ? "Chords" : "Chords & Solo");
+                focusClass = lesson.modeFocus === "solo"
+                    ? "type-solo"
+                    : (lesson.modeFocus === "chords" ? "type-chords" : "type-combined");
+            }
 
             const statusText = lProg.completed
                 ? `✓ Lesson Complete · ★ ${lProg.stars}/${lProg.maxStars}`
@@ -1311,19 +1814,43 @@ export class PianoApp {
 
             const partsHtml = (lesson.parts || []).map((part) => {
                 const pProg = activeProgress.getPartProgress(part.id);
-                const pTypeLabel = part.partType === "solo"
-                    ? "Solo"
-                    : (part.partType === "chords" ? "Chords" : "Combined");
-                const pTypeClass = part.partType === "solo"
-                    ? "type-solo"
-                    : (part.partType === "chords" ? "type-chords" : "type-combined");
+                let pTypeLabel;
+                let pTypeClass;
+                if (isVocal) {
+                    if (part.partType === "swara" || part.focus === "swara_aroha" || part.partNumber === 1) {
+                        pTypeLabel = "Swara";
+                        pTypeClass = "type-solo";
+                    } else if (part.partType === "raga" || part.partType === "alankar" || part.focus === "alankar_pakad" || part.partNumber === 2) {
+                        pTypeLabel = "Alankar";
+                        pTypeClass = "type-chords";
+                    } else {
+                        pTypeLabel = "Bandish";
+                        pTypeClass = "type-combined";
+                    }
+                } else {
+                    pTypeLabel = part.partType === "solo"
+                        ? "Solo"
+                        : (part.partType === "chords" ? "Chords" : "Combined");
+                    pTypeClass = part.partType === "solo"
+                        ? "type-solo"
+                        : (part.partType === "chords" ? "type-chords" : "type-combined");
+                }
 
                 const hands = part.targetHands || { left: true, right: true };
-                const handTag = isUku
-                    ? (hands.left && hands.right ? "Chords+Melody" : (hands.left ? "Chords" : "Melody"))
-                    : (hands.left && hands.right ? "LH+RH" : (hands.left ? "LH" : "RH"));
-                const keySig = part.song?.keySignature || "C";
                 const bpm = Math.round(part.song?.bpm || 90);
+                let metaMicroText;
+                if (isVocal) {
+                    const partTaal = part.song?.taal || lesson.taal || "Teentaal";
+                    const partDrone = part.song?.tanpuraTuning || "Pa";
+                    metaMicroText = `Sa ${activeSaName} · ${partTaal} · ${partDrone}-Drone · ${bpm} BPM`;
+                } else {
+                    const handTag = isUku
+                        ? (hands.left && hands.right ? "Chords+Melody" : (hands.left ? "Chords" : "Melody"))
+                        : (hands.left && hands.right ? "LH+RH" : (hands.left ? "LH" : "RH"));
+                    const keySig = part.song?.keySignature || "C";
+                    metaMicroText = `${handTag} · Key ${keySig} · ${bpm} BPM`;
+                }
+
                 const accDisplay = pProg.bestAccuracy > 0
                     ? `${Math.round(pProg.bestAccuracy)}%`
                     : (pProg.completed ? "Done" : "—");
@@ -1342,7 +1869,7 @@ export class PianoApp {
                                     <span class="part-index-label">Part ${part.partNumber}</span>
                                     <span class="part-title-text">${escapeHtml(part.title)}</span>
                                     <span class="part-type-pill ${pTypeClass}">${pTypeLabel}</span>
-                                    <span class="meta-micro-pill">${handTag} · Key ${escapeHtml(keySig)} · ${bpm} BPM</span>
+                                    <span class="meta-micro-pill">${escapeHtml(metaMicroText)}</span>
                                 </div>
                                 ${part.subtitle ? `<span class="part-sub-text">${escapeHtml(part.subtitle)}</span>` : ""}
                             </div>
@@ -1367,7 +1894,7 @@ export class PianoApp {
                             <div class="lesson-title-wrap">
                                 <div class="lesson-title-line">
                                     <h3 class="lesson-title">${escapeHtml(lesson.title)}</h3>
-                                    <span class="part-type-pill ${focusClass}">${focusLabel}</span>
+                                    <span class="part-type-pill ${focusClass}">${escapeHtml(focusLabel)}</span>
                                 </div>
                                 <p class="lesson-desc">${escapeHtml(lesson.description || "")}</p>
                             </div>
@@ -1410,20 +1937,21 @@ export class PianoApp {
     renderSongsView() {
         if (!this.dom.songsGridContainer) return;
 
-        const songsSummary = this.progress.getSongsSummary(this.songs);
+        const activeSongs = this.getActiveSongs();
+        const songsSummary = this.progress.getSongsSummary(activeSongs);
         if (this.dom.songsOverallSummary) {
             this.dom.songsOverallSummary.textContent =
-                `${this.songs.length} Pieces · ${songsSummary.completedSongs} Completed · ${songsSummary.earnedStars} ★`;
+                `${activeSongs.length} Pieces · ${songsSummary.completedSongs} Completed · ${songsSummary.earnedStars} ★`;
         }
 
         const q = this.songsSearchQuery.trim().toLowerCase();
-        const filtered = this.songs.filter((song) => {
+        const filtered = activeSongs.filter((song) => {
             const prog = this.progress.getSongProgress(song.id);
             if (this.songsFilter === "completed" && !prog.completed) return false;
             if (this.songsFilter === "in_progress" && (prog.completed || prog.attempts === 0)) return false;
 
             if (q) {
-                const hay = `${song.title || ""} ${song.artist || ""} ${song.keySignature || ""}`.toLowerCase();
+                const hay = `${song.title || ""} ${song.artist || ""} ${song.keySignature || ""} ${song.raga || ""} ${song.thaat || ""} ${song.taal || ""} ${song.form || ""}`.toLowerCase();
                 if (!hay.includes(q)) return false;
             }
             return true;
@@ -1439,6 +1967,9 @@ export class PianoApp {
         }
 
         const isUku = this.isUkuleleMode();
+        const isVocal = this.isVocalMode();
+        const activeSaName = this._getVocalSaNoteName(this.vocalConfig?.saMidi);
+
         this.dom.songsGridContainer.innerHTML = filtered.map((song) => {
             const prog = this.progress.getSongProgress(song.id);
             const ts = Array.isArray(song.timeSignature) && song.timeSignature.length === 2
@@ -1447,7 +1978,39 @@ export class PianoApp {
             const keySig = song.keySignature || "C";
             const bpm = Math.round(song.bpm || 100);
             const noteCount = Array.isArray(song.notes) ? song.notes.length : 0;
-            const texture = isUku ? "4-String Tab + Chords" : this._describeSongTexture(song);
+
+            let badgesHtml;
+            if (isVocal) {
+                if (song.instrument === "vocal") {
+                    badgesHtml = `
+                        ${song.raga ? `<span class="song-meta-chip chip-raga">Raga ${escapeHtml(song.raga)}</span>` : ""}
+                        ${song.thaat ? `<span class="song-meta-chip">${escapeHtml(song.thaat)} Thaat</span>` : ""}
+                        ${song.taal ? `<span class="song-meta-chip chip-taal">${escapeHtml(song.taal)}</span>` : ""}
+                        <span class="song-meta-chip">Sa ${escapeHtml(activeSaName)}</span>
+                        <span class="song-meta-chip">${bpm} BPM</span>
+                        <span class="song-meta-chip chip-backing">Tanpura + Tabla</span>
+                    `;
+                } else {
+                    badgesHtml = `
+                        <span class="song-meta-chip chip-arranged">Sargam Arranged</span>
+                        <span class="song-meta-chip">Sa ${escapeHtml(activeSaName)}</span>
+                        <span class="song-meta-chip">${ts}</span>
+                        <span class="song-meta-chip">${bpm} BPM</span>
+                        <span class="song-meta-chip">${noteCount} notes</span>
+                        <span class="song-meta-chip chip-backing">Tanpura + Tabla</span>
+                    `;
+                }
+            } else {
+                const texture = isUku ? "4-String Tab + Chords" : this._describeSongTexture(song);
+                badgesHtml = `
+                    <span class="song-meta-chip">Key ${escapeHtml(keySig)}</span>
+                    <span class="song-meta-chip">${ts}</span>
+                    <span class="song-meta-chip">${bpm} BPM</span>
+                    <span class="song-meta-chip">${noteCount} notes</span>
+                    <span class="song-meta-chip">${texture}</span>
+                    <span class="song-meta-chip chip-backing">Headphone Band</span>
+                `;
+            }
 
             const bestText = prog.bestAccuracy > 0
                 ? `Best Accuracy: <strong>${Math.round(prog.bestAccuracy)}%</strong>`
@@ -1472,12 +2035,7 @@ export class PianoApp {
                     </div>
 
                     <div class="song-card-badges">
-                        <span class="song-meta-chip">Key ${escapeHtml(keySig)}</span>
-                        <span class="song-meta-chip">${ts}</span>
-                        <span class="song-meta-chip">${bpm} BPM</span>
-                        <span class="song-meta-chip">${noteCount} notes</span>
-                        <span class="song-meta-chip">${texture}</span>
-                        <span class="song-meta-chip chip-backing">Headphone Band</span>
+                        ${badgesHtml}
                     </div>
 
                     <div class="song-card-footer">
@@ -1485,7 +2043,7 @@ export class PianoApp {
                         <button
                             type="button"
                             class="btn-practice-part"
-                            data-play-song="${escapeHtml(song.id)}">Play Along</button>
+                            data-play-song="${escapeHtml(song.id)}">${isVocal ? "Sing Along" : "Play Along"}</button>
                     </div>
                 </article>
             `;
@@ -1514,7 +2072,10 @@ export class PianoApp {
             partNumber: entry?.part?.partNumber ?? null,
             bpm: song.bpm || 100,
             timeSignature: song.timeSignature || [4, 4],
-            keySignature: song.keySignature || null
+            keySignature: song.keySignature || null,
+            raga: song.raga || null,
+            taal: song.taal || null,
+            vocalConfig: this.isVocalMode() ? { ...this.vocalConfig } : null
         });
     }
 
@@ -1561,6 +2122,11 @@ export class PianoApp {
             metronomeEnabled: Boolean(this.game?.metronomeEnabled),
             micSensitivity: this.mic?._sensitivity ?? null,
             ukuleleTuning: this.isUkuleleMode() ? (this.mic?.ukuleleTuning || "high-g") : null,
+            vocalConfig: this.isVocalMode() ? {
+                ...this.vocalConfig,
+                raga: this.game?.song?.raga || null,
+                taal: this.game?.song?.taal || null
+            } : null,
             calibrationProfileVersion: profileVer,
             scoreNotes: this.game ? this.game.getEvaluatorNotesSnapshot() : []
         });
@@ -1705,16 +2271,37 @@ export class PianoApp {
     }
 
     bindNavigationAndCatalogEvents() {
-        // Header Brand, Instrument Switcher & Primary View Switcher
+        // Header Brand, 3-Way Instrument Switcher & Primary View Switcher
         this.dom.btnBrandHome?.addEventListener("click", () => this.switchView("home"));
         this.dom.btnInstrumentPiano?.addEventListener("click", () => this.setInstrument("piano"));
         this.dom.btnInstrumentUkulele?.addEventListener("click", () => this.setInstrument("ukulele"));
+        this.dom.btnInstrumentVocal?.addEventListener("click", () => this.setInstrument("vocal"));
         this.dom.navBtnHome?.addEventListener("click", () => this.switchView("home"));
         this.dom.navBtnLearn?.addEventListener("click", () => this.switchView("learn"));
         this.dom.navBtnSongs?.addEventListener("click", () => this.switchView("songs"));
         this.dom.navBtnStudio?.addEventListener("click", () => this.switchView("studio"));
         this.dom.headerGamificationPill?.addEventListener("click", () => {
             this.switchView(this.currentView === "home" ? "learn" : "home");
+        });
+
+        // Vocal Studio Voice Preset, Tonic Sa & Tuning Controls
+        this.dom.btnVoiceMale?.addEventListener("click", () => {
+            const maleSa = VOICE_PRESETS.male?.defaultSaMidi || 49;
+            this.setVocalConfig({ voiceType: "male", saMidi: maleSa });
+        });
+        this.dom.btnVoiceFemale?.addEventListener("click", () => {
+            const femaleSa = VOICE_PRESETS.female?.defaultSaMidi || 56;
+            this.setVocalConfig({ voiceType: "female", saMidi: femaleSa });
+        });
+        this.dom.vocalSaSelect?.addEventListener("change", (e) => {
+            const nextSa = parseInt(e.target.value, 10);
+            if (Number.isFinite(nextSa)) {
+                this.setVocalConfig({ saMidi: nextSa });
+            }
+        });
+        this.dom.btnVocalTuningToggle?.addEventListener("click", () => {
+            const nextTuning = this.vocalConfig.tuningSystem === "12tet" ? "just" : "12tet";
+            this.setVocalConfig({ tuningSystem: nextTuning });
         });
 
         // Studio Curriculum Breadcrumb Controls
@@ -1732,7 +2319,7 @@ export class PianoApp {
                 if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
             }
             this.activeCurriculumPartId = null;
-            const fallbackSongId = this.dom.songSelect?.value || this.songs[0]?.id;
+            const fallbackSongId = this.dom.songSelect?.value || this.getActiveSongs()[0]?.id;
             if (fallbackSongId) {
                 this.loadSongById(fallbackSongId, { activeHands: { left: true, right: true } });
             }
@@ -1763,7 +2350,7 @@ export class PianoApp {
         this.dom.btnHomeOpenStudio?.addEventListener("click", () => {
             if (this.activeCurriculumPartId) {
                 this.activeCurriculumPartId = null;
-                const songId = this.dom.songSelect?.value || this.songs[0]?.id;
+                const songId = this.dom.songSelect?.value || this.getActiveSongs()[0]?.id;
                 if (songId) {
                     this.loadSongById(songId, { activeHands: { left: true, right: true } });
                 }
@@ -1899,7 +2486,10 @@ export class PianoApp {
        ====================================================================== */
 
     loadSongById(songId, options = {}) {
-        const rawSong = this.songs.find((s) => s.id === songId) || this.songs[0];
+        const pool = this.getActiveSongs();
+        const rawSong = pool.find((s) => s.id === songId)
+            || this.songs.find((s) => s.id === songId)
+            || pool[0];
         if (!rawSong) return;
 
         this.currentRawSongId = rawSong.id;
@@ -1968,6 +2558,31 @@ export class PianoApp {
     updateTunerUI(midi, cents = 0, conf = 0, activeNotes = null, extra = null) {
         if (!this.dom.tunerNote || !this.dom.tunerCents) return;
         const isUku = this.isUkuleleMode();
+        const isVocal = this.isVocalMode();
+
+        if (isVocal) {
+            const saName = this._getVocalSaNoteName(this.vocalConfig?.saMidi);
+            const tunShort = this.vocalConfig?.tuningSystem === "12tet" ? "12T" : "JI";
+            if (!midi && (!extra || !extra.swaraLabel)) {
+                this.dom.tunerNote.textContent = "--";
+                this.dom.tunerCents.textContent = `Sa=${saName} · ${tunShort}`;
+                return;
+            }
+            const swaraLabel = extra?.swaraLabel
+                || (midi ? freqToSwaraInfo(440 * Math.pow(2, (midi - 69) / 12), this.vocalConfig.saMidi, this.vocalConfig.tuningSystem)?.displayLabel : null)
+                || "--";
+            const westernName = extra?.noteName || (midi ? midiToNoteName(midi) : "");
+            const roundedCents = Math.round(Number.isFinite(cents) ? cents : 0);
+            const sign = roundedCents >= 0 ? "+" : "";
+            const orn = extra?.ornament;
+            const ornTag = orn === "vibrato" || orn === "andolan"
+                ? " · Vib"
+                : (orn === "meend" ? " · Glide" : ` · ${tunShort}`);
+
+            this.dom.tunerNote.textContent = westernName ? `${swaraLabel} · ${westernName}` : swaraLabel;
+            this.dom.tunerCents.textContent = `${sign}${roundedCents}¢${ornTag}`;
+            return;
+        }
 
         if (isUku) {
             const detectedChord = extra && extra.detectedChord ? String(extra.detectedChord) : null;
@@ -2019,6 +2634,31 @@ export class PianoApp {
     }
 
     handleDetectedPitch(result) {
+        if (this.isVocalMode()) {
+            // Forward EVERY vocal frame (voiced or silent/unvoiced) into GameEngine's continuous vocal pipeline
+            if (this.game && typeof this.game.handleVocalPitchFrame === "function") {
+                this.game.handleVocalPitchFrame(result);
+            }
+            const voiced = result && !result.silence && !result.unpitched && result.isVoiced !== false && (result.midi || result.f0Hz || result.centerFreq);
+            if (!voiced) {
+                if (this.dom.tunerNote && this.dom.tunerNote.textContent !== "--") {
+                    this.updateTunerUI(null);
+                }
+                return;
+            }
+            const centsVal = Number.isFinite(result.centsFromTarget)
+                ? result.centsFromTarget
+                : (Number.isFinite(result.centsOff) ? result.centsOff : (result.cents || 0));
+            const swaraLabel = result.swaraSymbol || result.swaraName || result.swara || result.tunerNote?.swaraSymbol || result.tunerNote?.swara || null;
+            const noteName = result.noteName || result.tunerNote?.westernName || result.tunerNote?.name || (result.midi ? midiToNoteName(result.midi) : "");
+            this.updateTunerUI(result.midi, centsVal, result.confidence || result.voicingProb || 0, result.activeNotes || [], {
+                swaraLabel,
+                noteName,
+                ornament: result.ornament || "steady"
+            });
+            return;
+        }
+
         const activeNotes = result.activeNotes || [];
         const detectedChord = result.detectedChord || result.chordLabel || null;
 
@@ -2144,6 +2784,9 @@ export class PianoApp {
         if (this.ukuleleSynth && this.pianoSynth.ctx && typeof this.ukuleleSynth.attachContext === "function") {
             this.ukuleleSynth.attachContext(this.pianoSynth.ctx);
         }
+        if (this.vocalSynth && this.pianoSynth.ctx && typeof this.vocalSynth.attachContext === "function") {
+            this.vocalSynth.attachContext(this.pianoSynth.ctx);
+        }
         this.mic.setAudioContext(this.pianoSynth.ctx);
 
         if (this.mic.isListening) {
@@ -2163,10 +2806,15 @@ export class PianoApp {
         } else {
             this.songs.unshift(newSong);
         }
-        // Invalidate any cached ukulele arrangement for this song ID
+        // Invalidate any cached ukulele or vocal arrangements for this song ID
         for (const k of Array.from(this._ukuleleSongCache.keys())) {
             if (k.startsWith(`${newSong.id}:`)) {
                 this._ukuleleSongCache.delete(k);
+            }
+        }
+        for (const k of Array.from(this._vocalSongCache.keys())) {
+            if (k.startsWith(`${newSong.id}:`)) {
+                this._vocalSongCache.delete(k);
             }
         }
 
@@ -2317,7 +2965,7 @@ export class PianoApp {
             this.game.setMetronome(active);
         });
 
-        // Play-Along Guide Notes Toggle (Song Backing Music continues playing in headphones!)
+        // Play-Along Guide Notes Toggle (Song Backing Music / Tanpura & Tabla continues playing in headphones!)
         this.dom.btnPlayAlongToggle?.addEventListener("click", () => {
             this.synth.init();
             const isActive = this.dom.btnPlayAlongToggle.classList.toggle("active");
@@ -2325,13 +2973,22 @@ export class PianoApp {
             if (this.dom.playAlongBadge) {
                 this.dom.playAlongBadge.textContent = isActive ? "ON" : "OFF";
             }
-            const instWord = this.isUkuleleMode() ? "ukulele" : "piano";
-            this.showToast(
-                isActive
-                    ? `Play-Along ${instWord} notes ON.`
-                    : `Play-Along ${instWord} notes OFF — headphone backing music stays active.`,
-                "info"
-            );
+            if (this.isVocalMode()) {
+                this.showToast(
+                    isActive
+                        ? "Play-Along vocal guide ON."
+                        : "Play-Along vocal guide OFF — Tanpura & Tabla backing stays active.",
+                    "info"
+                );
+            } else {
+                const instWord = this.isUkuleleMode() ? "ukulele" : "piano";
+                this.showToast(
+                    isActive
+                        ? `Play-Along ${instWord} notes ON.`
+                        : `Play-Along ${instWord} notes OFF — headphone backing music stays active.`,
+                    "info"
+                );
+            }
         });
 
         // Headphone Song Backing Accompaniment Toggle & Volume Slider
@@ -2356,12 +3013,15 @@ export class PianoApp {
             }
         });
 
-        // Instrument Synth Volume slider (kept synchronized across Piano & Ukulele synths)
+        // Instrument Synth Volume slider (kept synchronized across Piano, Ukulele & Vocal guide synths)
         this.dom.volumeSlider?.addEventListener("input", (e) => {
             const vol = parseInt(e.target.value, 10) / 100;
             this.pianoSynth.setVolume(vol);
             if (this.ukuleleSynth && typeof this.ukuleleSynth.setVolume === "function") {
                 this.ukuleleSynth.setVolume(vol);
+            }
+            if (this.vocalSynth && typeof this.vocalSynth.setVolume === "function") {
+                this.vocalSynth.setVolume(vol);
             }
         });
 
@@ -2654,6 +3314,25 @@ export class PianoApp {
                     string: mapped.string,
                     fret: mapped.fret,
                     explicitPosition: true
+                });
+            } else if (this.isVocalMode() && !e.repeat && VOCAL_KEY_MAP[e.code] !== undefined) {
+                e.preventDefault();
+                const swaraOffset = VOCAL_KEY_MAP[e.code];
+                const saMidi = this.vocalConfig?.saMidi || 49;
+                const tuning = this.vocalConfig?.tuningSystem || "just";
+                const midi = saMidi + swaraOffset;
+                const freqHz = swaraToFreq(swaraOffset, saMidi, tuning);
+                this.vocalSynth.init();
+                this.vocalSynth.playNote(midi, 0.72, 0.85, {
+                    freqHz,
+                    targetFreqHz: freqHz,
+                    swaraOffset
+                });
+                this.game.handleUserInputNote(midi, true, {
+                    swaraOffset,
+                    freqHz,
+                    targetFreqHz: freqHz,
+                    explicitSwara: true
                 });
             }
         });

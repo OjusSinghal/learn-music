@@ -7,6 +7,8 @@
  *                  audio URL `/audio_dataset/samples/<file>`
  * - `"ukulele"` -> key `"yousician_ukulele_dataset_manifest_v1"`, routes `/api/dataset/ukulele/*`,
  *                  audio URL `/audio_dataset/ukulele/samples/<file>`
+ * - `"vocal"`   -> key `"yousician_vocal_dataset_v1"`, routes `/api/dataset/vocal/*`,
+ *                  audio URL `/audio_dataset/vocal/samples/<file>`
  *
  * Preserves full backward compatibility with legacy static `DatasetStorage.*` calls.
  * Headless-safe for macOS JavaScriptCore (`jsc -m`).
@@ -35,13 +37,20 @@ export class DatasetStorage {
     }
 
     setInstrument(instrument = "piano") {
-        const mode = instrument === "ukulele" ? "ukulele" : "piano";
+        const mode = instrument === "ukulele"
+            ? "ukulele"
+            : (instrument === "vocal" ? "vocal" : "piano");
         this.instrument = mode;
         if (mode === "ukulele") {
             this.storageKey = "yousician_ukulele_dataset_manifest_v1";
             this.apiBase = "/api/dataset/ukulele";
             this.samplesUrlPrefix = "/audio_dataset/ukulele/samples";
             this.zipFilename = "ukulele_acoustic_dataset.zip";
+        } else if (mode === "vocal") {
+            this.storageKey = "yousician_vocal_dataset_v1";
+            this.apiBase = "/api/dataset/vocal";
+            this.samplesUrlPrefix = "/audio_dataset/vocal/samples";
+            this.zipFilename = "vocal_acoustic_dataset.zip";
         } else {
             this.storageKey = "yousician_piano_dataset_manifest_v1";
             this.apiBase = "/api/dataset";
@@ -208,10 +217,17 @@ export class DatasetStorage {
             const resp = await fetch(`${this.apiBase}/profile`);
             if (resp.ok) {
                 const data = await resp.json();
-                if (data && data.templates && data.silenceProfile) {
+                const isValidProfile = (p) => Boolean(
+                    p && p.silenceProfile && (
+                        p.templates ||
+                        p.voiceProfile ||
+                        p.instrument?.type === "vocal"
+                    )
+                );
+                if (isValidProfile(data)) {
                     return data;
                 }
-                if (data && data.profile && data.profile.templates && data.profile.silenceProfile) {
+                if (data && isValidProfile(data.profile)) {
                     return data.profile;
                 }
             }

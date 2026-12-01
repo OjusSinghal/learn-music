@@ -264,6 +264,10 @@ class MainActivity : AppCompatActivity() {
                         exportDatasetZip("ukulele")
                         return true
                     }
+                    if (path == "/api/dataset/vocal/zip") {
+                        exportDatasetZip("vocal")
+                        return true
+                    }
                     return false
                 }
                 return try {
@@ -277,6 +281,7 @@ class MainActivity : AppCompatActivity() {
 
         webView.setDownloadListener(DownloadListener { url, _, _, _, _ ->
             when {
+                url.contains("/api/dataset/vocal/zip") -> exportDatasetZip("vocal")
                 url.contains("/api/dataset/ukulele/zip") -> exportDatasetZip("ukulele")
                 url.contains("/api/dataset/zip") -> exportDatasetZip("piano")
             }
@@ -450,10 +455,10 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.execute {
             try {
                 val zipBytes = dataStore.buildDatasetZipBytes(instrument)
-                val filename = if (instrument == "ukulele") {
-                    "ukulele_acoustic_dataset.zip"
-                } else {
-                    "piano_acoustic_dataset.zip"
+                val filename = when (instrument.trim().lowercase()) {
+                    "ukulele" -> "ukulele_acoustic_dataset.zip"
+                    "vocal" -> "vocal_acoustic_dataset.zip"
+                    else -> "piano_acoustic_dataset.zip"
                 }
                 val outFile = File(File(cacheDir, "exports").apply { mkdirs() }, filename)
                 outFile.writeBytes(zipBytes)

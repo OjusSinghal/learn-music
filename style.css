@@ -4686,6 +4686,18 @@ body[data-instrument="ukulele"] .keyboard-section::before {
     padding: 10px 6px;
 }
 
+/* Player's-view orientation hints (G on top = chin side, A at bottom = floor side) */
+.uku-trainer-side-caption {
+    font-size: 9.5px;
+    font-weight: 500;
+    letter-spacing: 0.03em;
+    color: var(--text-muted);
+    padding-left: 36px;
+}
+
+.uku-trainer-side-caption.is-chin { margin-bottom: 3px; }
+.uku-trainer-side-caption.is-floor { margin-top: 4px; }
+
 @media (max-width: 780px) {
     .inst-switch-btn {
         padding: 3px 7.5px;

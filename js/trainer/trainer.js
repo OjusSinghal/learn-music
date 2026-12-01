@@ -27,6 +27,12 @@ const UKULELE_TAB_STRINGS = [
     { tabIndex: 3, chordIndex: 0, name: "G4", letter: "G", openMidi: 67 }
 ];
 
+// Trainer chord diagram uses the PLAYER'S VIEW (as you hold the ukulele and look down):
+// G (string 4, closest to your chin) on top → C → E → A (string 1, closest to the floor) at the bottom.
+// This matches the physical "closest to your chin / floor" instructions and the G → A down-strum direction.
+// (Studio tab canvas & fretboard keep standard tab notation with A on the top line.)
+const UKULELE_PLAYER_VIEW_STRINGS = [...UKULELE_TAB_STRINGS].reverse();
+
 function _injectUkuleleDiagramFallbackStyles() {
     if (typeof document === "undefined") return;
     if (document.getElementById("uku-trainer-diagram-styles")) return;
@@ -937,7 +943,7 @@ export class SoundCollectionTrainer {
         if (step.category === "silence" || (!step.targetNotes || step.targetNotes.length === 0)) {
             const msg = document.createElement("div");
             msg.className = "uku-trainer-silence-note";
-            msg.textContent = "Keep all 4 strings (A · E · C · G) silent while the room floor is captured.";
+            msg.textContent = "Keep all 4 strings (G · C · E · A) silent while the room floor is captured.";
             root.appendChild(msg);
             container.appendChild(root);
             return;
@@ -978,7 +984,12 @@ export class SoundCollectionTrainer {
         const grid = document.createElement("div");
         grid.className = "uku-trainer-grid";
 
-        UKULELE_TAB_STRINGS.forEach((strInfo) => {
+        const chinCaption = document.createElement("div");
+        chinCaption.className = "uku-trainer-side-caption is-chin";
+        chinCaption.textContent = "▲ Chin side · top string as you hold it";
+        root.insertBefore(chinCaption, fretHead);
+
+        UKULELE_PLAYER_VIEW_STRINGS.forEach((strInfo) => {
             const fretVal = fretsGcea[strInfo.chordIndex];
             const noteMeta = noteByTabString.get(strInfo.tabIndex) || null;
 
@@ -1040,6 +1051,12 @@ export class SoundCollectionTrainer {
         });
 
         root.appendChild(grid);
+
+        const floorCaption = document.createElement("div");
+        floorCaption.className = "uku-trainer-side-caption is-floor";
+        floorCaption.textContent = "▼ Floor side · bottom string as you hold it";
+        root.appendChild(floorCaption);
+
         container.appendChild(root);
     }
 

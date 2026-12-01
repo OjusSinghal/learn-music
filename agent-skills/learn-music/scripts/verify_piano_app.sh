@@ -32,6 +32,8 @@ for sh in "$APP_DIR/scripts/macos/launch.sh" "$APP_DIR/scripts/macos/build_app.s
   bash -n "$sh"
 done
 [ -f "$APP_DIR/scripts/macos/AppIcon.png" ] || { echo "FAIL: scripts/macos/AppIcon.png missing" >&2; exit 1; }
+grep -q "UKULELE_PLAYER_VIEW_STRINGS.forEach" "$APP_DIR/js/trainer/trainer.js" || { echo "FAIL: Ukulele trainer diagram must render player's view (G top = chin side)" >&2; exit 1; }
+grep -q "closest to your chin (top row of the diagram)" "$APP_DIR/js/trainer/ukulele_curriculum.js" || { echo "FAIL: Ukulele step 2 G4 instruction must reference the top (chin-side) row" >&2; exit 1; }
 
 python3 - "$APP_DIR" << 'PYEOF'
 import re

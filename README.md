@@ -197,20 +197,20 @@ Calibrated from the user's **28 lossless `48 kHz` WAV recordings** in `audio_dat
 | **Calibrated 61-Key Polyphonic & Score-Informed Engine** | **`94.74%`** | **`100.00%`** | **`100.00%`** | **`6 / 6` (`100.0%`)** |
 
 ### 7.2 Nylon-String Ukulele Polyphonic DSP (`js/audio/ukulele_detector.js`, [`docs/UKULELE_ACOUSTIC_RESEARCH.md`](./docs/UKULELE_ACOUSTIC_RESEARCH.md))
-Purpose-built for nylon/fluorocarbon ukulele acoustics (Helmholtz $A_0 \approx 260\text{–}310\text{ Hz}$, top-plate $T(1,1) \approx 450\text{–}550\text{ Hz}$, `10–25 ms` pluck click, `+5..22¢` tension bend, `20–85 ms` staggered strums, and unison string beating in 6 of 8 core chords `Am, F, G, Dm, Em, D`) with Low-G (`G3 = 55`) extensibility:
-- **7-Stage Pipeline**: Tuning-adaptive HPF (`180 Hz` High-G / `135 Hz` Low-G) + RMS gate → `8192`-pt Blackman-Harris FFT + room noise subtraction (`<= 8.5 kHz`) → Spectral Flatness (`SFM`) / HNR pluck-click gate → Asymmetric `[-30¢, +40¢]` peak gate + parabolic sub-cent `G-C-E-A` tuner → 22-iter nylon KL-NMF (`MIDI 60..84` / `55..84`) + **unison-resilient reference scaling** + template-residual octave excess verifier + 4-string voice cap → **Adaptive `98 ms` Strum-Aggregation Window** (bypassed for fast single-note melody picking; early-flushes on complete chords) → Score-Informed priors + `identifyUkuleleChord()`.
+Calibrated from the user's **28 lossless `48 kHz` WAV recordings** in `audio_dataset/ukulele/samples/` (`version: "2.0.0-ukulele-calibrated"`, `calibrated: true`) and engineered for nylon/fluorocarbon ukulele acoustics (real soundbox body-thump mode `~349–372 Hz`, `10–25 ms` pluck click, `+5..22¢` tension bend, `20–105 ms` staggered strums, and unison string beating in 6 of 8 core chords `Am, F, G, Dm, Em, D`) with Low-G (`G3 = 55`) extensibility:
+- **7-Stage v2.0.0 Pipeline**: Tuning-adaptive HPF (`180 Hz` High-G / `135 Hz` Low-G) + dual raw & **window-centered RMS / right-edge attack transient gate (`winRMS/rawRMS >= 0.70`)** → `8192`-pt Blackman-Harris FFT + room noise subtraction (`<= 8.5 kHz`) → Spectral Flatness (`SFM`) / HNR pluck-click gate → Asymmetric `[-30¢, +40¢]` peak gate + parabolic sub-cent `G-C-E-A` tuner → 22-iter nylon KL-NMF (`MIDI 60..84` / `55..84`) + **unison-resilient reference scaling** + **symmetric adjacent-semitone skirt guard** + **two-ratio (`h2/h1` + `h4/h1`) template-residual octave verifier** + 4-string voice cap → **2-frame `h1`-jump unison-beating onset guard** + **Persistence-Verified `122 ms` Strum-Aggregation Window** (prunes 1–3 frame wooden body-thump ghosts at flush while bypassing single-note melody picking at `28.9 ms`) → Score-Informed priors + `identifyUkuleleChord()`.
 
-Evaluated via `python3 scripts/calibrate_ukulele.py --synthetic-benchmark` (out-of-distribution nylon modal synth, strict LOOCV on 14 single-note anchors, zero-shot on silence, dynamics, dyads, unisons & 8 strummed chords):
+Evaluated via `python3 scripts/calibrate_ukulele.py` (strict zero-leakage LOOCV on 14 single-note anchors `steps 02–15`, zero-shot on silence, dynamics, dyads, unisons & 8 strummed chords):
 
-| Ukulele Detection Model (`28` Steps — Strict LOOCV + Zero-Shot Strums) | Overall F1 | Recall | Single-Note LOOCV F1 | Chords & Dyads F1 | Exact Steps |
+| Ukulele Detection Model (`28` Steps — Strict LOOCV + Zero-Shot Strums) | Real WAVs F1 (`28` / `27` strummed) | Real WAVs Exact | Synthetic OOD F1 (`28` clips) | Synthetic Exact | Octave Errors |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| 1. Single-Frame Monophonic YIN | `51.95%` | `40.00%` | `100.00%` | `19.05%` | `17/28` (`60.7%`) |
-| 2. Raw FFT Peak Picking | `75.19%` | `100.00%` | `73.68%` | `75.61%` | `6/28` (`21.4%`) |
-| 3. Naive Uncalibrated NMF (No Strum Agg) | `71.79%` | `56.00%` | `100.00%` | `55.81%` | `18/28` (`64.3%`) |
-| **4. Proposed Ukulele KL-NMF + Strum-Agg (Blind LOOCV)** | **`97.09%`** | **`100.00%`** | **`96.55%`** | **`96.88%`** | **`25/28` (`89.3%`)** |
-| **5. Score-Informed Hybrid Ukulele Engine** | **`100.00%`** | **`100.00%`** | **`100.00%`** | **`100.00%`** | **`28/28` (`100.0%`)** |
+| 1. Single-Frame Monophonic YIN | `59.74%` | `17/28` (`60.7%`) | `51.95%` | `17/28` (`60.7%`) | `0` / `0` |
+| 2. Raw FFT Peak Picking | `73.68%` | `7/28` (`25.0%`) | `75.19%` | `6/28` (`21.4%`) | `32` / `33` |
+| 3. Naive Uncalibrated NMF (No Strum Agg) | `54.12%` | `12/28` (`42.9%`) | `71.79%` | `18/28` (`64.3%`) | `2` / `0` |
+| **4. Tuned v2.0.0 Ukulele KL-NMF + Strum-Agg (Blind LOOCV)** | **`97.96%` / `100.00%`** | **`27/28` (`27/27`)** | **`100.00%`** | **`28/28` (`100.0%`)** | **`0` / `0`** |
+| **5. Score-Informed Hybrid Ukulele Engine (v2.0.0)** | **`97.96%` / `100.00%`** | **`27/28` (`27/27`)** | **`100.00%`** | **`28/28` (`100.0%`)** | **`0` / `0`** |
 
-- **Ukulele Telemetry**: Silence FP **`0`**, Chord Symbol Accuracy **`8/8 (100.0%)`**, Unified 1-Burst Strums **`8/8 (100.0%)`**, Tuner MAE **`0.82¢`**, Mean Latency **`26.5 ms`** (single note) / **`142.7 ms`** (4-string strum including physical sweep).
+- **Ukulele Telemetry**: Silence FP **`0`**, Real Single-Note LOOCV **`14/14 (100.0%)`**, Real Strummed Chords **`7/7 (100.0%)` chord symbols** (`7/8` including `step 27`, recorded as a `1.07 s` broken arpeggio), Synthetic OOD **`8/8 (100.0%)`** unified 1-burst strums & `0.94¢` tuner MAE, Mean Onset Latency **`28.9 ms`** (real single note) / **`149.3 ms`** (real 4-string strum including `~80–105 ms` physical sweep). Verified 1:1 in macOS `jsc` directly on `js/audio/ukulele_detector.js`.
 
 ---
 

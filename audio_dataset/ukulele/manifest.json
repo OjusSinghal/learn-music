@@ -1,0 +1,1491 @@
+{
+  "instrument": "ukulele",
+  "samples": [
+    {
+      "id": "uku_step_01_silence",
+      "instrument": "ukulele",
+      "stepIndex": 0,
+      "category": "silence",
+      "categoryLabel": "Ambient Noise",
+      "title": "Ambient Room Silence",
+      "targetNotes": [],
+      "targetFrets": [
+        -1,
+        -1,
+        -1,
+        -1
+      ],
+      "expectedMidis": [],
+      "strumType": "silence",
+      "expectedDynamic": "normal",
+      "duration": 2.99,
+      "sampleRate": 48000,
+      "rms": 0.002,
+      "dominantFreq": 0,
+      "detectedMidi": null,
+      "detectedNote": null,
+      "detectedKey61": null,
+      "filename": "uku_step_01_silence.wav",
+      "timestamp": "2026-12-01T13:07:52.752Z",
+      "savedAt": "2026-12-01T13:07:52.752Z",
+      "file_size_bytes": 286764,
+      "saved_at": "2026-12-01T13:07:52Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_01_silence.wav"
+    },
+    {
+      "id": "uku_step_02_open_g4",
+      "instrument": "ukulele",
+      "stepIndex": 1,
+      "category": "open_strings",
+      "categoryLabel": "Open Strings (G-C-E-A)",
+      "title": "Open String 4 \u2014 High G (G4)",
+      "targetNotes": [
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 3,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        0,
+        -1,
+        -1,
+        -1
+      ],
+      "expectedMidis": [
+        67
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 2.13,
+      "sampleRate": 48000,
+      "rms": 0.02,
+      "dominantFreq": 394,
+      "detectedMidi": 67,
+      "detectedNote": "G4",
+      "detectedKey61": 32,
+      "filename": "uku_step_02_open_g4.wav",
+      "timestamp": "2026-12-01T13:22:59.357Z",
+      "savedAt": "2026-12-01T13:22:59.357Z",
+      "file_size_bytes": 204844,
+      "saved_at": "2026-12-01T13:22:59Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_02_open_g4.wav"
+    },
+    {
+      "id": "uku_step_03_open_c4",
+      "instrument": "ukulele",
+      "stepIndex": 2,
+      "category": "open_strings",
+      "categoryLabel": "Open Strings (G-C-E-A)",
+      "title": "Open String 3 \u2014 Middle C (C4)",
+      "targetNotes": [
+        {
+          "midi": 60,
+          "name": "C4",
+          "freq": 261.63,
+          "string": 2,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        0,
+        -1,
+        -1
+      ],
+      "expectedMidis": [
+        60
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 2.13,
+      "sampleRate": 48000,
+      "rms": 0.021,
+      "dominantFreq": 262.7,
+      "detectedMidi": 60,
+      "detectedNote": "C4",
+      "detectedKey61": 25,
+      "filename": "uku_step_03_open_c4.wav",
+      "timestamp": "2026-12-01T13:23:21.806Z",
+      "savedAt": "2026-12-01T13:23:21.806Z",
+      "file_size_bytes": 204844,
+      "saved_at": "2026-12-01T13:23:21Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_03_open_c4.wav"
+    },
+    {
+      "id": "uku_step_04_open_e4",
+      "instrument": "ukulele",
+      "stepIndex": 3,
+      "category": "open_strings",
+      "categoryLabel": "Open Strings (G-C-E-A)",
+      "title": "Open String 2 \u2014 E4",
+      "targetNotes": [
+        {
+          "midi": 64,
+          "name": "E4",
+          "freq": 329.63,
+          "string": 1,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        0,
+        -1
+      ],
+      "expectedMidis": [
+        64
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 2.13,
+      "sampleRate": 48000,
+      "rms": 0.018,
+      "dominantFreq": 328,
+      "detectedMidi": 64,
+      "detectedNote": "E4",
+      "detectedKey61": 29,
+      "filename": "uku_step_04_open_e4.wav",
+      "timestamp": "2026-12-01T13:24:48.588Z",
+      "savedAt": "2026-12-01T13:24:48.588Z",
+      "file_size_bytes": 204844,
+      "saved_at": "2026-12-01T13:24:48Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_04_open_e4.wav"
+    },
+    {
+      "id": "uku_step_05_open_a4",
+      "instrument": "ukulele",
+      "stepIndex": 4,
+      "category": "open_strings",
+      "categoryLabel": "Open Strings (G-C-E-A)",
+      "title": "Open String 1 \u2014 Concert A (A4)",
+      "targetNotes": [
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 0,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        -1,
+        0
+      ],
+      "expectedMidis": [
+        69
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 2.13,
+      "sampleRate": 48000,
+      "rms": 0.015,
+      "dominantFreq": 436,
+      "detectedMidi": 69,
+      "detectedNote": "A4",
+      "detectedKey61": 34,
+      "filename": "uku_step_05_open_a4.wav",
+      "timestamp": "2026-12-01T13:25:11.056Z",
+      "savedAt": "2026-12-01T13:25:11.056Z",
+      "file_size_bytes": 204844,
+      "saved_at": "2026-12-01T13:25:11Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_05_open_a4.wav"
+    },
+    {
+      "id": "uku_step_06_fret_d4",
+      "instrument": "ukulele",
+      "stepIndex": 5,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: D4 (C-String, Fret 2)",
+      "targetNotes": [
+        {
+          "midi": 62,
+          "name": "D4",
+          "freq": 293.66,
+          "string": 2,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        2,
+        -1,
+        -1
+      ],
+      "expectedMidis": [
+        62
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.96,
+      "sampleRate": 48000,
+      "rms": 0.022,
+      "dominantFreq": 296.3,
+      "detectedMidi": 62,
+      "detectedNote": "D4",
+      "detectedKey61": 27,
+      "filename": "uku_step_06_fret_d4.wav",
+      "timestamp": "2026-12-01T13:27:26.601Z",
+      "savedAt": "2026-12-01T13:27:26.601Z",
+      "file_size_bytes": 188460,
+      "saved_at": "2026-12-01T13:27:26Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_06_fret_d4.wav"
+    },
+    {
+      "id": "uku_step_07_fret_f4",
+      "instrument": "ukulele",
+      "stepIndex": 6,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: F4 (E-String, Fret 1)",
+      "targetNotes": [
+        {
+          "midi": 65,
+          "name": "F4",
+          "freq": 349.23,
+          "string": 1,
+          "fret": 1,
+          "finger": 1,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        1,
+        -1
+      ],
+      "expectedMidis": [
+        65
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.96,
+      "sampleRate": 48000,
+      "rms": 0.052,
+      "dominantFreq": 350.7,
+      "detectedMidi": 65,
+      "detectedNote": "F4",
+      "detectedKey61": 30,
+      "filename": "uku_step_07_fret_f4.wav",
+      "timestamp": "2026-12-01T13:28:40.568Z",
+      "savedAt": "2026-12-01T13:28:40.568Z",
+      "file_size_bytes": 188460,
+      "saved_at": "2026-12-01T13:28:40Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_07_fret_f4.wav"
+    },
+    {
+      "id": "uku_step_08_fret_fs4",
+      "instrument": "ukulele",
+      "stepIndex": 7,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: F#4 (E-String, Fret 2)",
+      "targetNotes": [
+        {
+          "midi": 66,
+          "name": "F#4",
+          "freq": 369.99,
+          "string": 1,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        2,
+        -1
+      ],
+      "expectedMidis": [
+        66
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.96,
+      "sampleRate": 48000,
+      "rms": 0.033,
+      "dominantFreq": 368.9,
+      "detectedMidi": 66,
+      "detectedNote": "F#4",
+      "detectedKey61": 31,
+      "filename": "uku_step_08_fret_fs4.wav",
+      "timestamp": "2026-12-01T13:29:32.218Z",
+      "savedAt": "2026-12-01T13:29:32.218Z",
+      "file_size_bytes": 188460,
+      "saved_at": "2026-12-01T13:29:32Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_08_fret_fs4.wav"
+    },
+    {
+      "id": "uku_step_09_fret_bb4",
+      "instrument": "ukulele",
+      "stepIndex": 8,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: Bb4 (G-String, Fret 3)",
+      "targetNotes": [
+        {
+          "midi": 70,
+          "name": "A#4",
+          "freq": 466.16,
+          "string": 3,
+          "fret": 3,
+          "finger": 3,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        3,
+        -1,
+        -1,
+        -1
+      ],
+      "expectedMidis": [
+        70
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.96,
+      "sampleRate": 48000,
+      "rms": 0.011,
+      "dominantFreq": 474.2,
+      "detectedMidi": 70,
+      "detectedNote": "A#4",
+      "detectedKey61": 35,
+      "filename": "uku_step_09_fret_bb4.wav",
+      "timestamp": "2026-12-01T13:30:11.916Z",
+      "savedAt": "2026-12-01T13:30:11.916Z",
+      "file_size_bytes": 188460,
+      "saved_at": "2026-12-01T13:30:11Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_09_fret_bb4.wav"
+    },
+    {
+      "id": "uku_step_10_fret_b4",
+      "instrument": "ukulele",
+      "stepIndex": 9,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: B4 (A-String, Fret 2)",
+      "targetNotes": [
+        {
+          "midi": 71,
+          "name": "B4",
+          "freq": 493.88,
+          "string": 0,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        -1,
+        2
+      ],
+      "expectedMidis": [
+        71
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.96,
+      "sampleRate": 48000,
+      "rms": 0.024,
+      "dominantFreq": 498.2,
+      "detectedMidi": 71,
+      "detectedNote": "B4",
+      "detectedKey61": 36,
+      "filename": "uku_step_10_fret_b4.wav",
+      "timestamp": "2026-12-01T13:30:37.784Z",
+      "savedAt": "2026-12-01T13:30:37.784Z",
+      "file_size_bytes": 188460,
+      "saved_at": "2026-12-01T13:30:37Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_10_fret_b4.wav"
+    },
+    {
+      "id": "uku_step_11_fret_c5",
+      "instrument": "ukulele",
+      "stepIndex": 10,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: C5 (A-String, Fret 3)",
+      "targetNotes": [
+        {
+          "midi": 72,
+          "name": "C5",
+          "freq": 523.25,
+          "string": 0,
+          "fret": 3,
+          "finger": 3,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        -1,
+        3
+      ],
+      "expectedMidis": [
+        72
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.96,
+      "sampleRate": 48000,
+      "rms": 0.016,
+      "dominantFreq": 527.9,
+      "detectedMidi": 72,
+      "detectedNote": "C5",
+      "detectedKey61": 37,
+      "filename": "uku_step_11_fret_c5.wav",
+      "timestamp": "2026-12-01T13:30:56.067Z",
+      "savedAt": "2026-12-01T13:30:56.067Z",
+      "file_size_bytes": 188460,
+      "saved_at": "2026-12-01T13:30:56Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_11_fret_c5.wav"
+    },
+    {
+      "id": "uku_step_12_fret_d5",
+      "instrument": "ukulele",
+      "stepIndex": 11,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: D5 (A-String, Fret 5)",
+      "targetNotes": [
+        {
+          "midi": 74,
+          "name": "D5",
+          "freq": 587.33,
+          "string": 0,
+          "fret": 5,
+          "finger": 1,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        -1,
+        5
+      ],
+      "expectedMidis": [
+        74
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.79,
+      "sampleRate": 48000,
+      "rms": 0.018,
+      "dominantFreq": 591.3,
+      "detectedMidi": 74,
+      "detectedNote": "D5",
+      "detectedKey61": 39,
+      "filename": "uku_step_12_fret_d5.wav",
+      "timestamp": "2026-12-01T13:31:18.815Z",
+      "savedAt": "2026-12-01T13:31:18.815Z",
+      "file_size_bytes": 172076,
+      "saved_at": "2026-12-01T13:31:18Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_12_fret_d5.wav"
+    },
+    {
+      "id": "uku_step_13_fret_e5",
+      "instrument": "ukulele",
+      "stepIndex": 12,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: E5 (A-String, Fret 7)",
+      "targetNotes": [
+        {
+          "midi": 76,
+          "name": "E5",
+          "freq": 659.25,
+          "string": 0,
+          "fret": 7,
+          "finger": 3,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        -1,
+        7
+      ],
+      "expectedMidis": [
+        76
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.79,
+      "sampleRate": 48000,
+      "rms": 0.031,
+      "dominantFreq": 667.8,
+      "detectedMidi": 76,
+      "detectedNote": "E5",
+      "detectedKey61": 41,
+      "filename": "uku_step_13_fret_e5.wav",
+      "timestamp": "2026-12-01T13:31:33.617Z",
+      "savedAt": "2026-12-01T13:31:33.617Z",
+      "file_size_bytes": 172076,
+      "saved_at": "2026-12-01T13:31:33Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_13_fret_e5.wav"
+    },
+    {
+      "id": "uku_step_14_fret_g5",
+      "instrument": "ukulele",
+      "stepIndex": 13,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: G5 (A-String, Fret 10)",
+      "targetNotes": [
+        {
+          "midi": 79,
+          "name": "G5",
+          "freq": 783.99,
+          "string": 0,
+          "fret": 10,
+          "finger": 1,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        -1,
+        10
+      ],
+      "expectedMidis": [
+        79
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.79,
+      "sampleRate": 48000,
+      "rms": 0.013,
+      "dominantFreq": 788,
+      "detectedMidi": 79,
+      "detectedNote": "G5",
+      "detectedKey61": 44,
+      "filename": "uku_step_14_fret_g5.wav",
+      "timestamp": "2026-12-01T13:31:50.133Z",
+      "savedAt": "2026-12-01T13:31:50.133Z",
+      "file_size_bytes": 172076,
+      "saved_at": "2026-12-01T13:31:50Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_14_fret_g5.wav"
+    },
+    {
+      "id": "uku_step_15_fret_a5",
+      "instrument": "ukulele",
+      "stepIndex": 14,
+      "category": "fretboard_anchors",
+      "categoryLabel": "Fretboard Anchors (Frets 1\u201312)",
+      "title": "Fret Anchor: High A5 (A-String, Fret 12)",
+      "targetNotes": [
+        {
+          "midi": 81,
+          "name": "A5",
+          "freq": 880,
+          "string": 0,
+          "fret": 12,
+          "finger": 3,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        -1,
+        -1,
+        12
+      ],
+      "expectedMidis": [
+        81
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "normal",
+      "duration": 1.79,
+      "sampleRate": 48000,
+      "rms": 0.024,
+      "dominantFreq": 883.7,
+      "detectedMidi": 81,
+      "detectedNote": "A5",
+      "detectedKey61": 46,
+      "filename": "uku_step_15_fret_a5.wav",
+      "timestamp": "2026-12-01T13:32:15.184Z",
+      "savedAt": "2026-12-01T13:32:15.184Z",
+      "file_size_bytes": 172076,
+      "saved_at": "2026-12-01T13:32:15Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_15_fret_a5.wav"
+    },
+    {
+      "id": "uku_step_16_dyn_soft",
+      "instrument": "ukulele",
+      "stepIndex": 15,
+      "category": "dynamics",
+      "categoryLabel": "Touch Dynamics",
+      "title": "Soft Finger Pluck (Piano p \u2014 C4)",
+      "targetNotes": [
+        {
+          "midi": 60,
+          "name": "C4",
+          "freq": 261.63,
+          "string": 2,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        0,
+        -1,
+        -1
+      ],
+      "expectedMidis": [
+        60
+      ],
+      "strumType": "pluck",
+      "expectedDynamic": "soft",
+      "duration": 2.13,
+      "sampleRate": 48000,
+      "rms": 0.014,
+      "dominantFreq": 260.5,
+      "detectedMidi": 60,
+      "detectedNote": "C4",
+      "detectedKey61": 25,
+      "filename": "uku_step_16_dyn_soft.wav",
+      "timestamp": "2026-12-01T13:32:36.533Z",
+      "savedAt": "2026-12-01T13:32:36.533Z",
+      "file_size_bytes": 204844,
+      "saved_at": "2026-12-01T13:32:36Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_16_dyn_soft.wav"
+    },
+    {
+      "id": "uku_step_17_dyn_hard",
+      "instrument": "ukulele",
+      "stepIndex": 16,
+      "category": "dynamics",
+      "categoryLabel": "Touch Dynamics",
+      "title": "Hard Strum (Forte f \u2014 C Major)",
+      "targetNotes": [
+        {
+          "midi": 60,
+          "name": "C4",
+          "freq": 261.63,
+          "string": 2,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 64,
+          "name": "E4",
+          "freq": 329.63,
+          "string": 1,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 3,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 72,
+          "name": "C5",
+          "freq": 523.25,
+          "string": 0,
+          "fret": 3,
+          "finger": 3,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        0,
+        0,
+        0,
+        3
+      ],
+      "expectedMidis": [
+        60,
+        64,
+        67,
+        72
+      ],
+      "strumType": "down_strum",
+      "expectedDynamic": "loud",
+      "duration": 2.39,
+      "sampleRate": 48000,
+      "rms": 0.046,
+      "dominantFreq": 65.7,
+      "detectedMidi": 36,
+      "detectedNote": "C2",
+      "detectedKey61": 1,
+      "filename": "uku_step_17_dyn_hard.wav",
+      "timestamp": "2026-12-01T13:32:56.384Z",
+      "savedAt": "2026-12-01T13:32:56.384Z",
+      "file_size_bytes": 229420,
+      "saved_at": "2026-12-01T13:32:56Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_17_dyn_hard.wav"
+    },
+    {
+      "id": "uku_step_18_dyad_c4_e4",
+      "instrument": "ukulele",
+      "stepIndex": 17,
+      "category": "intervals",
+      "categoryLabel": "Dyads & Unison Check",
+      "title": "Double-Stop Major 3rd: C4 + E4",
+      "targetNotes": [
+        {
+          "midi": 60,
+          "name": "C4",
+          "freq": 261.63,
+          "string": 2,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 64,
+          "name": "E4",
+          "freq": 329.63,
+          "string": 1,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        -1,
+        0,
+        0,
+        -1
+      ],
+      "expectedMidis": [
+        60,
+        64
+      ],
+      "strumType": "double_stop",
+      "expectedDynamic": "normal",
+      "duration": 2.22,
+      "sampleRate": 48000,
+      "rms": 0.031,
+      "dominantFreq": 65.6,
+      "detectedMidi": 36,
+      "detectedNote": "C2",
+      "detectedKey61": 1,
+      "filename": "uku_step_18_dyad_c4_e4.wav",
+      "timestamp": "2026-12-01T13:33:49.129Z",
+      "savedAt": "2026-12-01T13:33:49.129Z",
+      "file_size_bytes": 213036,
+      "saved_at": "2026-12-01T13:33:49Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_18_dyad_c4_e4.wav"
+    },
+    {
+      "id": "uku_step_19_dyad_e4_g4",
+      "instrument": "ukulele",
+      "stepIndex": 18,
+      "category": "intervals",
+      "categoryLabel": "Dyads & Unison Check",
+      "title": "Double-Stop Minor 3rd: E4 + G4",
+      "targetNotes": [
+        {
+          "midi": 64,
+          "name": "E4",
+          "freq": 329.63,
+          "string": 1,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 3,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        0,
+        -1,
+        0,
+        -1
+      ],
+      "expectedMidis": [
+        64,
+        67
+      ],
+      "strumType": "double_stop",
+      "expectedDynamic": "normal",
+      "duration": 2.22,
+      "sampleRate": 48000,
+      "rms": 0.048,
+      "dominantFreq": 80.4,
+      "detectedMidi": 40,
+      "detectedNote": "E2",
+      "detectedKey61": 5,
+      "filename": "uku_step_19_dyad_e4_g4.wav",
+      "timestamp": "2026-12-01T13:34:19.664Z",
+      "savedAt": "2026-12-01T13:34:19.664Z",
+      "file_size_bytes": 213036,
+      "saved_at": "2026-12-01T13:34:19Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_19_dyad_e4_g4.wav"
+    },
+    {
+      "id": "uku_step_20_unison_a4",
+      "instrument": "ukulele",
+      "stepIndex": 19,
+      "category": "intervals",
+      "categoryLabel": "Dyads & Unison Check",
+      "title": "Unison Beating Check: A4 + A4",
+      "targetNotes": [
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 3,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        },
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 0,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        2,
+        -1,
+        -1,
+        0
+      ],
+      "expectedMidis": [
+        69
+      ],
+      "strumType": "unison",
+      "expectedDynamic": "normal",
+      "duration": 2.47,
+      "sampleRate": 48000,
+      "rms": 0.014,
+      "dominantFreq": 436.8,
+      "detectedMidi": 69,
+      "detectedNote": "A4",
+      "detectedKey61": 34,
+      "filename": "uku_step_20_unison_a4.wav",
+      "timestamp": "2026-12-01T13:36:58.614Z",
+      "savedAt": "2026-12-01T13:36:58.614Z",
+      "file_size_bytes": 237612,
+      "saved_at": "2026-12-01T13:36:58Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_20_unison_a4.wav"
+    },
+    {
+      "id": "uku_step_21_chord_c",
+      "instrument": "ukulele",
+      "stepIndex": 20,
+      "category": "chords",
+      "categoryLabel": "Essential Chords (Strums)",
+      "title": "C Major Chord \u2014 Down-Strum",
+      "targetNotes": [
+        {
+          "midi": 60,
+          "name": "C4",
+          "freq": 261.63,
+          "string": 2,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 64,
+          "name": "E4",
+          "freq": 329.63,
+          "string": 1,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 3,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 72,
+          "name": "C5",
+          "freq": 523.25,
+          "string": 0,
+          "fret": 3,
+          "finger": 3,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        0,
+        0,
+        0,
+        3
+      ],
+      "expectedMidis": [
+        60,
+        64,
+        67,
+        72
+      ],
+      "strumType": "down_strum",
+      "expectedDynamic": "normal",
+      "duration": 2.47,
+      "sampleRate": 48000,
+      "rms": 0.066,
+      "dominantFreq": 336.2,
+      "detectedMidi": 64,
+      "detectedNote": "E4",
+      "detectedKey61": 29,
+      "filename": "uku_step_21_chord_c.wav",
+      "timestamp": "2026-12-01T13:38:03.145Z",
+      "savedAt": "2026-12-01T13:38:03.145Z",
+      "file_size_bytes": 237612,
+      "saved_at": "2026-12-01T13:38:03Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_21_chord_c.wav"
+    },
+    {
+      "id": "uku_step_22_chord_am",
+      "instrument": "ukulele",
+      "stepIndex": 21,
+      "category": "chords",
+      "categoryLabel": "Essential Chords (Strums)",
+      "title": "A Minor Chord \u2014 Down-Strum",
+      "targetNotes": [
+        {
+          "midi": 60,
+          "name": "C4",
+          "freq": 261.63,
+          "string": 2,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 64,
+          "name": "E4",
+          "freq": 329.63,
+          "string": 1,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 3,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        },
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 0,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        2,
+        0,
+        0,
+        0
+      ],
+      "expectedMidis": [
+        60,
+        64,
+        69
+      ],
+      "strumType": "down_strum",
+      "expectedDynamic": "normal",
+      "duration": 2.47,
+      "sampleRate": 48000,
+      "rms": 0.08,
+      "dominantFreq": 65.7,
+      "detectedMidi": 36,
+      "detectedNote": "C2",
+      "detectedKey61": 1,
+      "filename": "uku_step_22_chord_am.wav",
+      "timestamp": "2026-12-01T13:38:27.610Z",
+      "savedAt": "2026-12-01T13:38:27.610Z",
+      "file_size_bytes": 237612,
+      "saved_at": "2026-12-01T13:38:27Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_22_chord_am.wav"
+    },
+    {
+      "id": "uku_step_23_chord_f",
+      "instrument": "ukulele",
+      "stepIndex": 22,
+      "category": "chords",
+      "categoryLabel": "Essential Chords (Strums)",
+      "title": "F Major Chord \u2014 Down-Strum",
+      "targetNotes": [
+        {
+          "midi": 60,
+          "name": "C4",
+          "freq": 261.63,
+          "string": 2,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 65,
+          "name": "F4",
+          "freq": 349.23,
+          "string": 1,
+          "fret": 1,
+          "finger": 1,
+          "clef": "treble"
+        },
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 3,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        },
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 0,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        2,
+        0,
+        1,
+        0
+      ],
+      "expectedMidis": [
+        60,
+        65,
+        69
+      ],
+      "strumType": "down_strum",
+      "expectedDynamic": "normal",
+      "duration": 2.47,
+      "sampleRate": 48000,
+      "rms": 0.094,
+      "dominantFreq": 352.8,
+      "detectedMidi": 65,
+      "detectedNote": "F4",
+      "detectedKey61": 30,
+      "filename": "uku_step_23_chord_f.wav",
+      "timestamp": "2026-12-01T13:38:53.178Z",
+      "savedAt": "2026-12-01T13:38:53.178Z",
+      "file_size_bytes": 237612,
+      "saved_at": "2026-12-01T13:38:53Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_23_chord_f.wav"
+    },
+    {
+      "id": "uku_step_24_chord_g",
+      "instrument": "ukulele",
+      "stepIndex": 23,
+      "category": "chords",
+      "categoryLabel": "Essential Chords (Strums)",
+      "title": "G Major Chord \u2014 Down-Strum",
+      "targetNotes": [
+        {
+          "midi": 62,
+          "name": "D4",
+          "freq": 293.66,
+          "string": 2,
+          "fret": 2,
+          "finger": 1,
+          "clef": "treble"
+        },
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 3,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 1,
+          "fret": 3,
+          "finger": 3,
+          "clef": "treble"
+        },
+        {
+          "midi": 71,
+          "name": "B4",
+          "freq": 493.88,
+          "string": 0,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        0,
+        2,
+        3,
+        2
+      ],
+      "expectedMidis": [
+        62,
+        67,
+        71
+      ],
+      "strumType": "down_strum",
+      "expectedDynamic": "normal",
+      "duration": 2.47,
+      "sampleRate": 48000,
+      "rms": 0.056,
+      "dominantFreq": 385.5,
+      "detectedMidi": 67,
+      "detectedNote": "G4",
+      "detectedKey61": 32,
+      "filename": "uku_step_24_chord_g.wav",
+      "timestamp": "2026-12-01T13:39:15.644Z",
+      "savedAt": "2026-12-01T13:39:15.644Z",
+      "file_size_bytes": 237612,
+      "saved_at": "2026-12-01T13:39:15Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_24_chord_g.wav"
+    },
+    {
+      "id": "uku_step_25_chord_g7",
+      "instrument": "ukulele",
+      "stepIndex": 24,
+      "category": "chords",
+      "categoryLabel": "Essential Chords (Strums)",
+      "title": "G7 Chord \u2014 Up-Strum (A \u2192 G)",
+      "targetNotes": [
+        {
+          "midi": 62,
+          "name": "D4",
+          "freq": 293.66,
+          "string": 2,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        },
+        {
+          "midi": 65,
+          "name": "F4",
+          "freq": 349.23,
+          "string": 1,
+          "fret": 1,
+          "finger": 1,
+          "clef": "treble"
+        },
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 3,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 71,
+          "name": "B4",
+          "freq": 493.88,
+          "string": 0,
+          "fret": 2,
+          "finger": 3,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        0,
+        2,
+        1,
+        2
+      ],
+      "expectedMidis": [
+        62,
+        65,
+        67,
+        71
+      ],
+      "strumType": "up_strum",
+      "expectedDynamic": "normal",
+      "duration": 2.47,
+      "sampleRate": 48000,
+      "rms": 0.049,
+      "dominantFreq": 362.4,
+      "detectedMidi": 66,
+      "detectedNote": "F#4",
+      "detectedKey61": 31,
+      "filename": "uku_step_25_chord_g7.wav",
+      "timestamp": "2026-12-01T13:40:19.525Z",
+      "savedAt": "2026-12-01T13:40:19.525Z",
+      "file_size_bytes": 237612,
+      "saved_at": "2026-12-01T13:40:19Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_25_chord_g7.wav"
+    },
+    {
+      "id": "uku_step_26_chord_dm",
+      "instrument": "ukulele",
+      "stepIndex": 25,
+      "category": "chords",
+      "categoryLabel": "Essential Chords (Strums)",
+      "title": "D Minor Chord \u2014 Down-Strum",
+      "targetNotes": [
+        {
+          "midi": 62,
+          "name": "D4",
+          "freq": 293.66,
+          "string": 2,
+          "fret": 2,
+          "finger": 3,
+          "clef": "treble"
+        },
+        {
+          "midi": 65,
+          "name": "F4",
+          "freq": 349.23,
+          "string": 1,
+          "fret": 1,
+          "finger": 1,
+          "clef": "treble"
+        },
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 3,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        },
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 0,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        2,
+        2,
+        1,
+        0
+      ],
+      "expectedMidis": [
+        62,
+        65,
+        69
+      ],
+      "strumType": "down_strum",
+      "expectedDynamic": "normal",
+      "duration": 2.47,
+      "sampleRate": 48000,
+      "rms": 0.095,
+      "dominantFreq": 354.8,
+      "detectedMidi": 65,
+      "detectedNote": "F4",
+      "detectedKey61": 30,
+      "filename": "uku_step_26_chord_dm.wav",
+      "timestamp": "2026-12-01T13:40:49.858Z",
+      "savedAt": "2026-12-01T13:40:49.858Z",
+      "file_size_bytes": 237612,
+      "saved_at": "2026-12-01T13:40:49Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_26_chord_dm.wav"
+    },
+    {
+      "id": "uku_step_27_chord_em",
+      "instrument": "ukulele",
+      "stepIndex": 26,
+      "category": "chords",
+      "categoryLabel": "Essential Chords (Strums)",
+      "title": "E Minor Chord \u2014 Slow Arpeggio Roll",
+      "targetNotes": [
+        {
+          "midi": 64,
+          "name": "E4",
+          "freq": 329.63,
+          "string": 2,
+          "fret": 4,
+          "finger": 3,
+          "clef": "treble"
+        },
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 3,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        },
+        {
+          "midi": 67,
+          "name": "G4",
+          "freq": 392,
+          "string": 1,
+          "fret": 3,
+          "finger": 2,
+          "clef": "treble"
+        },
+        {
+          "midi": 71,
+          "name": "B4",
+          "freq": 493.88,
+          "string": 0,
+          "fret": 2,
+          "finger": 1,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        0,
+        4,
+        3,
+        2
+      ],
+      "expectedMidis": [
+        64,
+        67,
+        71
+      ],
+      "strumType": "arpeggio",
+      "expectedDynamic": "normal",
+      "duration": 2.56,
+      "sampleRate": 48000,
+      "rms": 0.037,
+      "dominantFreq": 339.1,
+      "detectedMidi": 64,
+      "detectedNote": "E4",
+      "detectedKey61": 29,
+      "filename": "uku_step_27_chord_em.wav",
+      "timestamp": "2026-12-01T13:43:29.874Z",
+      "savedAt": "2026-12-01T13:43:29.874Z",
+      "file_size_bytes": 245804,
+      "saved_at": "2026-12-01T13:43:29Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_27_chord_em.wav"
+    },
+    {
+      "id": "uku_step_28_chord_d",
+      "instrument": "ukulele",
+      "stepIndex": 27,
+      "category": "chords",
+      "categoryLabel": "Essential Chords (Strums)",
+      "title": "D Major Chord \u2014 Down-Strum",
+      "targetNotes": [
+        {
+          "midi": 62,
+          "name": "D4",
+          "freq": 293.66,
+          "string": 2,
+          "fret": 2,
+          "finger": 2,
+          "clef": "treble"
+        },
+        {
+          "midi": 66,
+          "name": "F#4",
+          "freq": 369.99,
+          "string": 1,
+          "fret": 2,
+          "finger": 3,
+          "clef": "treble"
+        },
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 3,
+          "fret": 2,
+          "finger": 1,
+          "clef": "treble"
+        },
+        {
+          "midi": 69,
+          "name": "A4",
+          "freq": 440,
+          "string": 0,
+          "fret": 0,
+          "finger": 0,
+          "clef": "treble"
+        }
+      ],
+      "targetFrets": [
+        2,
+        2,
+        2,
+        0
+      ],
+      "expectedMidis": [
+        62,
+        66,
+        69
+      ],
+      "strumType": "down_strum",
+      "expectedDynamic": "normal",
+      "duration": 2.47,
+      "sampleRate": 48000,
+      "rms": 0.095,
+      "dominantFreq": 365.3,
+      "detectedMidi": 66,
+      "detectedNote": "F#4",
+      "detectedKey61": 31,
+      "filename": "uku_step_28_chord_d.wav",
+      "timestamp": "2026-12-01T13:44:02.107Z",
+      "savedAt": "2026-12-01T13:44:02.107Z",
+      "file_size_bytes": 237612,
+      "saved_at": "2026-12-01T13:44:02Z",
+      "audio_url": "/audio_dataset/ukulele/samples/uku_step_28_chord_d.wav"
+    }
+  ],
+  "updated_at": "2026-12-01T13:44:02Z"
+}

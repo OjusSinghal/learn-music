@@ -85,13 +85,14 @@ Read [DSP & Calibration Reference](./references/dsp-and-calibration.md) before m
   python3 /Users/ojus/official/piano-app/scripts/calibrate_and_benchmark.py
   ```
   Targets: Recall `100.0%`, Polyphonic F1 (`steps 23–28`) `>= 96%` (`100.0%`, `6/6`), Overall LOOCV F1 `>= 94%` (`94.74%`).
-- **Ukulele** (`js/audio/ukulele_detector.js` ↔ `scripts/calibrate_ukulele.py`):
+- **Ukulele** (`js/audio/ukulele_detector.js` ↔ `scripts/calibrate_ukulele.py`, `version: "2.0.0-ukulele-calibrated"`, `calibrated: true` from `28` recorded WAVs in `audio_dataset/ukulele/samples/`):
   ```bash
+  # Calibrate & benchmark on recorded WAVs in audio_dataset/ukulele/samples/:
+  python3 /Users/ojus/official/piano-app/scripts/calibrate_ukulele.py --real-wavs
+  # Or run out-of-distribution synthetic nylon benchmark:
   python3 /Users/ojus/official/piano-app/scripts/calibrate_ukulele.py --synthetic-benchmark
-  # Or on recorded WAVs in audio_dataset/ukulele/samples/:
-  python3 /Users/ojus/official/piano-app/scripts/calibrate_ukulele.py
   ```
-  Targets: Recall `>= 95%` (`100.0%`), Blind LOOCV F1 `>= 95%` (`97.09%`), Chords/Dyads F1 `>= 92%` (`96.88%`), Hybrid F1 `100.0%`, Silence FP `0`, Tuner MAE `< 2¢` (`0.82¢`).
+  Targets & Verified Results: Real WAVs Blind LOOCV & Hybrid `97.96%` F1 (`27/28` exact all steps; **`100.00%` / `27/27`** across all strummed steps excluding slow `1.07 s` broken-arpeggio `step 27`), Real Single-Note LOOCV `14/14 (100.0%)`, Real Precision `100.0%`, `0` Octave Errors; OOD Synthetic Blind LOOCV & Hybrid **`100.00%` (`28/28` exact, `8/8` unified chords, `0.94¢` Tuner MAE)**; Silence FP `0`.
 
 ### 3. Modifying Curricula, Arranger, UI, Headphone Backing, or Gameplay
 Read [Architecture, Schemas & API Reference](./references/architecture-and-formats.md) (and `docs/CURRICULUM_RESEARCH.md` / `docs/UKULELE_CURRICULUM.md`) before editing schemas, `GameEngine`, `NoteEvaluator`, `YousicianRenderer`, `UkuleleTabRenderer`, `UkuleleFretboard`, `ProgressManager`, or `PianoApp`.

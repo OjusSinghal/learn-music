@@ -49,6 +49,7 @@ object AcousticCalibrator {
         val p = 2.0 * PI * n / (WIN_SIZE - 1)
         0.35875 - 0.48829 * cos(p) + 0.14128 * cos(2.0 * p) - 0.01168 * cos(3.0 * p)
     }
+    private val bhWindowPowerNorm = bhWindow.sumOf { it * it }.let { if (it > 1e-9) it else WIN_SIZE.toDouble() }
 
     private val bitRev = IntArray(FFT_SIZE).also { rev ->
         val bits = 13 // log2(8192)
@@ -304,6 +305,17 @@ object AcousticCalibrator {
         return clean
     }
 
+    private fun computeWinRms(samples: DoubleArray, start: Int): Double {
+        val available = min(WIN_SIZE, samples.size - start)
+        if (available <= 0) return 0.0
+        var sumSq = 0.0
+        for (i in 0 until available) {
+            val xw = samples[start + i] * bhWindow[i]
+            sumSq += xw * xw
+        }
+        return sqrt(sumSq / bhWindowPowerNorm)
+    }
+
     private fun extractAnchorTemplate(
         wav: WavData,
         midi: Int,
@@ -312,27 +324,35 @@ object AcousticCalibrator {
         isUkulele: Boolean
     ): AnchorResult? {
         if (wav.samples.size < WIN_SIZE) return null
-        val frames = mutableListOf<Pair<Double, Int>>()
+        val frames = mutableListOf<Triple<Double, Double, Int>>()
         var start = 0
         while (start + WIN_SIZE <= wav.samples.size) {
-            frames.add(computeRms(wav.samples, start, WIN_SIZE) to start)
+            val rr = computeRms(wav.samples, start, WIN_SIZE)
+            val wr = if (isUkulele) computeWinRms(wav.samples, start) else rr
+            frames.add(Triple(wr, rr, start))
             start += HOP_SIZE
         }
         if (frames.isEmpty()) return null
 
-        val peakRms = frames.maxOf { it.first }
+        val validFrames = if (isUkulele) {
+            frames.filter { it.first >= it.second * 0.78 }.ifEmpty { frames }
+        } else {
+            frames
+        }
+        val peakRms = validFrames.maxOf { it.first }
         if (peakRms < 1e-4) return null
 
         val activeFrames = if (isUkulele) {
-            val above = frames.filter { it.first >= peakRms * 0.40 }
+            val above = validFrames.filter { it.first >= peakRms * 0.38 }
             when {
-                above.size > 2 -> above.drop(1).take(8)
+                above.size > 4 -> above.drop(2).take(8)
+                above.size > 2 -> above.drop(1).take(7)
                 above.isNotEmpty() -> above.take(6)
-                else -> frames.sortedByDescending { it.first }.take(4)
+                else -> validFrames.sortedByDescending { it.first }.take(4)
             }
         } else {
-            val above = frames.filter { it.first >= peakRms * 0.45 }.take(8)
-            if (above.isNotEmpty()) above else frames.sortedByDescending { it.first }.take(4)
+            val above = validFrames.filter { it.first >= peakRms * 0.45 }.take(8)
+            if (above.isNotEmpty()) above else validFrames.sortedByDescending { it.first }.take(4)
         }
 
         val hpfHz = when {
@@ -342,7 +362,7 @@ object AcousticCalibrator {
         }
         val maxFreqHz = if (isUkulele) 8200.0 else 11000.0
         val avgSpec = DoubleArray(HALF_FFT + 1)
-        for ((_, frameStart) in activeFrames) {
+        for ((_, _, frameStart) in activeFrames) {
             val mag = rfftMagnitude(wav.samples, frameStart)
             val clean = subtractNoiseSpectrum(mag, wav.sampleRate, silence, hpfHz, maxFreqHz)
             for (k in avgSpec.indices) {
@@ -360,18 +380,43 @@ object AcousticCalibrator {
         val f0Ideal = midiToFreq(midi)
         val binHz = wav.sampleRate.toDouble() / FFT_SIZE
 
-        // Grid search string inharmonicity B
-        val bSteps = if (isUkulele) 15 else 13
-        var bestB = if (!isUkulele && midi < 60) 0.00020 else 0.00012
-        var bestScore = -1.0
-        val loCents = if (isUkulele) -26.0 else -22.0
-        val hiCents = if (isUkulele) 32.0 else 22.0
+        // For Ukulele, measure actual steady f0 first so string tuning offsets (+/-25c) don't bias B
+        var f0Anchor = f0Ideal
+        if (isUkulele) {
+            val k1Lo = max(2, floor(f0Ideal * 2.0.pow(-38.0 / 1200.0) / binHz).toInt())
+            val k1Hi = min(avgSpec.size - 2, ceil(f0Ideal * 2.0.pow(42.0 / 1200.0) / binHz).toInt())
+            var bestK1 = -1
+            var bestV1 = 0.0
+            for (k in k1Lo..k1Hi) {
+                if (avgSpec[k] >= avgSpec[k - 1] && avgSpec[k] >= avgSpec[k + 1] && avgSpec[k] > bestV1) {
+                    bestV1 = avgSpec[k]
+                    bestK1 = k
+                }
+            }
+            if (bestK1 > 0 && bestV1 > 0.05 * maxAvg) {
+                val s0 = avgSpec[bestK1 - 1]
+                val s1 = avgSpec[bestK1]
+                val s2 = avgSpec[bestK1 + 1]
+                val denom = s0 - 2.0 * s1 + s2
+                val delta = if (abs(denom) > 1e-9) (0.5 * (s0 - s2) / denom).coerceIn(-0.5, 0.5) else 0.0
+                f0Anchor = (bestK1 + delta) * binHz
+            }
+        }
 
-        for (bIdx in 0 until bSteps) {
+        // Grid search string inharmonicity B
+        val bStart = if (isUkulele) 1 else 0
+        val bEnd = if (isUkulele) 11 else 12
+        var bestB = if (!isUkulele && midi < 60) 0.00020 else 0.00014
+        var bestScore = -1.0
+        val loCents = if (isUkulele) -22.0 else -22.0
+        val hiCents = if (isUkulele) 24.0 else 22.0
+
+        for (bIdx in bStart..bEnd) {
             val candB = bIdx * 0.00005
             var score = 0.0
-            for (h in 1..numHarmonics) {
-                val fh = h * f0Ideal * sqrt(1.0 + candB * h * h)
+            val hStart = if (isUkulele) 2 else 1
+            for (h in hStart..numHarmonics) {
+                val fh = h * f0Anchor * sqrt(1.0 + candB * h * h)
                 if (fh > maxFreqHz || fh > wav.sampleRate * 0.45) break
                 val kCenter = fh / binHz
                 val kLo = max(2, floor(fh * 2.0.pow(loCents / 1200.0) / binHz).toInt())
@@ -379,7 +424,7 @@ object AcousticCalibrator {
                 var bestPk = 0.0
                 for (k in kLo..kHi) {
                     if (avgSpec[k] >= avgSpec[k - 1] && avgSpec[k] >= avgSpec[k + 1]) {
-                        val distPen = max(0.7, 1.0 - 0.08 * abs(k - kCenter))
+                        val distPen = if (isUkulele) max(0.5, 1.0 - 0.14 * abs(k - kCenter)) else max(0.7, 1.0 - 0.08 * abs(k - kCenter))
                         val v = avgSpec[k] * distPen
                         if (v > bestPk) bestPk = v
                     }
@@ -396,10 +441,10 @@ object AcousticCalibrator {
         val weights = DoubleArray(numHarmonics)
         val centsSamples = mutableListOf<Double>()
         val wLoCents = if (isUkulele) -28.0 else -26.0
-        val wHiCents = if (isUkulele) 36.0 else 26.0
+        val wHiCents = if (isUkulele) 32.0 else 26.0
 
         for (h in 1..numHarmonics) {
-            val fh = h * f0Ideal * sqrt(1.0 + bestB * h * h)
+            val fh = h * f0Anchor * sqrt(1.0 + bestB * h * h)
             if (fh > maxFreqHz || fh > wav.sampleRate * 0.45) continue
             val kLo = max(2, floor(fh * 2.0.pow(wLoCents / 1200.0) / binHz).toInt())
             val kHi = min(avgSpec.size - 2, ceil(fh * 2.0.pow(wHiCents / 1200.0) / binHz).toInt())
@@ -421,8 +466,11 @@ object AcousticCalibrator {
                 } else 0.0
                 val refinedFreq = (bestK + delta) * binHz
                 weights[h - 1] = max(0.0, s1 - 0.25 * (s0 - s2) * delta)
-                val maxHForCents = if (isUkulele) 2 else 3
-                if (h <= maxHForCents && weights[h - 1] > 0.15 * maxAvg) {
+                if (isUkulele) {
+                    if (h == 1 && weights[0] > 0.10 * maxAvg) {
+                        centsSamples.add(1200.0 * (ln(refinedFreq / f0Ideal) / ln(2.0)))
+                    }
+                } else if (h <= 3 && weights[h - 1] > 0.15 * maxAvg) {
                     centsSamples.add(1200.0 * (ln(refinedFreq / fh) / ln(2.0)))
                 }
             }
@@ -737,7 +785,7 @@ object AcousticCalibrator {
             )
 
         return JSONObject()
-            .put("version", "1.1.0-android-ukulele-calibrated")
+            .put("version", "2.0.0-android-ukulele-calibrated")
             .put("calibrated", true)
             .put("generatedAt", Instant.now().toString())
             .put(
@@ -759,8 +807,9 @@ object AcousticCalibrator {
                     .put("hopSize", HOP_SIZE)
                     .put("numHarmonics", UKU_HARMONICS)
                     .put("calibrationSampleRate", calSampleRate)
-                    .put("strumWindowMs", 98)
+                    .put("strumWindowMs", 122)
                     .put("pluckFlatnessGate", 0.44)
+                    .put("windowEdgeRatioGate", 0.70)
             )
             .put(
                 "silenceProfile",

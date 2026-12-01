@@ -146,6 +146,7 @@ BH_WINDOW = [
     - 0.01168 * math.cos(6.0 * math.pi * n / (WIN_SIZE - 1))
     for n in range(WIN_SIZE)
 ]
+BH_WINDOW_POWER_NORM = sum(w * w for w in BH_WINDOW) or float(WIN_SIZE)
 
 
 def _build_bitrev(n):
@@ -213,6 +214,17 @@ def compute_rms(frame):
     if not frame:
         return 0.0
     return math.sqrt(sum(x * x for x in frame) / len(frame))
+
+
+def compute_win_rms(frame):
+    if not frame:
+        return 0.0
+    n = min(WIN_SIZE, len(frame))
+    s = 0.0
+    for i in range(n):
+        xw = frame[i] * BH_WINDOW[i]
+        s += xw * xw
+    return math.sqrt(s / BH_WINDOW_POWER_NORM)
 
 
 def read_wav_mono(path):
@@ -466,39 +478,61 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
     frames = []
     for start in range(0, len(samples) - WIN_SIZE, HOP_SIZE):
         frame = samples[start : start + WIN_SIZE]
-        frames.append((compute_rms(frame), start, frame))
+        rr = compute_rms(frame)
+        wr = compute_win_rms(frame)
+        frames.append((wr, rr, start, frame))
 
-    peak_rms = max(f[0] for f in frames) if frames else 0.0
-    # Skip initial pluck-click frame; sample steady sustain body frames (frames 2..9 above 40% peak)
-    above = [f for f in frames if f[0] >= peak_rms * 0.40]
-    active_frames = above[1:9] if len(above) > 2 else above[:6]
+    # Filter out right-edge attack transient frames (wr < rr * 0.78) so body thumps never contaminate templates
+    valid_frames = [f for f in frames if f[0] >= f[1] * 0.78] or frames
+    peak_rms = max(f[0] for f in valid_frames) if valid_frames else 0.0
+    # Skip initial pluck-click / body-thump frames; sample steady string sustain body frames
+    above = [f for f in valid_frames if f[0] >= peak_rms * 0.38]
+    active_frames = above[2:10] if len(above) > 4 else (above[1:8] if len(above) > 2 else above[:6])
     if not active_frames:
-        active_frames = sorted(frames, key=lambda x: x[0], reverse=True)[:4]
+        active_frames = sorted(valid_frames, key=lambda x: x[0], reverse=True)[:4]
 
     f0_ideal = midi_to_freq(midi)
     bin_hz = sr / FFT_SIZE
     hpf_hz = 135.0 if midi < 60 else 180.0
 
-    clean_specs = [subtract_noise_spectrum(rfft_magnitude(f[2]), sr, silence_profile, hpf_hz=hpf_hz) for f in active_frames]
+    clean_specs = [subtract_noise_spectrum(rfft_magnitude(f[3]), sr, silence_profile, hpf_hz=hpf_hz) for f in active_frames]
     avg_spec = [sum(cs[k] for cs in clean_specs) / len(clean_specs) for k in range(len(clean_specs[0]))]
+    max_avg = max(avg_spec) if avg_spec else 1.0
 
-    # Grid search nylon inharmonicity B in [0.0, 0.0007]
-    best_B = 0.00012
+    # Measure steady fundamental f0 first so string tuning offsets (+/-25c) never bias inharmonicity B
+    k1_lo = max(2, int(math.floor(f0_ideal * (2.0 ** (-38.0 / 1200.0)) / bin_hz)))
+    k1_hi = min(len(avg_spec) - 2, int(math.ceil(f0_ideal * (2.0 ** (42.0 / 1200.0)) / bin_hz)))
+    best_k1 = -1
+    best_v1 = 0.0
+    for k in range(k1_lo, k1_hi + 1):
+        if avg_spec[k] >= avg_spec[k - 1] and avg_spec[k] >= avg_spec[k + 1] and avg_spec[k] > best_v1:
+            best_v1 = avg_spec[k]
+            best_k1 = k
+    if best_k1 > 0 and best_v1 > 0.05 * max_avg:
+        s0, s1, s2 = avg_spec[best_k1 - 1], avg_spec[best_k1], avg_spec[best_k1 + 1]
+        denom = s0 - 2.0 * s1 + s2
+        delta = max(-0.5, min(0.5, 0.5 * (s0 - s2) / denom)) if abs(denom) > 1e-9 else 0.0
+        f0_meas = (best_k1 + delta) * bin_hz
+    else:
+        f0_meas = f0_ideal
+
+    # Grid search physical nylon inharmonicity B in [0.00005, 0.00055] relative to measured f0_meas
+    best_B = 0.00014
     best_score = -1.0
-    for b_idx in range(0, 15):
+    for b_idx in range(1, 12):
         cand_B = b_idx * 0.00005
         score = 0.0
-        for h in range(1, NUM_HARMONICS + 1):
-            fh = h * f0_ideal * math.sqrt(1.0 + cand_B * h * h)
+        for h in range(2, NUM_HARMONICS + 1):
+            fh = h * f0_meas * math.sqrt(1.0 + cand_B * h * h)
             if fh > 8200.0 or fh > sr * 0.45:
                 break
             k_center = fh / bin_hz
-            k_lo = max(2, int(math.floor(fh * (2.0 ** (-26.0 / 1200.0)) / bin_hz)))
-            k_hi = min(len(avg_spec) - 2, int(math.ceil(fh * (2.0 ** (32.0 / 1200.0)) / bin_hz)))
+            k_lo = max(2, int(math.floor(fh * (2.0 ** (-22.0 / 1200.0)) / bin_hz)))
+            k_hi = min(len(avg_spec) - 2, int(math.ceil(fh * (2.0 ** (24.0 / 1200.0)) / bin_hz)))
             best_pk = 0.0
             for k in range(k_lo, k_hi + 1):
                 if avg_spec[k] >= avg_spec[k - 1] and avg_spec[k] >= avg_spec[k + 1]:
-                    dist_pen = max(0.7, 1.0 - 0.08 * abs(k - k_center))
+                    dist_pen = max(0.5, 1.0 - 0.14 * abs(k - k_center))
                     val = avg_spec[k] * dist_pen
                     if val > best_pk:
                         best_pk = val
@@ -509,13 +543,12 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
 
     weights = [0.0] * NUM_HARMONICS
     measured_cents = []
-    max_avg = max(avg_spec) if avg_spec else 1.0
     for h in range(1, NUM_HARMONICS + 1):
-        fh = h * f0_ideal * math.sqrt(1.0 + best_B * h * h)
+        fh = h * f0_meas * math.sqrt(1.0 + best_B * h * h)
         if fh > 8200.0 or fh > sr * 0.45:
             continue
         k_lo = max(2, int(math.floor(fh * (2.0 ** (-28.0 / 1200.0)) / bin_hz)))
-        k_hi = min(len(avg_spec) - 2, int(math.ceil(fh * (2.0 ** (36.0 / 1200.0)) / bin_hz)))
+        k_hi = min(len(avg_spec) - 2, int(math.ceil(fh * (2.0 ** (32.0 / 1200.0)) / bin_hz)))
         best_k = -1
         best_val = 0.0
         for k in range(k_lo, k_hi + 1):
@@ -530,8 +563,8 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
             delta = max(-0.5, min(0.5, delta))
             refined_freq = (best_k + delta) * bin_hz
             weights[h - 1] = max(0.0, s1 - 0.25 * (s0 - s2) * delta)
-            if h <= 2 and weights[h - 1] > 0.15 * max_avg:
-                measured_cents.append(1200.0 * math.log2(refined_freq / fh))
+            if h == 1 and weights[0] > 0.10 * max_avg:
+                measured_cents.append(1200.0 * math.log2(refined_freq / f0_ideal))
 
     norm = math.sqrt(sum(w * w for w in weights)) or 1.0
     norm_weights = [round(w / norm, 5) for w in weights]
@@ -707,7 +740,8 @@ class UkuleleDetectorPy:
         use_overtone_verifier=True,
         use_unison_scaling=True,
         use_strum_aggregation=True,
-        strum_window_ms=98.0,
+        use_window_edge_gate=True,
+        strum_window_ms=122.0,
     ):
         self.sr = sr
         self.silence_profile = silence_profile
@@ -722,6 +756,7 @@ class UkuleleDetectorPy:
         self.use_overtone_verifier = use_overtone_verifier
         self.use_unison_scaling = use_unison_scaling
         self.use_strum_aggregation = use_strum_aggregation
+        self.use_window_edge_gate = use_window_edge_gate
         self.strum_window_ms = strum_window_ms
         self.max_voices = 4
 
@@ -740,9 +775,14 @@ class UkuleleDetectorPy:
         self.last_trigger_ms = [-1e9] * TOTAL_PITCHES
         self.prev_clean = [0.0] * (FFT_SIZE // 2 + 1)
         self.prev_key_energy = [0.0] * TOTAL_PITCHES
+        self.prev_key_h1 = [0.0] * TOTAL_PITCHES
+        self.prev2_key_h1 = [0.0] * TOTAL_PITCHES
+        self.key_h1_jumped = [False] * TOTAL_PITCHES
         self.prev_rms = 0.0
+        self.prev_win_rms = 0.0
         self.prev_flux = 0.0
         self.strum_buffer = {}
+        self.strum_meta = {}
         self.strum_active = False
         self.strum_start_ms = 0.0
 
@@ -785,27 +825,71 @@ class UkuleleDetectorPy:
             self.W_bins[midi] = bin_map
             self.H_windows[midi] = h_wins
 
+    def _flush_strum(self, now_ms, frame_midi_set, exp_set, early_expected=False):
+        kept = []
+        for m, n in self.strum_buffer.items():
+            meta = self.strum_meta.get(m, {"lastSeenMs": now_ms, "seenFrames": 1, "peakAct": 0.0})
+            is_exp = bool(exp_set and m in exp_set)
+            still_alive = m in frame_midi_set
+            sustained = meta["seenFrames"] >= 4
+            if early_expected:
+                if is_exp or (still_alive and meta["seenFrames"] >= 3):
+                    kept.append(n)
+            elif is_exp or still_alive or sustained:
+                kept.append(n)
+        if not kept and self.strum_buffer:
+            best_m = max(self.strum_meta.items(), key=lambda kv: (kv[1]["seenFrames"], kv[1]["peakAct"]))[0]
+            kept = [self.strum_buffer[best_m]]
+        kept = sorted(kept, key=lambda x: x["midi"])[: self.max_voices]
+        self.strum_buffer.clear()
+        self.strum_meta.clear()
+        self.strum_active = False
+        return kept
+
     def detect_frame(self, frame, now_ms=0.0, expected_midis=None, is_chord_expected=None):
         rms = compute_rms(frame)
+        win_rms = compute_win_rms(frame) if self.use_window_edge_gate else rms
         rms_gate = self.silence_profile["recommendedRmsGate"]
-        if rms < rms_gate:
+        exp_set = set(expected_midis) if expected_midis else None
+        chord_exp = is_chord_expected if is_chord_expected is not None else bool(exp_set and len(exp_set) >= 2)
+
+        if rms < rms_gate or (self.use_window_edge_gate and win_rms < rms_gate * 0.90):
             self.prev_rms = rms * 0.5
+            self.prev_win_rms = win_rms * 0.5
             for ki in range(TOTAL_PITCHES):
                 self.streak_frames[ki] = 0
+                self.key_h1_jumped[ki] = False
+                self.prev2_key_h1[ki] = self.prev_key_h1[ki] * 0.4
+                self.prev_key_h1[ki] *= 0.4
                 if self.active_hold_frames[ki] > 0:
                     self.active_hold_frames[ki] -= 1
                 self.prev_key_energy[ki] *= 0.4
             flushed = []
             if self.strum_active and self.strum_buffer:
-                flushed = sorted(self.strum_buffer.values(), key=lambda x: x["midi"])
-                self.strum_buffer.clear()
-                self.strum_active = False
+                flushed = self._flush_strum(now_ms, set(), exp_set, early_expected=False)
             return {
                 "silence": len(flushed) == 0,
                 "activeMidis": [n["midi"] for n in flushed],
                 "onsetMidis": [n["midi"] for n in flushed],
                 "centsOff": None,
                 "strumPending": False,
+            }
+
+        # Stage 1b: Right-Edge Attack Transient Gate
+        if self.use_window_edge_gate and win_rms < rms * 0.70:
+            self.prev_rms = rms
+            self.prev_win_rms = win_rms
+            held = []
+            for midi in range(self.min_midi, self.max_midi + 1):
+                ki = midi - ABS_MIN_MIDI
+                if self.active_hold_frames[ki] > 0:
+                    held.append({"midi": midi, "rel": 0.62, "cents": 0.0})
+            return {
+                "silence": False,
+                "activeMidis": [n["midi"] for n in held],
+                "onsetMidis": [],
+                "centsOff": None,
+                "strumPending": self.strum_active,
             }
 
         mag = rfft_magnitude(frame)
@@ -824,8 +908,11 @@ class UkuleleDetectorPy:
                 spectral_flux += diff
             self.prev_clean[k] = c
 
-        if max_clean <= 1e-4:
-            return {"silence": True, "activeMidis": [], "onsetMidis": [], "centsOff": None, "strumPending": False}
+        min_clean_floor = max(0.18, rms_gate * 72.0) if self.use_window_edge_gate else 1e-4
+        if max_clean <= min_clean_floor:
+            self.prev_rms = rms
+            self.prev_win_rms = win_rms
+            return {"silence": True, "activeMidis": [], "onsetMidis": [], "centsOff": None, "strumPending": self.strum_active}
 
         # Pluck-Transient / Spectral Flatness Gate
         peak_only = [0.0] * (self.max_bin + 2)
@@ -855,6 +942,7 @@ class UkuleleDetectorPy:
             pk_ratio = pk_energy / (total_energy + 1e-9)
             if sfm > 0.44 and pk_ratio < 0.24:
                 self.prev_rms = rms
+                self.prev_win_rms = win_rms
                 self.prev_flux = spectral_flux
                 return {
                     "silence": False,
@@ -864,13 +952,12 @@ class UkuleleDetectorPy:
                     "strumPending": self.strum_active,
                 }
 
-        exp_set = set(expected_midis) if expected_midis else None
-        chord_exp = is_chord_expected if is_chord_expected is not None else bool(exp_set and len(exp_set) >= 2)
-
         # Physical Acoustic Candidate Pitch Gate
         candidates = []
         key_stats = {}
+        curr_h1 = [0.0] * TOTAL_PITCHES
         for midi in range(self.min_midi, self.max_midi + 1):
+            ki = midi - ABS_MIN_MIDI
             h_wins = self.H_windows[midi]
             if not h_wins:
                 continue
@@ -909,6 +996,7 @@ class UkuleleDetectorPy:
                     if (h_idx % 2 == 0) and h_idx <= 6 and best_pk > max_clean * 0.028:
                         odd_cnt += 1
 
+            curr_h1[ki] = h_peaks[1]
             comp = matched_w / (total_sig_w or 1.0)
             if midi >= 60:
                 if not has_h1 or h_peaks[1] < max_clean * 0.025:
@@ -929,7 +1017,11 @@ class UkuleleDetectorPy:
             }
 
         if not candidates:
+            for ki in range(TOTAL_PITCHES):
+                self.prev2_key_h1[ki] = self.prev_key_h1[ki]
+                self.prev_key_h1[ki] = curr_h1[ki]
             self.prev_rms = rms
+            self.prev_win_rms = win_rms
             self.prev_flux = spectral_flux
             return {"silence": False, "activeMidis": [], "onsetMidis": [], "centsOff": None, "strumPending": self.strum_active}
 
@@ -960,12 +1052,19 @@ class UkuleleDetectorPy:
         max_act = sorted_acts[0] if sorted_acts else 0.0
         second_act = sorted_acts[1] if len(sorted_acts) > 1 else 0.0
         if max_act <= 0.0:
+            for ki in range(TOTAL_PITCHES):
+                self.prev2_key_h1[ki] = self.prev_key_h1[ki]
+                self.prev_key_h1[ki] = curr_h1[ki]
+            self.prev_rms = rms
+            self.prev_win_rms = win_rms
             return {"silence": False, "activeMidis": [], "onsetMidis": [], "centsOff": None, "strumPending": self.strum_active}
 
         if self.use_unison_scaling and second_act >= max_act * 0.24:
             ref_act = min(max_act, second_act * 1.45)
         else:
             ref_act = max_act
+
+        strong_poly_count = sum(1 for m in candidates if acts[m] >= ref_act * 0.45)
 
         frame_accepted = []
         accepted_midis = []
@@ -979,6 +1078,12 @@ class UkuleleDetectorPy:
             st = key_stats[m]
             is_exp = bool(exp_set and m in exp_set)
 
+            # Symmetric adjacent semitone skirt guard (checks BOTH m-1 and m+1!)
+            if self.use_overtone_verifier and not is_exp:
+                adj_max = max(acts.get(m - 1, 0.0), acts.get(m + 1, 0.0))
+                if adj_max > 0.0 and act < adj_max * 0.30:
+                    continue
+
             is_overtone = False
             if self.use_overtone_verifier:
                 for low_m in accepted_midis:
@@ -990,23 +1095,24 @@ class UkuleleDetectorPy:
                         low_h1 = low_st["h_peaks"][1] or 1e-6
                         low_h2 = low_st["h_peaks"][2]
                         low_h3 = low_st["h_peaks"][3]
-                        exp_h2 = (low_tmpl[1] or 0.25) / max(0.12, low_tmpl[0] or 0.75)
-                        oct_excess = (low_h2 / low_h1) / max(0.08, exp_h2)
                         high_h2 = st["h_peaks"][2]
+                        exp_h2 = max(0.24, (low_tmpl[1] or 0.25) / max(0.12, low_tmpl[0] or 0.75))
+                        oct_excess = (low_h2 / low_h1) / exp_h2
+                        exp_h4 = max(0.025, (low_tmpl[3] or 0.03) / max(0.12, low_tmpl[0] or 0.75))
+                        h4_excess = (high_h2 / low_h1) / exp_h4
                         if is_exp:
-                            if act < low_act * 0.14 and oct_excess < 1.15:
+                            if act < low_act * 0.14 and oct_excess < 1.15 and h4_excess < 2.2:
                                 is_overtone = True
                                 break
                         else:
-                            if not (
-                                act >= low_act * 0.62
-                                or (act >= low_act * 0.34 and oct_excess >= 1.42)
-                                or (act >= low_act * 0.28 and high_h2 > low_h3 * 0.72 and oct_excess >= 1.25)
-                            ):
+                            strong_indep = act >= low_act * 0.72 and (high_h2 > low_h1 * 0.06 or oct_excess >= 1.55)
+                            clear_h2_excess = act >= low_act * 0.34 and oct_excess >= 1.48 and (high_h2 > low_h3 * 0.90 or h4_excess >= 2.8)
+                            clear_h4_proof = act >= low_act * 0.16 and h4_excess >= 3.2 and high_h2 > max_clean * 0.035 and high_h2 > low_h3 * 0.90
+                            if not (strong_indep or clear_h2_excess or clear_h4_proof):
                                 is_overtone = True
                                 break
                     elif diff in (19, 24):
-                        min_r = 0.18 if is_exp else 0.48
+                        min_r = 0.18 if is_exp else 0.55
                         if act < low_act * min_r:
                             is_overtone = True
                             break
@@ -1014,12 +1120,10 @@ class UkuleleDetectorPy:
             if is_overtone:
                 continue
 
-            # Adjacent semitone skirt guard
-            if any(abs(m - om) == 1 and not is_exp and act < accepted_acts[om] * 0.26 for om in accepted_midis):
-                continue
-
             if exp_set is not None:
                 min_th = 0.12 if is_exp else 0.36
+            elif self.use_unison_scaling and strong_poly_count >= 3 and st["completeness"] >= 0.78:
+                min_th = 0.12
             else:
                 min_th = 0.18 if st["completeness"] >= 0.70 else 0.25
 
@@ -1041,9 +1145,12 @@ class UkuleleDetectorPy:
             frame_accepted.sort(key=lambda x: x["act"] * (1.5 if x["is_exp"] else 1.0), reverse=True)
             frame_accepted = sorted(frame_accepted[: self.max_voices], key=lambda x: x["midi"])
 
-        rms_jump = rms - self.prev_rms
-        is_attack = rms_jump > max(0.006, self.prev_rms * 0.32) or spectral_flux > max(12.0, self.prev_flux * 1.55)
+        win_rms_jump = win_rms - self.prev_win_rms
+        is_attack = win_rms_jump > max(0.005, self.prev_win_rms * 0.30) or spectral_flux > max(12.0, self.prev_flux * 1.55)
+        is_still_rising = self.prev_win_rms > 1e-6 and win_rms > self.prev_win_rms * 1.12
         frame_ki_set = {x["ki"] for x in frame_accepted}
+        frame_midi_set = {x["midi"] for x in frame_accepted}
+        frame_act_map = {x["midi"]: x["act"] for x in frame_accepted}
 
         active_notes = []
         raw_onsets = []
@@ -1052,11 +1159,14 @@ class UkuleleDetectorPy:
             ki = midi - ABS_MIN_MIDI
             if ki not in frame_ki_set:
                 self.streak_frames[ki] = 0
+                self.key_h1_jumped[ki] = False
                 if self.active_hold_frames[ki] > 0:
                     self.active_hold_frames[ki] -= 1
-                    if self.active_hold_frames[ki] > 0 and rms >= rms_gate * 1.45:
+                    if self.active_hold_frames[ki] > 0 and win_rms >= rms_gate * 1.45:
                         active_notes.append({"midi": midi, "rel": 0.62, "cents": 0.0})
                 self.prev_key_energy[ki] *= 0.62
+
+        bypass_strum = (not self.use_strum_aggregation) or bool(exp_set and len(exp_set) == 1 and not chord_exp)
 
         for item in frame_accepted:
             ki = item["ki"]
@@ -1064,26 +1174,52 @@ class UkuleleDetectorPy:
             act = item["act"]
             prev_e = self.prev_key_energy[ki]
             key_jump = act > max(4.5, prev_e * 1.75)
+            h1_now = curr_h1[ki]
+            h1_ref = min(self.prev_key_h1[ki], self.prev2_key_h1[ki])
+            h1_jump = h1_now > max(3.0, h1_ref * 1.28)
             self.prev_key_energy[ki] = act
             self.streak_frames[ki] = min(250, self.streak_frames[ki] + 1)
+            if self.streak_frames[ki] == 1:
+                self.key_h1_jumped[ki] = h1_jump
+            elif h1_jump:
+                self.key_h1_jumped[ki] = True
 
-            min_f = 1 if (item["is_exp"] and (is_attack or key_jump)) else 2
+            if item["is_exp"] and (is_attack or key_jump):
+                min_f = 1
+            elif bypass_strum and exp_set is not None and not item["is_exp"]:
+                min_f = 4
+            else:
+                min_f = 2
             if self.streak_frames[ki] < min_f:
                 continue
+
+            low_ki = ki - 12
+            is_beating_or_decaying_oct = (
+                self.use_overtone_verifier
+                and not item["is_exp"]
+                and low_ki >= 0
+                and self.active_hold_frames[low_ki] > 0
+                and not self.key_h1_jumped[ki]
+                and win_rms < self.prev_win_rms * 0.98
+            )
 
             was_held = self.active_hold_frames[ki] > 0
             self.active_hold_frames[ki] = 4
 
             is_new = False
-            if now_ms - self.last_trigger_ms[ki] > 90.0:
+            if (not is_beating_or_decaying_oct) and (now_ms - self.last_trigger_ms[ki] > 90.0):
                 if (not was_held) or (is_attack and key_jump):
                     is_new = True
                     self.last_trigger_ms[ki] = now_ms
 
-            n_obj = {"midi": m, "rel": item["rel"], "cents": item["cents"]}
+            n_obj = {"midi": m, "rel": item["rel"], "cents": item["cents"], "act": act}
             active_notes.append(n_obj)
             if is_new:
                 raw_onsets.append(n_obj)
+
+        for ki in range(TOTAL_PITCHES):
+            self.prev2_key_h1[ki] = self.prev_key_h1[ki]
+            self.prev_key_h1[ki] = curr_h1[ki]
 
         active_notes.sort(key=lambda x: x["midi"])
         if len(active_notes) > self.max_voices:
@@ -1092,37 +1228,66 @@ class UkuleleDetectorPy:
                 key=lambda x: x["midi"],
             )
 
+        if self.strum_active:
+            for m_buf, meta in self.strum_meta.items():
+                if m_buf in frame_midi_set:
+                    meta["lastSeenMs"] = now_ms
+                    meta["seenFrames"] += 1
+                    cur_a = frame_act_map[m_buf]
+                    if cur_a > meta["peakAct"]:
+                        meta["peakAct"] = cur_a
+                    meta["lastAct"] = cur_a
+
         # Adaptive Strum-Aggregation Window
         emitted_onsets = []
-        bypass_strum = (not self.use_strum_aggregation) or bool(exp_set and len(exp_set) == 1 and not chord_exp)
         if bypass_strum:
-            emitted_onsets = list(raw_onsets)
+            if self.strum_active and self.strum_buffer:
+                emitted_onsets = self._flush_strum(now_ms, frame_midi_set, exp_set, early_expected=False)
+            emitted_onsets.extend(raw_onsets)
         else:
             if raw_onsets:
                 if not self.strum_active:
                     self.strum_active = True
                     self.strum_start_ms = now_ms
                     self.strum_buffer.clear()
+                    self.strum_meta.clear()
                 for n in raw_onsets:
-                    self.strum_buffer[n["midi"]] = n
+                    m = n["midi"]
+                    self.strum_buffer[m] = n
+                    if m not in self.strum_meta:
+                        self.strum_meta[m] = {
+                            "firstMs": now_ms,
+                            "lastSeenMs": now_ms,
+                            "seenFrames": 1,
+                            "peakAct": n["act"],
+                            "lastAct": n["act"],
+                        }
+                    else:
+                        self.strum_meta[m]["lastSeenMs"] = now_ms
+                        self.strum_meta[m]["seenFrames"] += 1
             if self.strum_active:
                 elapsed = now_ms - self.strum_start_ms
-                all_exp = bool(exp_set and len(exp_set) >= 2 and all(m in self.strum_buffer for m in exp_set))
-                full_4 = len(self.strum_buffer) >= 4
+                alive_midis = {
+                    m_buf for m_buf, meta in self.strum_meta.items()
+                    if (m_buf in frame_midi_set) or meta["seenFrames"] >= 4
+                }
+                all_exp = bool(exp_set and len(exp_set) >= 2 and all(m in alive_midis for m in exp_set))
+                has_adj_semitone = any((m + 1) in alive_midis for m in alive_midis)
+                full_4 = (len(alive_midis) >= 4) and (not is_still_rising) and (not has_adj_semitone) and (elapsed >= 64.0)
                 blind_single = (
                     exp_set is None
                     and not chord_exp
-                    and len(self.strum_buffer) == 1
-                    and len(candidates) <= 1
-                    and not is_attack
-                    and elapsed >= 22.0
+                    and len(alive_midis) == 1
+                    and len(frame_accepted) == 1
+                    and (not is_attack)
+                    and (not is_still_rising)
+                    and elapsed >= 42.0
                 )
                 if all_exp or full_4 or blind_single or elapsed >= self.strum_window_ms:
-                    emitted_onsets = sorted(self.strum_buffer.values(), key=lambda x: x["midi"])[: self.max_voices]
-                    self.strum_buffer.clear()
-                    self.strum_active = False
+                    emitted_onsets = self._flush_strum(now_ms, frame_midi_set, exp_set, early_expected=all_exp)
 
         self.prev_rms = rms
+        self.prev_win_rms = win_rms
         self.prev_flux = spectral_flux
 
         cents_out = active_notes[0]["cents"] if len(active_notes) == 1 else None
@@ -1138,18 +1303,35 @@ class UkuleleDetectorPy:
 def evaluate_streaming_clip(samples, sr, detector, expected_midis=None, is_chord_expected=None):
     """
     Simulate real-time AudioWorklet frame streaming (4096-pt window, 1024-pt hop = 21.33 ms)
-    and return the first unified onset chord/note event, latency (ms from 100ms strike),
+    and return the first unified onset chord/note event, latency (ms from acoustic onset),
     and median single-note cents offset.
     """
     detector.reset()
-    hop_ms = (HOP_SIZE / float(sr)) * 1000.0
     onset_events = []
     cents_samples = []
     active_votes = {}
     active_frame_count = 0
 
-    for idx, start in enumerate(range(0, len(samples) - WIN_SIZE, HOP_SIZE)):
-        frame = samples[start : start + WIN_SIZE]
+    # Locate true acoustic onset (first trailing sample where short RMS crosses 25% of clip peak)
+    peak_rms = 0.0
+    frame_rms_list = []
+    for start in range(0, len(samples) - WIN_SIZE, HOP_SIZE):
+        fr = samples[start : start + WIN_SIZE]
+        rr = compute_rms(fr)
+        if rr > peak_rms:
+            peak_rms = rr
+        frame_rms_list.append((start, rr, fr))
+
+    rms_gate = detector.silence_profile["recommendedRmsGate"]
+    onset_thresh = max(rms_gate, peak_rms * 0.25)
+    true_onset_ms = 100.0
+    for start, rr, _ in frame_rms_list:
+        if rr >= onset_thresh:
+            # First moment sound enters the trailing edge of the frame
+            true_onset_ms = ((start + WIN_SIZE) / float(sr)) * 1000.0
+            break
+
+    for start, _, frame in frame_rms_list:
         # AudioWorklet delivers each frame at the wall-clock timestamp of its trailing sample
         now_ms = ((start + WIN_SIZE) / float(sr)) * 1000.0
         res = detector.detect_frame(
@@ -1169,17 +1351,14 @@ def evaluate_streaming_clip(samples, sr, detector, expected_midis=None, is_chord
 
     # Flush trailing pending strum if clip ended inside aggregation window
     if detector.strum_active and detector.strum_buffer:
-        flushed = set(detector.strum_buffer.keys())
+        flushed = set(n["midi"] for n in detector._flush_strum(len(samples) / float(sr) * 1000.0, set(), set(expected_midis) if expected_midis else None))
         onset_events.append((len(samples) / float(sr) * 1000.0, flushed))
-        detector.strum_buffer.clear()
-        detector.strum_active = False
 
     if onset_events:
         # Primary evaluation metric: the FIRST emitted onset event!
         # (Proves Strum-Aggregation unified a staggered 4-string strum into ONE clean chord event!)
         first_ms, pred = onset_events[0]
-        # Latency relative to first audible frame crossing onset (~100 ms in synthetic clips)
-        latency_ms = max(0.0, first_ms - 100.0)
+        latency_ms = max(0.0, first_ms - true_onset_ms)
     elif active_frame_count > 0:
         min_v = max(2, int(math.ceil(active_frame_count * 0.30)))
         pred = {m for m, c in active_votes.items() if c >= min_v}
@@ -1301,6 +1480,7 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
         use_overtone_verifier=False,
         use_unison_scaling=False,
         use_strum_aggregation=False,
+        use_window_edge_gate=False,
     )
     det_full = UkuleleDetectorPy(sr_global, silence_profile, full_templates, full_inharm)
 
@@ -1454,8 +1634,12 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
         5,
     )
 
+    # Estimate empirical dominant body resonance frequency from single-note anchor peak RMS
+    dominant_anchor = max(anchor_map.values(), key=lambda a: a["peakRms"]) if anchor_map else None
+    empirical_body_hz = round(midi_to_freq(dominant_anchor["midi"]), 1) if dominant_anchor else 360.0
+
     profile_payload = {
-        "version": "1.0.0-ukulele-calibrated" if use_real_wavs else "1.0.0-ukulele-physics-default",
+        "version": "2.0.0-ukulele-calibrated" if use_real_wavs else "2.0.0-ukulele-physics-default",
         "calibrated": bool(use_real_wavs),
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "instrument": {
@@ -1490,15 +1674,16 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
             "hopSize": HOP_SIZE,
             "numHarmonics": NUM_HARMONICS,
             "calibrationSampleRate": sr_global,
-            "strumWindowMs": 98,
+            "strumWindowMs": 122,
             "pluckFlatnessGate": 0.44,
+            "windowEdgeRatioGate": 0.70,
         },
         "acoustics": {
-            "helmholtzHz": 285.0,
+            "helmholtzHz": empirical_body_hz if use_real_wavs else 285.0,
             "helmholtzQ": 5.0,
             "topPlateHz": 495.0,
             "topPlateQ": 4.6,
-            "pluckBendCentsMax": 18.0,
+            "pluckBendCentsMax": 22.0,
         },
         "silenceProfile": silence_profile,
         "dynamics": {

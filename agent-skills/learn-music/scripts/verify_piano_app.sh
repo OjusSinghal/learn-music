@@ -355,6 +355,30 @@ for fname, truth in cases:
     frames = [[round(x, 6) for x in pcm[start_i + h * 1024 : start_i + h * 1024 + 4096]] for h in range(4)]
     fixtures.append({"fname": fname, "sr": sr, "truth": truth, "frames": frames})
 
+uku_samples_dir = app_dir / "audio_dataset" / "ukulele" / "samples"
+uku_cases = [
+    ("uku_step_01_silence.wav", [], None),
+    ("uku_step_05_open_a4.wav", [69], None),
+    ("uku_step_08_fret_fs4.wav", [66], None),
+    ("uku_step_12_fret_d5.wav", [74], None),
+    ("uku_step_21_chord_c.wav", [60, 64, 67, 72], "C"),
+    ("uku_step_23_chord_f.wav", [60, 65, 69], "F"),
+    ("uku_step_25_chord_g7.wav", [62, 65, 67, 71], "G7"),
+    ("uku_step_28_chord_d.wav", [62, 66, 69], "D"),
+]
+uku_fixtures = []
+if uku_samples_dir.exists():
+    for fname, truth, sym in uku_cases:
+        p = uku_samples_dir / fname
+        if not p.exists():
+            continue
+        with wave.open(str(p), "rb") as wf:
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        # Keep compact int16 slice (first 0.90s covers onset + full strum unification)
+        ints = [s[0] for s in struct.iter_unpack("<h", raw)][: int(sr * 0.90)]
+        uku_fixtures.append({"fname": fname, "sr": sr, "truth": truth, "chordSymbol": sym, "pcm16": ints})
+
 custom_songs = [
     json.loads((app_dir / "songs_data" / "amazing_grace.json").read_text(encoding="utf-8")),
     json.loads((app_dir / "songs_data" / "happy_birthday.json").read_text(encoding="utf-8")),
@@ -374,6 +398,7 @@ if py_ag.get("notes") != custom_songs[0]["notes"]:
 
 out_file.write_text(
     f"export const FIXTURES = {json.dumps(fixtures)};\n"
+    f"export const UKU_FIXTURES = {json.dumps(uku_fixtures)};\n"
     f"export const CUSTOM_SONGS = {json.dumps(custom_songs)};\n"
     f"export const AG_MIDI_BYTES = {json.dumps(ag_midi_bytes)};\n",
     encoding="utf-8",
@@ -386,7 +411,7 @@ else
     IMPORT_PREFIX="file://$APP_DIR"
 fi
 cat << EOF > "$TMP_DIR/regression_suite.mjs"
-import { FIXTURES, CUSTOM_SONGS, AG_MIDI_BYTES } from "./test_data.mjs";
+import { FIXTURES, UKU_FIXTURES, CUSTOM_SONGS, AG_MIDI_BYTES } from "./test_data.mjs";
 import { CalibratedPolyphonicDetector } from "${IMPORT_PREFIX}/js/audio/polyphonic_detector.js";
 import { BackingTrackEngine, VALID_BACKING_STYLES } from "${IMPORT_PREFIX}/js/audio/backing_track.js";
 import { PianoSynthesizer } from "${IMPORT_PREFIX}/js/audio/synth.js";
@@ -427,7 +452,7 @@ import {
 } from "${IMPORT_PREFIX}/js/ukulele/curriculum.js";
 import { UkuleleTabRenderer } from "${IMPORT_PREFIX}/js/ukulele/renderer.js";
 import { UkuleleSynthesizer } from "${IMPORT_PREFIX}/js/audio/ukulele_synth.js";
-import { UkulelePolyphonicDetector } from "${IMPORT_PREFIX}/js/audio/ukulele_detector.js";
+import { UkulelePolyphonicDetector, identifyUkuleleChord } from "${IMPORT_PREFIX}/js/audio/ukulele_detector.js";
 EOF
 cat << 'EOF' >> "$TMP_DIR/regression_suite.mjs"
 
@@ -1328,7 +1353,32 @@ for (let pos = 0; pos + 4096 <= totalSamp; pos += 1024) {
 if (!unifiedOnset || JSON.stringify(unifiedOnset) !== "[60,64,67,72]" || detectedCChord !== "C") {
     throw new Error(`UkulelePolyphonicDetector staggered C strum failed: onset=${JSON.stringify(unifiedOnset)}, chord=${detectedCChord}`);
 }
-print("PASS UkulelePolyphonicDetector DSP (Silence=0 FP, A4+6.5c Tuner, Unified Staggered C Strum).");
+if (UKU_FIXTURES.length > 0) {
+    for (const ufx of UKU_FIXTURES) {
+        ukuDet.resetState();
+        const f32 = new Float32Array(ufx.pcm16.length);
+        for (let i = 0; i < ufx.pcm16.length; i++) f32[i] = ufx.pcm16[i] / 32768.0;
+        let firstOnset = null;
+        for (let pos = 0; pos + 4096 <= f32.length; pos += 1024) {
+            const nowMs = ((pos + 4096) / ufx.sr) * 1000.0;
+            const r = ukuDet.detect(f32.subarray(pos, pos + 4096), { nowMs });
+            if (r.onsetMidis && r.onsetMidis.length > 0 && !firstOnset) {
+                firstOnset = [...r.onsetMidis].sort((a, b) => a - b);
+            }
+        }
+        const got = firstOnset || [];
+        if (JSON.stringify(got) !== JSON.stringify(ufx.truth)) {
+            throw new Error(`Ukulele real-WAV fixture ${ufx.fname} failed: got=${JSON.stringify(got)}, expected=${JSON.stringify(ufx.truth)}`);
+        }
+        if (ufx.chordSymbol) {
+            const sym = identifyUkuleleChord(got);
+            if (sym !== ufx.chordSymbol) {
+                throw new Error(`Ukulele real-WAV chord symbol ${ufx.fname} failed: got=${sym}, expected=${ufx.chordSymbol}`);
+            }
+        }
+    }
+}
+print(`PASS UkulelePolyphonicDetector DSP (Silence=0 FP, A4+6.5c Tuner, Unified Staggered C Strum, ${UKU_FIXTURES.length}/${UKU_FIXTURES.length} Real Ukulele WAV Fixtures).`);
 
 // 11d. GameEngine Piano <-> Ukulele Hot-Swap, Unison F Chord, Ukulele Headphone Split & UkuleleTabRenderer
 const ukuSynth = new UkuleleSynthesizer(testSynth);

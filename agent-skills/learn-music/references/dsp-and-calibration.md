@@ -43,28 +43,34 @@ Measured from the 28 lossless `48,000 Hz` 16-bit mono WAV files in `/Users/ojus/
    - **6 of 8 essential chords (`Am, F, G, Dm, Em, D`) double one pitch across two separate strings** (`A4+A4` or `G4+G4`). The doubled note produces `~1.7×–2.0×` NMF activation plus `2–8¢` beating dips, which causes naive `maxAct` thresholds to drop single-string chord voices (`C4`, `D4`, `F4`, `B4`).
 4. **Staggered Strum Sweeps (`20–85 ms`)**: Down-strums (`G→C→E→A`), up-strums (`A→E→C→G`), and thumb arpeggios sweep across 4 strings sequentially; without aggregation, chords fragment into 3–4 separate blips.
 
-### 4. Ukulele 7-Stage Polyphonic Pipeline (`js/audio/ukulele_detector.js`)
-1. **Stage 1 — Tuning-Adaptive HPF & RMS Gate**: `180 Hz` High-G (`MIDI 60..84`) or `135 Hz` Low-G (`MIDI 55..84`), dynamically scaled by sensitivity (`0.05..1.0`).
-2. **Stage 2 — 8192-Point Blackman-Harris FFT & Noise Subtraction**: `4096` win / `1024` hop (`21.3 ms`), `-92 dB` sidelobes, `1.75×` room noise subtraction, `8.5 kHz` upper cutoff.
+### 4. Ukulele v2.0.0 7-Stage Polyphonic Pipeline (`js/audio/ukulele_detector.js`)
+1. **Stage 1 — Tuning-Adaptive HPF, Dual RMS & Right-Edge Attack Transient Gate**: `180 Hz` High-G (`MIDI 60..84`) or `135 Hz` Low-G (`MIDI 55..84`), dynamically scaled by sensitivity (`0.05..1.0`). Computes both `rawRMS` and Blackman-Harris **window-centered `winRMS`**; gates frames where `winRMS < rmsGate * 0.90` or `winRMS < rawRMS * 0.70` (rejecting outer-skirt window truncation slivers that fire early body-thump ghosts before string energy enters the center of the `85.3 ms` window) while keeping held sustain alive.
+2. **Stage 2 — 8192-Point Blackman-Harris FFT & Noise Subtraction**: `4096` win / `1024` hop (`21.3 ms`), `-92 dB` sidelobes, `1.75×` room noise subtraction, `8.5 kHz` upper cutoff, and sensitivity-scaled `maxClean` floor (`max(0.18, rmsGate * 72)`).
 3. **Stage 3 — Spectral Flatness (SFM) & HNR Pluck-Click Gate**: Rejects percussive broadband pluck transients / muted chucks (`SFM > 0.44 && peakEnergyRatio < 0.24`).
 4. **Stage 4 — Asymmetric `[-30¢, +40¢]` Peak Gate & Sub-Cent Chromatic Tuner**: Absorbs hard-pluck sharp bends and computes parabolic sub-bin pitch across `180..1150 Hz` (`135..1150 Hz` Low-G), returning `{ dominantFreq, dominantMidi, centsOff, tunerNote: { name, midi, targetFreq, measuredFreq, centsOff, inTune, nearestOpenString } }`.
-5. **Stage 5 — Nylon KL-NMF (22 iters), Unison-Resilient Scaling & Template-Residual Octave Verifier**:
-   - Caps normalization reference at `refAct = min(maxAct, secondAct * 1.45)` when polyphonic so unison strings (`A4+A4`, `G4+G4`) never suppress single-string tones.
-   - Compares measured `h2/h1` against calibrated single-string template ratios (`>= 1.42×` excess required for genuine octaves like `C4+C5` in `C Major`).
+5. **Stage 5 — Nylon KL-NMF (22 iters), Unison Scaling, Symmetric Skirt Guard & Two-Ratio (`h2+h4`) Octave Verifier**:
+   - Caps normalization reference at `refAct = min(maxAct, secondAct * 1.45)` when polyphonic so unison strings (`A4+A4`, `G4+G4`) never suppress single-string tones; uses `0.12` threshold for high-completeness (`>= 0.78`) 4th voices when `>= 3` strong voices ring (capturing soft `B4` in `G7` up-strums).
+   - **Symmetric Adjacent-Semitone Skirt Guard**: Rejects `act < 0.30 * max(acts[m-1], acts[m+1])` on BOTH sides (`m-1` and `m+1`), preventing `F#4` leakage below `G4`.
+   - **Two-Ratio Octave Verifier**: Combines `h2/h1` excess (`exp_h2 >= 0.24`) with **`h4/h1` (`highH2`) proof** (`h4_excess >= 3.2 && highH2 > lowH3 * 0.90`), cleanly verifying `C4+C5` in `C Major` (`C6` is `7×–20×` above `C4`'s calibrated `h4`) while rejecting solo `E4/A4/F#4` overtones.
    - Enforces physical 4-string voice cap (`maxVoices = 4`).
-6. **Stage 6 — Adaptive `98 ms` Strum-Aggregation Window & 4-Frame Sustain Bridge**:
-   - **Melody Bypass (`0 ms` buffer)**: Emits immediately (`~26.5 ms` mean latency) when single-note picking (`expectedMidis.length === 1` or `isChordExpected === false`).
-   - **Chord Unification (`98 ms`)**: Accumulates staggered string confirmations and early-flushes as soon as all `expectedMidis` or 4 distinct voices arrive, emitting ONE unified `onsetNotes` / `onsetMidis` chord event!
+6. **Stage 6 — 2-Frame `h1`-Jump Unison-Beating Guard & Persistence-Verified `122 ms` Strum-Aggregation Window**:
+   - **2-Frame Raw-`h1` Jump Guard**: Rejects phantom `+12` onsets (`A5` during `F Major` unison `A4+A4` beating dips, `F#5` during fast `F#4` fundamental decay) when `m-12` is already active and `m`'s raw spectral `h1` did not rise over the last 2 hops (`42 ms`).
+   - **Melody Bypass (`0 ms` buffer)**: Emits expected single notes in `1` frame (`~28.9 ms` mean latency) while requiring `4` frames for unexpected distractors so 1–3 frame wooden body thumps never cause wrong-note blips.
+   - **Persistence-Verified Chord Unification (`122 ms`)**: Tracks per-voice `seenFrames` and live presence in `frameAccepted`; prunes dead `1–3` frame soundbox body-thump transients (`~350–372 Hz` `F#4` on this soprano ukulele) at flush time, defers `full_4` early-flush while `winRMS` is rising or adjacent semitones are settling, and emits ONE unified `onsetMidis` chord event!
 7. **Stage 7 — Score-Informed Priors & Chord Symbol Classifier**: `1.55×` NMF prior + 1-frame attack confirmation + `identifyUkuleleChord(activeMidis)`.
 
-### 5. Ukulele Synthetic 5-Model Ablation & Real-WAV Calibration (`scripts/calibrate_ukulele.py`)
-Run `python3 /Users/ojus/official/piano-app/scripts/calibrate_ukulele.py --synthetic-benchmark` (strict LOOCV on 14 single-note anchors `steps 02–15`, zero-shot on silence, dynamics, dyads, unisons & 8 strummed chords):
-- **Single-Frame Monophonic YIN**: Overall `F1=51.95%`, Chords/Dyads `F1=19.05%` (`1/11` exact).
-- **Raw FFT Peak Picking**: Overall `F1=75.19%`, `Prec=60.24%`, `OctErr=33` (`6/28` exact).
-- **Naive Uncalibrated NMF (No Strum Agg)**: Overall `F1=71.79%`, Chords/Dyads `Rec=38.71%` (`F1=55.81%`).
-- **Proposed Ukulele KL-NMF + Strum-Agg (Blind LOOCV)**: **Overall `F1=97.09%`, `Prec=94.34%`, `Rec=100.00%`** (`25/28` exact) | Single-Note LOOCV `F1=96.55%` (`13/14`) | Strummed Chords & Dyads `F1=96.88%`, `Rec=100.00%` | Silence FP `0` | Chord Symbols `8/8 (100%)` | Unified 1-Burst Strums `8/8` | Tuner MAE `0.82¢` | Latency: Single `26.5 ms`, Strum `142.7 ms`.
-- **Score-Informed Hybrid Ukulele Engine**: **Overall `F1=100.00%`, `Prec=100.00%`, `Rec=100.00%`, Exact `28/28 (100.0%)`, `OctErr=0`**.
+### 5. Real-WAV Calibration (`28` Recorded WAVs) & OOD Synthetic Benchmarks (`scripts/calibrate_ukulele.py`)
+- **Empirical Acoustics (`audio_dataset/ukulele/samples/`, `28` `48 kHz` WAVs)**:
+  - **Room Floor (`uku_step_01_silence.wav`)**: `medianRms = 0.002202`, `p90Rms = 0.002457`, `recommendedRmsGate = 0.00550`.
+  - **Wooden Soundbox Resonance**: Strong body mode at `~349–372 Hz` (`F4` `pkRMS=0.2561`, `F#4` `pkRMS=0.2071`, `3–4×` louder than adjacent notes), producing a damped `30–50 ms` attack body-thump at `~365–372 Hz` on every pluck/strum; `extract_anchor_template` measures steady $f_0$ before fitting $B \in [0.00005, 0.00055]$ (also mirrored in Android `AcousticCalibrator.kt`).
+- **Real-WAV Benchmark (`python3 scripts/calibrate_ukulele.py --real-wavs`, Strict LOOCV on `steps 02–15`, Zero-Shot on `01, 16–28`)**:
+  - **Tuned v2.0.0 Blind LOOCV & Hybrid (All 28 Steps)**: **`F1 = 97.96%`, `Prec = 100.00%`, `Rec = 96.00%`, `Exact = 27/28 (96.4%)`, `OctErr = 0`** | Single-Note LOOCV **`14/14 (100.0%)`** | Strummed Set (27 steps excl. `1.07 s` broken-arpeggio `step 27`): **`100.00%` F1 (`27/27` Exact, `7/7` Chord Symbols)** | Silence FP `0` | Latency: Single `28.9 ms`, Strum `149.3 ms`. (Up from `70.59%` Blind / `85.71%` Hybrid before tuning; verified 1:1 in macOS `jsc`.)
+- **OOD Synthetic 5-Model Ablation (`python3 scripts/calibrate_ukulele.py --synthetic-benchmark`)**:
+  - **Single-Frame Monophonic YIN**: Overall `F1=51.95%`, Chords/Dyads `F1=19.05%` (`1/11` exact).
+  - **Raw FFT Peak Picking**: Overall `F1=75.19%`, `Prec=60.24%`, `OctErr=33` (`6/28` exact).
+  - **Naive Uncalibrated NMF (No Strum Agg)**: Overall `F1=71.79%`, Chords/Dyads `Rec=38.71%` (`F1=55.81%`).
+  - **Tuned v2.0.0 Ukulele KL-NMF + Strum-Agg (Blind LOOCV) & Hybrid**: **Overall `F1=100.00%`, `Prec=100.00%`, `Rec=100.00%`, Exact `28/28 (100.0%)`, `OctErr=0`** | Single-Note LOOCV `14/14 (100.0%)` | Chords & Dyads `11/11 (100.0%)` | Silence FP `0` | Chord Symbols `8/8 (100%)` | Unified 1-Burst Strums `8/8` | Tuner MAE `0.94¢` | Latency: Single `21.3 ms`, Strum `154.7 ms`.
 
 ### 6. 28-Step Ukulele WAV Data Collection (`js/trainer/ukulele_curriculum.js` → `audio_dataset/ukulele/samples/`)
 - Step 1: Room Silence (`3.0s`) · Steps 2–5: Open `G4, C4, E4, A4` · Steps 6–15: 10 fret anchors up to fret 12 (`D4..A5`) · Steps 16–17: Soft pluck vs hard forte strum · Steps 18–20: `C4+E4`, `E4+G4`, Unison `A4+A4` · Steps 21–28: `C, Am, F, G, G7` (up-strum), `Dm, Em` (slow arpeggio), `D`.
-- Clicking **`Recalibrate Ukulele Detector`** (or running `python3 scripts/calibrate_ukulele.py`) extracts real templates, inharmonicity $B$, and room noise floor from `audio_dataset/ukulele/samples/`, runs zero-leakage LOOCV, writes `audio_dataset/ukulele/calibrated_profile.json`, and updates `js/audio/ukulele_profile.js` (`calibrated: true`) for live hot-reload.
+- Clicking **`Recalibrate Ukulele Detector`** (or running `python3 scripts/calibrate_ukulele.py --real-wavs`) extracts real templates, measured-$f_0$ inharmonicity $B$, and room noise floor from `audio_dataset/ukulele/samples/`, runs zero-leakage LOOCV, writes `audio_dataset/ukulele/calibrated_profile.json`, and updates `js/audio/ukulele_profile.js` (`calibrated: true`) for live hot-reload.

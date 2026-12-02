@@ -307,13 +307,14 @@ export class UkuleleSynthesizer {
      * and extended `playNote(midi, dur, vel, { startTime, string, fret, pan })`.
      */
     playNote(midi, durationSec = 0.65, velocity = 0.8, opts = null) {
-        if (!this.ctx || this.muted) return;
-        if (!this.masterGain) this._setupUkuleleBus();
-
-        const now = this.ctx.currentTime || 0;
         const options = (opts && typeof opts === "object")
             ? opts
             : { startTime: typeof opts === "number" ? opts : null };
+        if (!this.ctx) return;
+        if (this.muted && !options.ignoreMute) return;
+        if (!this.masterGain) this._setupUkuleleBus();
+
+        const now = this.ctx.currentTime || 0;
         const t0 = typeof options.startTime === "number" && Number.isFinite(options.startTime)
             ? Math.max(now, options.startTime)
             : now;
@@ -325,7 +326,9 @@ export class UkuleleSynthesizer {
 
         this._pruneFinishedVoices(now);
 
-        const freq = this.getFrequency(midi);
+        const freq = (typeof options.freqHz === "number" && Number.isFinite(options.freqHz) && options.freqHz > 20)
+            ? options.freqHz
+            : this.getFrequency(midi);
         const voiceKey = stringIdx !== null ? `s${stringIdx}` : `m${Math.round(midi)}`;
 
         // Gently damp any ringing note on the same physical string (or same pitch)
@@ -334,8 +337,13 @@ export class UkuleleSynthesizer {
             this.activeVoices.delete(voiceKey);
         }
 
+        // Route directly to bodyResonatorA (or destination) if ignoreMute is set while muted
+        const destNode = (this.muted && options.ignoreMute)
+            ? (this.bodyResonatorA || this.ctx.destination)
+            : this.masterGain;
+
         const voiceGain = this.ctx.createGain();
-        this._setParam(voiceGain.gain, 1.0, t0);
+        this._setParam(voiceGain.gain, (this.muted && options.ignoreMute) ? Math.max(0.25, this.volume) : 1.0, t0);
 
         // Subtle per-string stereo placement
         const panVal = typeof options.pan === "number"
@@ -346,12 +354,12 @@ export class UkuleleSynthesizer {
                 const panner = this.ctx.createStereoPanner();
                 this._setParam(panner.pan, Math.max(-1, Math.min(1, panVal)), t0);
                 voiceGain.connect(panner);
-                panner.connect(this.masterGain);
+                if (destNode) panner.connect(destNode);
             } catch (_) {
-                voiceGain.connect(this.masterGain);
+                if (destNode) voiceGain.connect(destNode);
             }
-        } else {
-            voiceGain.connect(this.masterGain);
+        } else if (destNode) {
+            voiceGain.connect(destNode);
         }
 
         const sources = [];

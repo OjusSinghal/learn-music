@@ -192,6 +192,16 @@
                     <span>Import Sheet / MIDI / MusicXML</span>
                 </button>
 
+                <button id="btnHomeOpenTuner" type="button" class="utility-pill utility-pill-tuner" style="display: none;" title="Open Interactive Ukulele Tuner (G·C·E·A, Low-G, D-Tuning, Baritone &amp; Chromatic)">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M9 3v7a3 3 0 0 0 6 0V3"></path>
+                        <line x1="12" y1="13" x2="12" y2="21"></line>
+                        <circle cx="12" cy="21" r="1"></circle>
+                    </svg>
+                    <span>Ukulele Tuner</span>
+                    <span id="homeTunerBadge" class="utility-badge">G·C·E·A</span>
+                </button>
+
                 <button id="btnHomeOpenTrainer" type="button" class="utility-pill">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M2 12h3l2.5-6 4 12 3.5-9 2.5 3H22"></path>
@@ -221,6 +231,13 @@
                 </div>
                 <div class="catalog-header-right">
                     <span id="learnOverallSummary" class="catalog-summary-pill">0 / 9 Levels · 0 Parts</span>
+                    <button id="btnLearnOpenTuner" type="button" class="btn-tuner-compact" style="display: none;" title="Tune your Ukulele before starting a lesson">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M9 3v7a3 3 0 0 0 6 0V3"></path>
+                            <line x1="12" y1="13" x2="12" y2="21"></line>
+                        </svg>
+                        <span>Tuner</span>
+                    </button>
                     <button id="btnLearnContinue" type="button" class="btn-ivory-compact">Continue Next Part →</button>
                 </div>
             </div>
@@ -347,6 +364,17 @@
                     </select>
                     <button id="btnVocalTuningToggle" type="button" class="vocal-tuning-btn active" aria-pressed="true" title="Toggle Intonation System: Just Intonation (5-Limit Tanpura Ratios) vs 12-TET Equal Temperament">Just</button>
                 </div>
+
+                <!-- Interactive Ukulele Tuner Button (Shown ONLY in Ukulele Mode) -->
+                <button id="btnOpenUkuleleTuner" type="button" class="btn-trainer-header btn-tuner-header" style="display: none;" title="Open Interactive Ukulele Tuner (G-C-E-A, Low-G, D-Tuning, Baritone &amp; Chromatic · Shortcut: Shift+T)">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M9 3v7a3 3 0 0 0 6 0V3"></path>
+                        <line x1="12" y1="13" x2="12" y2="21"></line>
+                        <circle cx="12" cy="21" r="1"></circle>
+                    </svg>
+                    <span>Tuner</span>
+                    <span id="studioTunerBadge" class="trainer-progress-pill tuner-preset-pill">G·C·E·A</span>
+                </button>
 
                 <!-- Acoustic Data Collection & Sound Calibration Trainer Button -->
                 <button id="btnOpenTrainer" type="button" class="btn-trainer-header" title="Open 61-Key Sound &amp; Data Collection Trainer (Keys #1 C2 to #61 C7)">

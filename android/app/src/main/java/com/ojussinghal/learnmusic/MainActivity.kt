@@ -41,10 +41,11 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * MainActivity hosting the Learn Music Conservatory (Piano 61-Key & High-G Ukulele)
- * inside a hardware-accelerated Chromium WebView backed by an embedded loopback HTTP/1.1 server
- * (`LocalAppServer`), on-device Kotlin acoustic calibrator, native USB/BLE MIDI bridge,
- * runtime microphone permission handling, and native file/camera/share sheet integration.
+ * MainActivity hosting the Learn Music Conservatory (Piano 61-Key, High-G Ukulele + Precision Tuner,
+ * and Hindustani Classical Vocal) inside a hardware-accelerated Chromium WebView backed by an
+ * embedded loopback HTTP/1.1 server (`LocalAppServer`), on-device Kotlin acoustic calibrator,
+ * native USB/BLE MIDI bridge, runtime microphone permission handling, and native file/camera/share
+ * sheet integration.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -70,7 +71,7 @@ class MainActivity : AppCompatActivity() {
                     req.deny()
                     Toast.makeText(
                         this,
-                        "Microphone permission is required for acoustic note detection & Data Trainer.",
+                        "Microphone permission is required for acoustic note detection, Ukulele Tuner & Data Trainer.",
                         Toast.LENGTH_LONG
                     ).show()
                 }

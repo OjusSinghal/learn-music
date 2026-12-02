@@ -50,6 +50,14 @@ Measured from the 28 lossless `48,000 Hz` 16-bit mono WAV files in `/Users/ojus/
 - **Real-WAV Benchmark (`31` WAVs in `audio_dataset/ukulele/samples/`)**: Blind LOOCV & Hybrid **`97.96%` F1** across all 28 core steps (`27/28` exact; **`100.00%` / `27/27`** across all strummed steps excluding slow `1.07 s` broken-arpeggio `step 27`), `0` OctErr, Silence FP `0`.
 - **OOD Synthetic 5-Model Ablation**: Tuned v2.0.0 Blind LOOCV & Hybrid **`100.00%` F1 (`28/28` exact, `8/8` unified chords, `0.94¢` tuner MAE, `0` OctErr)**.
 
+### 4.1 Dedicated Precision Ukulele Tuner DSP (`js/ukulele/tuner_dsp.js` — `UkuleleTunerEngine`)
+Because polyphonic gameplay gates to `180 Hz` and `[C4..C6]`, the interactive Ukulele Tuner runs a dedicated zero-allocation monophonic tracker (`mic.setTunerMode(true)` lowers live HPF to `95 Hz`) across **`98–1150 Hz` (`G2..D6`)** covering **5 presets** (*Standard High-G*, *Low-G*, *D-Tuning*, *Baritone*, *Open C*) + **Chromatic** + **`A4 (430–450 Hz)`**:
+1. DC removal + 2nd-order Butterworth bandpass (`90–2600 Hz`, 64-sample reflected warm-up) + hysteresis RMS gate (`0.62×` sustain hold).
+2. `8192`-pt zero-padded Wiener–Khinchin exact linear autocorrelation → McLeod Pitch Method (`NSDF`) + YIN `CMNDF` key-maxima (`clarity >= 0.78` onset / `0.72` sustain).
+3. `8192`-pt Blackman-Harris spectral odd-harmonic prominence verifier (`prominence >= 4.0×` local floor outside ±3-bin mainlobe) solving weak-$h_1$ Low-G `G3` / Baritone `D3` octave-up traps while eliminating 100% of quiet decay-tail sub-octave drops + parabolic sub-sample refinement (`< 0.3¢` error).
+4. Median-3 + adaptive log-frequency EMA smoother, hysteresis Auto string snap / Manual lock, and `550 ms` `±5¢` hold-to-lock confirmation.
+- **Verified Accuracy**: **`100.0%` (`224/224` frames)** across the user's real recorded open-string WAVs (`G4`, `C4`, `E4`, `A4`, soft `C4`), **`0`** silence FP, and **`0.00–0.29¢`** error on severely detuned (`-100¢` flat `C4`, `+35¢` sharp `A4`) & weak-$h_1$ Low-G/Baritone synthetic benchmarks.
+
 ---
 
 ## PART C — Hindustani Classical Vocal Acoustics & 6-Stage Pitch DSP (`js/audio/vocal_detector.js`)

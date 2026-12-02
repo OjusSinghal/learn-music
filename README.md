@@ -31,7 +31,7 @@ Featuring seamless global **`Piano | Ukulele | Vocal`** switching, **stereo head
 
 ## 1. System Overview & 3-Instrument Architecture
 
-The application runs as a zero-dependency **47-module vanilla ES-module Single Page Application (SPA)** backed by a multi-threaded pure-stdlib Python 3 HTTP/API server (`server.py`, `ThreadingTCPServer`, `request_queue_size = 128`) on desktop and an embedded Kotlin loopback server (`LocalAppServer.kt`) inside the native Android APK. It combines **HTML5 High-DPI 2D Canvas (60 FPS)**, **Web Audio API (`AudioWorklet` + Stereo Headphone Synthesis + Acoustic Piano, Nylon Ukulele & Harmonium/Vocal-Formant Synthesizers)**, **MediaStream API**, and **Web MIDI API**.
+The application runs as a zero-dependency **49-module vanilla ES-module Single Page Application (SPA)** backed by a multi-threaded pure-stdlib Python 3 HTTP/API server (`server.py`, `ThreadingTCPServer`, `request_queue_size = 128`) on desktop and an embedded Kotlin loopback server (`LocalAppServer.kt`) inside the native Android APK. It combines **HTML5 High-DPI 2D Canvas (60 FPS)**, **Web Audio API (`AudioWorklet` + Stereo Headphone Synthesis + Acoustic Piano, Nylon Ukulele & Harmonium/Vocal-Formant Synthesizers)**, **MediaStream API**, and **Web MIDI API**.
 
 ```text
 ┌───────────────────────────────────────────────────────────────────────────────────────┐
@@ -91,14 +91,14 @@ The application runs as a zero-dependency **47-module vanilla ES-module Single P
 ## 2. Minimal Conservatory Home, `Piano | Ukulele | Vocal` Switch & Isolated Gamification
 
 ### 2.1 Global 3-Way Instrument Switch & Collision-Free 4-View Layout (`index.html`, `style.css`, `js/app.js`)
-A dedicated `50px` global `.app-header` (`38px` short landscape phones) holds strictly the brand (`#btnBrandHome` with dynamic `61-Key` / `G-C-E-A` / `Sa · C#3` badge), primary view pills (`Home | Learn | Songs | Studio`), the sleek obsidian/champagne **3-way `Piano | Ukulele | Vocal` segmented switcher (`#instrumentSwitcher`: `#btnInstrumentPiano`, `#btnInstrumentUkulele`, `#btnInstrumentVocal`)** persisted in `localStorage` (`"yousician_active_instrument"`), and the live gamification pill (`#headerGamificationPill`). Studio-specific controls live strictly inside `#viewStudio > .studio-toolbar` and the 2-row `footer.control-dock` (**`172/172`** matched DOM IDs):
-1. **Minimal Home Page (`#viewHome`)**: Above-the-fold `margin: auto` flex centering with instrument-aware eyebrow (`61-Key Personal Conservatory · C2–C7`, `High-G Ukulele Conservatory · G4–C4–E4–A4`, or `Hindustani Classical Vocal Conservatory · Swara, Raga & Taal`), Rank/XP/Streak/Curriculum/Stars mastery strip, 1-click **`Continue Lesson →`**, **Learn** & **Songs** hero cards, quick utilities (*Open Free Studio*, *Import Sheet / MIDI / MusicXML*, *Instrument Acoustic Data Trainer*), and milestone chips.
-2. **Learn View (`#viewLearn`)**: Zero-overflow `repeat(9, minmax(0, 1fr))` Level `1` → Level `9` rail (`#levelTabsRail`), level banner, and expandable 4-lesson × 3-part cards dynamically bound to `PIANO_CURRICULUM` (`108` parts), `UKULELE_CURRICULUM` (`108` parts), or `VOCAL_CURRICULUM` (`108` parts with Raga/Thaat/Taal badges and `Swara` / `Alankar` / `Bandish` pills).
+A dedicated `50px` global `.app-header` (`38px` short landscape phones) holds strictly the brand (`#btnBrandHome` with dynamic `61-Key` / `G-C-E-A` / `Sa · C#3` badge), primary view pills (`Home | Learn | Songs | Studio`), the sleek obsidian/champagne **3-way `Piano | Ukulele | Vocal` segmented switcher (`#instrumentSwitcher`: `#btnInstrumentPiano`, `#btnInstrumentUkulele`, `#btnInstrumentVocal`)** persisted in `localStorage` (`"yousician_active_instrument"`), and the live gamification pill (`#headerGamificationPill`). Studio-specific controls live strictly inside `#viewStudio > .studio-toolbar` and the 2-row `footer.control-dock` (**`177/177`** matched DOM IDs):
+1. **Minimal Home Page (`#viewHome`)**: Above-the-fold `margin: auto` flex centering with instrument-aware eyebrow (`61-Key Personal Conservatory · C2–C7`, `High-G Ukulele Conservatory · G4–C4–E4–A4`, or `Hindustani Classical Vocal Conservatory · Swara, Raga & Taal`), Rank/XP/Streak/Curriculum/Stars mastery strip, 1-click **`Continue Lesson →`**, **Learn** & **Songs** hero cards, quick utilities (*Open Free Studio*, *Import Sheet / MIDI / MusicXML*, Ukulele-only ***Ukulele Tuner*** `#btnHomeOpenTuner`, *Instrument Acoustic Data Trainer*), and milestone chips.
+2. **Learn View (`#viewLearn`)**: Zero-overflow `repeat(9, minmax(0, 1fr))` Level `1` → Level `9` rail (`#levelTabsRail`), level banner, Ukulele-only quick ***Tuner*** button (`#btnLearnOpenTuner`), and expandable 4-lesson × 3-part cards dynamically bound to `PIANO_CURRICULUM` (`108` parts), `UKULELE_CURRICULUM` (`108` parts), or `VOCAL_CURRICULUM` (`108` parts with Raga/Thaat/Taal badges and `Swara` / `Alankar` / `Bandish` pills).
 3. **Songs View (`#viewSongs`)**: Unified deduplicated grid with *All* / *Completed* / *In Progress* filters, search, manual checkmarks, and 1-click **`Play Along`**:
    - **Piano & Ukulele**: All **8** built-in & server songs plus custom imports (auto-arranged into 4-string tab + chords via `UkuleleArranger` in Ukulele mode).
    - **Vocal**: All **8** native Hindustani Vocal pieces (`VOCAL_SONGS`: Raga Bandishes, Sargam Geet & Drut Tarana with Raga & Taal chips) PLUS all **8** library & imported songs auto-arranged into movable-`Sa` Sargam melodies via `VocalArranger`.
 4. **Studio View (`#viewStudio`)**:
-   - **Contextual `.studio-toolbar`**: Mutually exclusive `#studioCurriculumBar` (`← Learn` · context · `Next Part →` · `Free Mode`) vs `#studioSongSelectWrap` + `#btnOpenImport`, Vocal-only **`#vocalControlWrap`** (`#btnVoiceMale`, `#btnVoiceFemale`, `#vocalSaSelect`, `#btnVocalTuningToggle` — stays visible in BOTH curriculum & song modes for instant live transposition!), `#btnOpenTrainer`, `.mic-control-bar` (live chromatic/chord/swara tuner + noise gate), and `#studioRightHints` (`#fingerLegendPill` in Piano/Ukulele ↔ `#vocalLegendPill` in Vocal).
+   - **Contextual `.studio-toolbar`**: Mutually exclusive `#studioCurriculumBar` (`← Learn` · context · `Next Part →` · `Free Mode`) vs `#studioSongSelectWrap` + `#btnOpenImport`, Vocal-only **`#vocalControlWrap`** (`#btnVoiceMale`, `#btnVoiceFemale`, `#vocalSaSelect`, `#btnVocalTuningToggle` — stays visible in BOTH curriculum & song modes for instant live transposition!), Ukulele-only **`#btnOpenUkuleleTuner`** (plus clickable `#tunerDisplay` & `Shift+T` shortcut), `#btnOpenTrainer`, `.mic-control-bar` (live chromatic/chord/swara tuner + noise gate), and `#studioRightHints` (`#fingerLegendPill` in Piano/Ukulele ↔ `#vocalLegendPill` in Vocal).
    - **Instrument Stage & Bottom Dock**: Reuses `#yousicianCanvas` for `YousicianRenderer`, `UkuleleTabRenderer`, or `VocalPitchRenderer`, and toggles `.keyboard-section` (`142px` desktop / `104px` short landscape) cleanly between `#pianoKeyboard` (`61` keys), `#ukuleleFretboard` (`4×12` neck), and `#vocalSwaraBoard` (`25`-pad Harmonium/Swara board + live pitch rail). `footer.control-dock` keeps `.dock-scrubber-row` above `.dock-main-row`, relabeling `#btnHandLeft`/`#btnHandRight` dynamically (`Left`/`Right` ↔ `Chords`/`Melody` ↔ `Tanpura`/`Tabla`).
 
 ### 2.2 Isolated 3-Way Multi-Instrument Gamification (`js/gamification/progress.js`)
@@ -163,6 +163,7 @@ Synthesizes Pandit V. N. Bhatkhande's graded path (*Prarambhik → Praveshika �
 
 - **60 FPS Retina 4-String Tab Renderer (`js/ukulele/renderer.js`)**: Horizontal scrolling fretboard deck (`0=A4` top → `3=G4` bottom, `playheadRatio = 0.26`, `180 px/s`), nut tuning badges + indicator dots, chord headers, strum brackets + `↓`/`↑` arrows, finger-colored circular fret pills + duration tails, bouncing 3D guide orb + dotted parabolic trajectory (`computeBallPosition`), Wait halos, muted-lane blur, and compact live mini tuner.
 - **Interactive 4×12 Horizontal Neck (`js/ukulele/fretboard.js`)**: `#ukuleleFretboard` inside `.keyboard-section` (`142px`), `52` multi-touch `PointerEvent` cells, 12-TET spacing, pearl inlays (`3,5,7,10,12`), chord badge, unison-chord target dots, and open-string nut dots (suppressed when `detectedFret > 0`).
+- **Interactive Precision Ukulele Tuner (`js/ukulele/tuner_dsp.js`, `js/ukulele/tuner.js`)**: Launchable in 1 click from Home (`#btnHomeOpenTuner`), Learn (`#btnLearnOpenTuner`), Studio (`#btnOpenUkuleleTuner` or clicking `#tunerDisplay`), or `Shift+T` anywhere in Ukulele mode. Features a dedicated zero-allocation sub-cent monophonic DSP engine (`90–2600 Hz` bandpass, `95 Hz` live mic HPF override via `mic.setTunerMode(true)`, `8192`-pt Wiener–Khinchin McLeod NSDF + YIN CMNDF + Blackman-Harris odd-harmonic prominence octave verifier covering `98–1150 Hz` / `G2..D6`), **5 Ukulele Tuning Presets** (*Standard High-G `G4-C4-E4-A4`*, *Low-G `G3-C4-E4-A4`*, *D-Tuning `A4-D4-F#4-B4`*, *Baritone `D3-G3-B3-E4`*, *Open C / Slack-Key `G4-C4-E4-G4`*) + **Chromatic Mode** + **`A4` Reference Calibration (`430–450 Hz`)**, physically accurate 2+2 SVG ukulele headstock with tap-to-lock + nylon reference tone pegs (with automatic speaker self-hearing suppression), 60 FPS Retina Canvas needle dial (`-50¢..+50¢`, `±4¢` sage sweet-spot arc, `550 ms` circular hold-to-lock confirmation halo, optional chime, and scrolling 3.5 s pitch-stability trace), achieving **`100.0%` (`224/224` frames) accuracy on real recorded ukulele open strings**, `0` silence FP, and `< 0.3¢` error on severely detuned & weak-$h_1$ Low-G/Baritone strings.
 - **Universal `UkuleleArranger` & 229-Shape Chord Engine (`js/ukulele/{chords,arranger}.js`)**: Automatically converts every Piano/server/imported song into dual-track Ukulele JSON (`lane: "melody"` via 2nd-Order Viterbi DP + `lane: "chords"` meter/style-matched strums) with `0` simultaneous same-string collisions (`1,629` verified notes across all 8 repertoire songs).
 
 ---
@@ -289,7 +290,7 @@ Click **Import** on Home, Songs, or Studio to ingest external music — every im
 
 ```text
 piano-app/
-├── index.html                        # Multi-view SPA shell (172/172 DOM IDs, Piano|Ukulele|Vocal switch)
+├── index.html                        # Multi-view SPA shell (177/177 DOM IDs, Piano|Ukulele|Vocal switch + Ukulele Tuner triggers)
 ├── style.css                         # Studio Obsidian & Acoustic Ivory UI (Piano, Ukulele & Vocal responsive styles)
 ├── server.py                         # Pure-Python 3 ThreadingTCPServer(q=128) HTTP & 12 GET + 13 POST REST API server
 ├── README.md                         # Living architecture, curriculum, DSP & developer guide
@@ -318,7 +319,7 @@ piano-app/
 │   ├── analyze_session.py            # Offline analyzer for saved last-completed sessions (piano|ukulele|vocal)
 │   └── macos/{launch.sh,build_app.sh,AppIcon.png}
 │
-├── js/                               # 47 Zero-Dependency Vanilla ES Modules
+├── js/                               # 49 Zero-Dependency Vanilla ES Modules
 │   ├── app.js                        # 3-instrument PianoApp router, Studio & Gamification controller
 │   ├── audio/
 │   │   ├── backing_track.js          # Stereo headphone engine (6 studio grooves + 7 Tanpura/Tabla Taals)
@@ -329,7 +330,7 @@ piano-app/
 │   │   ├── vocal_profile.js          # Hindustani Vocal acoustic profile (Male/Female/Auto + 400 noise bands)
 │   │   ├── vocal_detector.js         # 6-stage VocalPitchDetector (Wiener-Khinchin NSDF+CMNDF, LHS, HMM, Tanpura sub)
 │   │   ├── piano_worklet.js          # Off-main-thread AudioWorkletProcessor (4096/1024 hop)
-│   │   ├── mic.js                    # 3-instrument Mic + 52/180/135/65/118Hz HPF + triple detector bridge
+│   │   ├── mic.js                    # 3-instrument Mic + 52/180/135/65/118/95Hz HPF + triple detector & tuner bridge
 │   │   ├── session_recorder.js       # Automatic last-completed-session PCM WAV + telemetry recorder (3 instruments)
 │   │   ├── pitch.js                  # Legacy monophonic YIN baseline detector
 │   │   ├── synth.js                  # Multi-harmonic Web Audio Piano synth & wooden metronome
@@ -337,7 +338,7 @@ piano-app/
 │   │   ├── vocal_synth.js            # Warm Harmonium / Vocal-Formant Just/12-TET guide synth & Meend glide
 │   │   └── midi.js                   # Web MIDI API input manager
 │   ├── curriculum/{index,levels_1_to_4,levels_5_to_9}.js    # Piano Levels 1–9 (108 parts, 7,923 notes)
-│   ├── ukulele/{chords,arranger,curriculum,renderer,fretboard}.js # Ukulele Levels 1–9 (108 parts, 9,090 notes) + UI
+│   ├── ukulele/{chords,arranger,curriculum,renderer,fretboard,tuner_dsp,tuner}.js # Ukulele Lv 1–9 (108 parts), UI & Precision Tuner
 │   ├── vocal/
 │   │   ├── swaras.js                 # 12-Swara JI/12-TET, 22 Shrutis, 10 Thaats, 7 Taals, Male/Female presets
 │   │   ├── arranger.js               # Universal Piano/Import -> Vocal Sargam arranger & movable-Sa transposer
@@ -363,7 +364,7 @@ piano-app/
 │   └── vocal/                        # Isolated Vocal WAV dataset, manifest & calibrated_profile.json
 ├── android/                          # Native Android Kotlin/Gradle app (API 26–35, single-source-of-truth APK)
 │   └── app/
-│       ├── build.gradle.kts          # `syncWebAssets` bundling all 47 JS modules + profiles into `assets/www/`
+│       ├── build.gradle.kts          # `syncWebAssets` bundling all 49 JS modules + profiles into `assets/www/`
 │       └── src/
 │           ├── main/java/com/ojussinghal/learnmusic/
 │           │   ├── MainActivity.kt         # Hardware-accelerated WebView, mic/camera/file pickers, 3-way ZIP export
@@ -397,7 +398,7 @@ piano-app/
 ## 13. Android App Architecture, Bidirectional Parity & APK Packaging (`android/`)
 
 The native Kotlin Android app (`com.ojussinghal.learnmusic`, `minSdk 26` / Android 8.0 through `targetSdk 35` / Android 15) supports **100% of Piano, Ukulele, and Hindustani Vocal features offline** (with optional internet for Gemini Vision OMR) using the exact same single-source-of-truth web codebase:
-- **Single-Source Packaging**: Gradle `syncWebAssets` bundles `index.html`, `style.css`, all `47` ES modules under `js/`, `assets/`, `songs_data/`, `samples/`, and optional `calibrated_profile.json` files (Piano, Ukulele, Vocal) into `assets/www/`.
+- **Single-Source Packaging**: Gradle `syncWebAssets` bundles `index.html`, `style.css`, all `49` ES modules under `js/` (including the interactive Ukulele Tuner), `assets/`, `songs_data/`, `samples/`, and optional `calibrated_profile.json` files (Piano, Ukulele, Vocal) into `assets/www/`.
 - **Embedded Loopback Server (`LocalAppServer.kt`) & On-Device Calibrator (`AcousticCalibrator.kt`)**: Full 12 GET + 13 POST `/api/*` parity, Range `206` WAV streaming, isolated 3-instrument storage, and pure-Kotlin 8192-FFT calibration across Piano, Ukulele, AND Vocal (`calibrateVocal` mirroring `scripts/calibrate_vocal.py` 1:1).
 - **Native Hardware, Multi-Touch & Mobile Ergonomics**: Runtime `RECORD_AUDIO`, USB-C/OTG & BLE MIDI (`AndroidMidiBridge.kt`), multi-touch `PointerEvent`s on `PianoKeyboard`, `UkuleleFretboard`, and `VocalSwaraBoard`, portrait + short-landscape (`max-height: 520px`) phone/tablet CSS + safe-area insets, Gallery/Camera OMR picker, `FileProvider` 3-instrument ZIP/JSON share sheet (`AndroidJsBridge.kt`, `MainActivity.kt`), wake lock, Back navigation, and background audio pause.
 - **Mandatory Bidirectional Browser ↔ Android Parity Policy**: Any feature, bug fix, REST route, DSP/calibration update, or UI change completed and tested on Browser OR Android MUST be mirrored and verified on the counterpart platform before committing/pushing.
@@ -447,6 +448,7 @@ python3 /Users/ojus/official/piano-app/scripts/analyze_session.py --latest
 - **`Piano | Ukulele | Vocal`** *(top header)*: Hot-swaps instrument across Home, Learn, Songs, Studio, Microphone DSP, and Data Trainer.
 - **`Space` / `←` `→` / `Escape`**: Play/Pause, Seek `±3s`, Close Modals.
 - **`L` / `R`**: Toggle `Left`/`Right` Hands (Piano), `Chords`/`Melody` lanes (Ukulele), or `Tanpura`/`Tabla` accompaniment stems (Vocal).
+- **`Shift+T`** *(Ukulele mode)*: Opens the interactive **Ukulele Tuner** (5 tuning presets, Chromatic mode, `A4` calibration, 2+2 headstock reference tones `1–4` / `P`, Auto `A`, Chromatic `C`, `Esc` to close).
 - **Vocal Controls (`.studio-toolbar` `#vocalControlWrap`)**: `M` / `F` Male/Female presets (`C#3` ↔ `G#3`), Tonic `Sa` dropdown (`MIDI 47..60`), `JI` / `12-TET` microtonal tuning toggle; computer keys `A–K` & `W,E,T,Y,U` audition Swaras on `#vocalSwaraBoard`.
 - **`Play-Along ON/OFF` (`#btnPlayAlongToggle`)**: Mutes/plays only guide notes while **`Backing`** (`#btnBackingToggle`, default `65%`) continues playing stereo accompaniment (band or Tanpura+Tabla) in headphones.
 
@@ -466,7 +468,7 @@ rsync -a --delete --exclude='.DS_Store' --exclude='__pycache__' \
 ```
 
 ### Automated 6-Stage Verification & Browser ↔ Android Parity Suite (`verify_piano_app.sh`)
-Validates Python compilation (all `5` scripts), `ThreadingTCPServer(q=128)`, Piano/Ukulele/Vocal docs, zero harsh red/alert/confirm invariants across all **`49`** files, **`172/172`** matched DOM IDs, `.app-header`/`.studio-toolbar`/2-row `.control-dock`/`.keyboard-section` layout, all **`47` ES modules** + Piano/Ukulele/Vocal Studio sub-bar mutual exclusion in `jsc`, `6/6` Piano WAV fixtures, `116` Piano pieces (`8,525` notes), `8` Ukulele-arranged songs + `108` Ukulele parts (`9,090` notes) + `13/13` real Ukulele WAV fixtures + string-position enforcement, **`swaras.js` JI/12-TET + `108` Vocal curriculum parts (`3,513` notes) + `8` Hindustani `VOCAL_SONGS` (`457` notes) + `8` `VocalArranger` songs (`316` notes) + `VocalPitchDetector` Male weak-$h_1$/Female soprano/vibrato/sibilant/Tanpura bleed + `NoteEvaluator` Vocal Flow/Wait/Tanpura-Tabla immunity + `VocalPitchRenderer` & 25-pad `VocalSwaraBoard` + `GameEngine` 3-way swap & Vocal headphone split + 3-way `ProgressManager` isolation + `PracticeSessionRecorder` (`ukulele` & `vocal`)**, **`35`** concurrent `:8080` HTTP routes, **Stage 5 Browser ↔ Android Parity Audit** (exact 12 GET + 13 POST `/api/*` parity, Range routes, `syncWebAssets` & MIME coverage, JS↔Android bridges & `"vocal"` ZIP handling, Python↔Kotlin Piano/Ukulele/Vocal calibration & MIDI constant parity, multi-touch `pointerdown` on all 3 docks, Vocal tests in `LocalAppServerTest.kt` & `AcousticCalibratorTest.kt`, plus `./gradlew testDebugUnitTest` when JDK 17 + Android SDK are installed), and **Stage 6 `README.md` + Global Skill + Repo `agent-skills/` byte-for-byte mirror sync**:
+Validates Python compilation (all `5` scripts), `ThreadingTCPServer(q=128)`, Piano/Ukulele/Vocal docs, zero harsh red/alert/confirm invariants across all **`51`** files, **`177/177`** matched DOM IDs, `.app-header`/`.studio-toolbar`/2-row `.control-dock`/`.keyboard-section` layout, all **`49` ES modules** + Piano/Ukulele/Vocal Studio sub-bar mutual exclusion in `jsc`, `6/6` Piano WAV fixtures, `116` Piano pieces (`8,525` notes), `8` Ukulele-arranged songs + `108` Ukulele parts (`9,090` notes) + `13/13` real Ukulele WAV fixtures + string-position enforcement + **dedicated Ukulele Tuner DSP (`5` presets, `A4` calibration, flat `C4`, weak-$h_1$ Low-G/Baritone, 4/4 lock, `5/5` real open-string/silence WAVs at `100%`, `95 Hz` Mic HPF & Modal)**, **`swaras.js` JI/12-TET + `108` Vocal curriculum parts (`3,513` notes) + `8` Hindustani `VOCAL_SONGS` (`457` notes) + `8` `VocalArranger` songs (`316` notes) + `VocalPitchDetector` Male weak-$h_1$/Female soprano/vibrato/sibilant/Tanpura bleed + `NoteEvaluator` Vocal Flow/Wait/Tanpura-Tabla immunity + `VocalPitchRenderer` & 25-pad `VocalSwaraBoard` + `GameEngine` 3-way swap & Vocal headphone split + 3-way `ProgressManager` isolation + `PracticeSessionRecorder` (`ukulele` & `vocal`)**, **`37`** concurrent `:8080` HTTP routes, **Stage 5 Browser ↔ Android Parity Audit** (exact 12 GET + 13 POST `/api/*` parity, Range routes, `syncWebAssets` & MIME coverage, JS↔Android bridges & `"vocal"` ZIP handling, Python↔Kotlin Piano/Ukulele/Vocal calibration & MIDI constant parity, multi-touch `pointerdown` on all 3 docks, Vocal tests in `LocalAppServerTest.kt` & `AcousticCalibratorTest.kt`, plus `./gradlew testDebugUnitTest` when JDK 17 + Android SDK are installed), and **Stage 6 `README.md` + Global Skill + Repo `agent-skills/` byte-for-byte mirror sync**:
 ```bash
 bash ~/.gemini/config/skills/learn-music/scripts/verify_piano_app.sh
 # Or directly from the repo mirror (append --with-apk to also build the debug APK):

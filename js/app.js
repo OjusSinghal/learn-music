@@ -17,6 +17,7 @@ import { UkuleleTabRenderer } from "./ukulele/renderer.js";
 import { VocalPitchRenderer } from "./vocal/renderer.js";
 import { PianoKeyboard } from "./engine/keyboard.js";
 import { UkuleleFretboard } from "./ukulele/fretboard.js";
+import { UkuleleTunerModal } from "./ukulele/tuner.js";
 import { VocalSwaraBoard } from "./vocal/swara_board.js";
 import { UkuleleArranger } from "./ukulele/arranger.js";
 import { VocalArranger } from "./vocal/arranger.js";
@@ -390,6 +391,21 @@ export class PianoApp {
             }
         });
 
+        // Setup Interactive Ukulele Tuner Modal (High-G, Low-G, D-Tuning, Baritone, Open C & Chromatic)
+        this.ukuleleTuner = new UkuleleTunerModal(this.ukuleleSynth, this.mic, {
+            onOpenChange: (isOpen) => {
+                this._syncNativeKeepScreenOn(isOpen || this.currentView === "studio");
+                if (!isOpen) {
+                    this._syncUkuleleTunerBadges();
+                }
+            },
+            onSensitivityChange: (level) => {
+                if (this.dom && this.dom.micSensSlider) {
+                    this.dom.micSensSlider.value = String(Math.round(level * 100));
+                }
+            }
+        });
+
         // Setup MIDI Manager
         this.midi = new MidiInputManager({
             onNoteOn: (midi, vel) => {
@@ -471,6 +487,8 @@ export class PianoApp {
             homeSongsStats: document.getElementById("homeSongsStats"),
             btnHomeOpenStudio: document.getElementById("btnHomeOpenStudio"),
             btnHomeOpenImport: document.getElementById("btnHomeOpenImport"),
+            btnHomeOpenTuner: document.getElementById("btnHomeOpenTuner"),
+            homeTunerBadge: document.getElementById("homeTunerBadge"),
             btnHomeOpenTrainer: document.getElementById("btnHomeOpenTrainer"),
             homeTrainerLabel: document.getElementById("homeTrainerLabel"),
             homeTrainerBadge: document.getElementById("homeTrainerBadge"),
@@ -481,6 +499,7 @@ export class PianoApp {
             learnTitle: document.getElementById("learnTitle"),
             learnSubtitle: document.getElementById("learnSubtitle"),
             learnOverallSummary: document.getElementById("learnOverallSummary"),
+            btnLearnOpenTuner: document.getElementById("btnLearnOpenTuner"),
             btnLearnContinue: document.getElementById("btnLearnContinue"),
             levelTabsRail: document.getElementById("levelTabsRail"),
             selectedLevelNumberBadge: document.getElementById("selectedLevelNumberBadge"),
@@ -557,8 +576,10 @@ export class PianoApp {
             btnCompReplay: document.getElementById("btnCompReplay"),
             btnCompNextPart: document.getElementById("btnCompNextPart"),
 
-            // Import Modal Elements
+            // Import Modal & Tuner Elements
             btnOpenImport: document.getElementById("btnOpenImport"),
+            btnOpenUkuleleTuner: document.getElementById("btnOpenUkuleleTuner"),
+            studioTunerBadge: document.getElementById("studioTunerBadge"),
             btnOpenTrainer: document.getElementById("btnOpenTrainer"),
             importModal: document.getElementById("importModal"),
             btnCloseModal: document.getElementById("btnCloseModal"),
@@ -692,7 +713,45 @@ export class PianoApp {
         } catch (_err) {}
     }
 
+    _syncUkuleleTunerBadges() {
+        const label = this.ukuleleTuner && typeof this.ukuleleTuner.getPreset === "function"
+            ? (this.ukuleleTuner.getPreset()?.shortLabel || "G·C·E·A")
+            : "G·C·E·A";
+        if (this.dom && this.dom.homeTunerBadge) {
+            this.dom.homeTunerBadge.textContent = label;
+        }
+        if (this.dom && this.dom.studioTunerBadge) {
+            this.dom.studioTunerBadge.textContent = label;
+        }
+    }
+
+    openUkuleleTuner() {
+        if (!this.ukuleleTuner) return;
+        this.pianoSynth.init();
+        if (this.ukuleleSynth && this.pianoSynth.ctx && typeof this.ukuleleSynth.attachContext === "function") {
+            this.ukuleleSynth.attachContext(this.pianoSynth.ctx);
+        }
+        if (this.mic && this.pianoSynth.ctx && typeof this.mic.setAudioContext === "function") {
+            this.mic.setAudioContext(this.pianoSynth.ctx);
+        }
+        if (this.game && this.game.isPlaying) {
+            this.game.pause();
+            if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+        }
+        if (this.trainer && this.trainer.isOpen) {
+            this.trainer.close();
+        }
+        this.closeCompletionModal();
+        this.closeModal();
+        this.clearToasts();
+        this.ukuleleTuner.open();
+    }
+
     handleNativeBack() {
+        if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
+            this.ukuleleTuner.close();
+            return true;
+        }
         if (this.trainer && this.trainer.isOpen) {
             this.trainer.close();
             return true;
@@ -713,6 +772,9 @@ export class PianoApp {
     }
 
     handleAppPause() {
+        if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
+            this.ukuleleTuner.close();
+        }
         if (this.game && this.game.isPlaying) {
             this.game.pause();
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
@@ -1098,6 +1160,24 @@ export class PianoApp {
         if (this.dom.vocalControlWrap) {
             this.dom.vocalControlWrap.style.display = isVocal ? "inline-flex" : "none";
         }
+        if (this.dom.btnHomeOpenTuner) {
+            this.dom.btnHomeOpenTuner.style.display = isUku ? "inline-flex" : "none";
+        }
+        if (this.dom.btnLearnOpenTuner) {
+            this.dom.btnLearnOpenTuner.style.display = isUku ? "inline-flex" : "none";
+        }
+        if (this.dom.btnOpenUkuleleTuner) {
+            this.dom.btnOpenUkuleleTuner.style.display = isUku ? "inline-flex" : "none";
+        }
+        this._syncUkuleleTunerBadges();
+        if (this.dom.tunerDisplay) {
+            this.dom.tunerDisplay.classList.toggle("is-clickable", isUku);
+            this.dom.tunerDisplay.title = isUku
+                ? "Click to open Interactive Ukulele Tuner (G·C·E·A, Low-G, Baritone & Chromatic · Shift+T)"
+                : (isVocal
+                    ? "Live Hindustani Swara, Cents & Vibrato Pitch Detector"
+                    : "Live calibrated polyphonic note & chord detector (AudioWorklet + 61-Key KL-NMF)");
+        }
         if (this.dom.fingerLegendPill) {
             this.dom.fingerLegendPill.style.display = isVocal ? "none" : "";
         }
@@ -1183,6 +1263,9 @@ export class PianoApp {
         }
         if (this.sessionRecorder) {
             this.sessionRecorder.discard();
+        }
+        if (next !== "ukulele" && this.ukuleleTuner && this.ukuleleTuner.isOpen) {
+            this.ukuleleTuner.close();
         }
         this.closeCompletionModal();
         if (!initial) {
@@ -1581,6 +1664,9 @@ export class PianoApp {
         }
         if (this.dom.vocalControlWrap) {
             this.dom.vocalControlWrap.style.display = this.activeInstrument === "vocal" ? "inline-flex" : "none";
+        }
+        if (this.dom.btnOpenUkuleleTuner) {
+            this.dom.btnOpenUkuleleTuner.style.display = this.activeInstrument === "ukulele" ? "inline-flex" : "none";
         }
 
         if (!inCurriculumMode) {
@@ -2358,6 +2444,8 @@ export class PianoApp {
             this.switchView("studio");
         });
         this.dom.btnHomeOpenImport?.addEventListener("click", () => this.openModal());
+        this.dom.btnHomeOpenTuner?.addEventListener("click", () => this.openUkuleleTuner());
+        this.dom.btnLearnOpenTuner?.addEventListener("click", () => this.openUkuleleTuner());
         this.dom.btnHomeOpenTrainer?.addEventListener("click", () => {
             if (this.game.isPlaying) {
                 this.game.pause();
@@ -2910,6 +2998,19 @@ export class PianoApp {
         this.dom.micSensSlider?.addEventListener("input", (e) => {
             const val = parseInt(e.target.value, 10) / 100;
             this.mic.setSensitivity(val);
+            if (this.ukuleleTuner && typeof this.ukuleleTuner.setSensitivity === "function") {
+                this.ukuleleTuner.setSensitivity(val);
+            }
+        });
+
+        // Interactive Ukulele Tuner trigger from Studio toolbar & compact tuner capsule
+        this.dom.btnOpenUkuleleTuner?.addEventListener("click", () => {
+            this.openUkuleleTuner();
+        });
+        this.dom.tunerDisplay?.addEventListener("click", () => {
+            if (this.isUkuleleMode()) {
+                this.openUkuleleTuner();
+            }
         });
 
         // Timeline scrubber
@@ -3279,9 +3380,17 @@ export class PianoApp {
             if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
             if (e.metaKey || e.ctrlKey || e.altKey) return;
 
+            if (this.ukuleleTuner && this.ukuleleTuner.isOpen) return;
             if (this.trainer && this.trainer.isOpen) return;
             if (this.dom.importModal && this.dom.importModal.style.display !== "none") return;
             if (this.dom.completionModal && this.dom.completionModal.style.display !== "none") return;
+
+            if (this.isUkuleleMode() && e.shiftKey && e.code === "KeyT") {
+                e.preventDefault();
+                this.openUkuleleTuner();
+                return;
+            }
+
             if (this.currentView !== "studio") return;
 
             if (e.code === "Space") {

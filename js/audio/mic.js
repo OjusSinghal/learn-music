@@ -70,6 +70,10 @@ export class PianoMicrophone {
         this.getExpectedMidis = options.getExpectedMidis || null;
         this.getExpectedTargetFreq = options.getExpectedTargetFreq || null;
         this.onAudioFrame = options.onAudioFrame || null;
+
+        // Dedicated acoustic tuner capture mode (lowers HPF to 95 Hz and routes raw frames directly)
+        this.tunerMode = false;
+        this.onTunerFrame = null;
     }
 
     _detectorFor(instrument) {
@@ -79,6 +83,9 @@ export class PianoMicrophone {
     }
 
     _getTargetHpfHz() {
+        if (this.tunerMode) {
+            return 95;
+        }
         if (this.instrument === "ukulele") {
             return this.ukuleleTuning === "low-g" ? 135 : 180;
         }
@@ -86,6 +93,16 @@ export class PianoMicrophone {
             return this.vocalDetector && this.vocalDetector.voiceType === "female" ? 118 : 65;
         }
         return 52;
+    }
+
+    setTunerMode(enabled, onTunerFrame = null) {
+        this.tunerMode = Boolean(enabled);
+        this.onTunerFrame = this.tunerMode && typeof onTunerFrame === "function" ? onTunerFrame : null;
+        if (!this.tunerMode && this.polyDetector && typeof this.polyDetector.resetState === "function") {
+            this.polyDetector.resetState();
+        }
+        this._applyLiveHpf();
+        return this.tunerMode;
     }
 
     _applyLiveHpf() {
@@ -299,6 +316,25 @@ export class PianoMicrophone {
     }
 
     _processFrame(frame, precomputedRms = undefined) {
+        if (this.tunerMode && this.onTunerFrame) {
+            let rms = precomputedRms;
+            if (typeof rms !== "number") {
+                let sum = 0;
+                for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+                rms = frame.length > 0 ? Math.sqrt(sum / frame.length) : 0;
+            }
+            const volumePercent = Math.min(100, Math.round(rms * 450));
+            if (this.onVolume) {
+                this.onVolume(volumePercent);
+            }
+            this.onTunerFrame(frame, {
+                sampleRate: this.ctx ? this.ctx.sampleRate : (this.polyDetector?.sampleRate || 48000),
+                rms,
+                volumePercent
+            });
+            return;
+        }
+
         const expectedMidis = this.getExpectedMidis ? this.getExpectedMidis() : null;
         const detectContext = {
             rms: precomputedRms,

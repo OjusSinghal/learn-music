@@ -114,8 +114,8 @@ app_ids = set(re.findall(r'getElementById\(\s*"([^"]+)"\s*\)', app_js_text))
 missing_ids = sorted(app_ids - html_ids)
 if missing_ids:
     raise RuntimeError(f"js/app.js references missing DOM IDs in index.html: {missing_ids}")
-if len(app_ids) < 172:
-    raise RuntimeError(f"Expected at least 172 getElementById bindings in js/app.js, found {len(app_ids)}")
+if len(app_ids) < 177:
+    raise RuntimeError(f"Expected at least 177 getElementById bindings in js/app.js, found {len(app_ids)}")
 
 VOID_TAGS = {
     "area", "base", "br", "col", "embed", "hr", "img",
@@ -186,6 +186,8 @@ for studio_bar_id in (
     "btnVoiceFemale",
     "vocalSaSelect",
     "btnVocalTuningToggle",
+    "btnOpenUkuleleTuner",
+    "studioTunerBadge",
     "btnOpenTrainer",
     "btnMicToggle",
     "tunerDisplay",
@@ -214,11 +216,11 @@ for main_dock_id in ("btnPlayPause", "btnModeFlow", "btnHandLeft", "tempoSlider"
         raise RuntimeError(f"Expected #{main_dock_id} inside .dock-main-row")
 
 # (c) Key CSS & JS layout invariants
-for required_css in (".studio-toolbar", ".dock-scrubber-row", ".dock-main-row", "repeat(9, minmax(0, 1fr))", 'body[data-instrument="vocal"]', ".vocal-control-wrap", ".vocal-swara-board-host"):
+for required_css in (".studio-toolbar", ".dock-scrubber-row", ".dock-main-row", "repeat(9, minmax(0, 1fr))", 'body[data-instrument="vocal"]', ".vocal-control-wrap", ".vocal-swara-board-host", ".uku-tuner-card", ".uku-headstock-stage"):
     if required_css not in css_text:
         raise RuntimeError(f"Missing required layout rule '{required_css}' in style.css")
 
-for required_js in ("updateStudioCurriculumBar", "_handleStudioResize", "clearToasts"):
+for required_js in ("updateStudioCurriculumBar", "_handleStudioResize", "clearToasts", "openUkuleleTuner"):
     if required_js not in app_js_text:
         raise RuntimeError(f"Missing required UI lifecycle method '{required_js}' in js/app.js")
 
@@ -255,6 +257,8 @@ required = [
     str(app_dir / "js" / "ukulele" / "curriculum.js"),
     str(app_dir / "js" / "ukulele" / "renderer.js"),
     str(app_dir / "js" / "ukulele" / "fretboard.js"),
+    str(app_dir / "js" / "ukulele" / "tuner_dsp.js"),
+    str(app_dir / "js" / "ukulele" / "tuner.js"),
     str(app_dir / "js" / "audio" / "ukulele_synth.js"),
     str(app_dir / "js" / "audio" / "ukulele_detector.js"),
     str(app_dir / "js" / "audio" / "ukulele_profile.js"),
@@ -274,8 +278,8 @@ required = [
 for req in required:
     if req not in js_files:
         raise RuntimeError(f"Missing required ES module: {req}")
-if len(js_files) < 47:
-    raise RuntimeError(f"Expected at least 47 ES modules under js/, found {len(js_files)}")
+if len(js_files) < 49:
+    raise RuntimeError(f"Expected at least 49 ES modules under js/, found {len(js_files)}")
 
 out_json.write_text("export const ALL_JS_MODULES = " + json.dumps(js_files) + ";\n", encoding="utf-8")
 PYEOF
@@ -366,6 +370,7 @@ const mockMultiApp = {
         studioSongSelectWrap: { style: {} },
         btnOpenImport: { style: {} },
         vocalControlWrap: { style: {} },
+        btnOpenUkuleleTuner: { style: {} },
         studioContextLabel: { textContent: "", title: "" },
         btnStudioNextPart: { disabled: false, title: "" }
     }
@@ -375,6 +380,7 @@ if (
     mockMultiApp.dom.studioCurriculumBar.style.display !== "inline-flex" ||
     mockMultiApp.dom.studioSongSelectWrap.style.display !== "none" ||
     mockMultiApp.dom.vocalControlWrap.style.display !== "none" ||
+    mockMultiApp.dom.btnOpenUkuleleTuner.style.display !== "inline-flex" ||
     mockMultiApp.dom.btnStudioNextPart.disabled !== true
 ) {
     throw new Error(`Ukulele Studio sub-bar mutual exclusion failed: ${JSON.stringify(mockMultiApp.dom)}`);
@@ -388,6 +394,7 @@ if (
     mockMultiApp.dom.studioSongSelectWrap.style.display !== "none" ||
     mockMultiApp.dom.btnOpenImport.style.display !== "none" ||
     mockMultiApp.dom.vocalControlWrap.style.display !== "inline-flex" ||
+    mockMultiApp.dom.btnOpenUkuleleTuner.style.display !== "none" ||
     !mockMultiApp.dom.studioContextLabel.textContent.startsWith("Lv 9 · Lesson 4 · Part 3/3") ||
     mockMultiApp.dom.btnStudioNextPart.disabled !== true
 ) {
@@ -473,6 +480,24 @@ if uku_samples_dir.exists():
         ints = [s[0] for s in struct.iter_unpack("<h", raw)][: int(sr * 0.90)]
         uku_fixtures.append({"fname": fname, "sr": sr, "truth": truth, "chordSymbol": sym, "pcm16": ints})
 
+uku_tuner_fixtures = []
+if uku_samples_dir.exists():
+    for fname, exp_str in [
+        ("uku_step_01_silence.wav", None),
+        ("uku_step_02_open_g4.wav", "G4"),
+        ("uku_step_03_open_c4.wav", "C4"),
+        ("uku_step_04_open_e4.wav", "E4"),
+        ("uku_step_05_open_a4.wav", "A4"),
+    ]:
+        p = uku_samples_dir / fname
+        if not p.exists():
+            continue
+        with wave.open(str(p), "rb") as wf:
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+        ints = [s[0] for s in struct.iter_unpack("<h", raw)][: int(sr * 1.15)]
+        uku_tuner_fixtures.append({"fname": fname, "sr": sr, "expectedString": exp_str, "pcm16": ints})
+
 custom_songs = [
     json.loads((app_dir / "songs_data" / "amazing_grace.json").read_text(encoding="utf-8")),
     json.loads((app_dir / "songs_data" / "happy_birthday.json").read_text(encoding="utf-8")),
@@ -493,6 +518,7 @@ if py_ag.get("notes") != custom_songs[0]["notes"]:
 out_file.write_text(
     f"export const FIXTURES = {json.dumps(fixtures)};\n"
     f"export const UKU_FIXTURES = {json.dumps(uku_fixtures)};\n"
+    f"export const UKU_TUNER_FIXTURES = {json.dumps(uku_tuner_fixtures)};\n"
     f"export const CUSTOM_SONGS = {json.dumps(custom_songs)};\n"
     f"export const AG_MIDI_BYTES = {json.dumps(ag_midi_bytes)};\n",
     encoding="utf-8",
@@ -505,8 +531,9 @@ else
     IMPORT_PREFIX="file://$APP_DIR"
 fi
 cat << EOF > "$TMP_DIR/regression_suite.mjs"
-import { FIXTURES, UKU_FIXTURES, CUSTOM_SONGS, AG_MIDI_BYTES } from "./test_data.mjs";
+import { FIXTURES, UKU_FIXTURES, UKU_TUNER_FIXTURES, CUSTOM_SONGS, AG_MIDI_BYTES } from "./test_data.mjs";
 import { CalibratedPolyphonicDetector } from "${IMPORT_PREFIX}/js/audio/polyphonic_detector.js";
+import { PianoMicrophone } from "${IMPORT_PREFIX}/js/audio/mic.js";
 import { BackingTrackEngine, VALID_BACKING_STYLES } from "${IMPORT_PREFIX}/js/audio/backing_track.js";
 import { PianoSynthesizer } from "${IMPORT_PREFIX}/js/audio/synth.js";
 import { NoteEvaluator } from "${IMPORT_PREFIX}/js/engine/evaluator.js";
@@ -549,6 +576,8 @@ import {
 } from "${IMPORT_PREFIX}/js/ukulele/curriculum.js";
 import { UkuleleTabRenderer } from "${IMPORT_PREFIX}/js/ukulele/renderer.js";
 import { UkuleleFretboard } from "${IMPORT_PREFIX}/js/ukulele/fretboard.js";
+import { UkuleleTunerEngine, UKULELE_TUNING_PRESETS, tunerMidiToFreq } from "${IMPORT_PREFIX}/js/ukulele/tuner_dsp.js";
+import { UkuleleTunerModal } from "${IMPORT_PREFIX}/js/ukulele/tuner.js";
 import { UkuleleSynthesizer } from "${IMPORT_PREFIX}/js/audio/ukulele_synth.js";
 import { UkulelePolyphonicDetector, identifyUkuleleChord } from "${IMPORT_PREFIX}/js/audio/ukulele_detector.js";
 import { PracticeSessionRecorder, sanitizeSessionId } from "${IMPORT_PREFIX}/js/audio/session_recorder.js";
@@ -1733,6 +1762,114 @@ if (!sBuilt || sBuilt.telemetry.audio.numSamples !== 5120 || sBuilt.wavBuffer.by
 }
 print("PASS PracticeSessionRecorder gapless 16-bit PCM WAV & synchronized telemetry verification.");
 
+// 11g. Dedicated Ukulele Tuner DSP (UkuleleTunerEngine), Real Open-String WAVs, Modal & Mic HPF Routing
+if (UKULELE_TUNING_PRESETS.length !== 5 || Math.abs(tunerMidiToFreq(69, 432) - 432.0) > 1e-6) {
+    throw new Error(`Expected 5 ukulele tuning presets & exact A4 calibration math, got ${UKULELE_TUNING_PRESETS.length}`);
+}
+const tunerEng = new UkuleleTunerEngine({ sampleRate: 48000, presetId: "high-g" });
+const tSil = tunerEng.detect(new Float32Array(4096), { nowMs: 50 });
+if (tSil.active || !tSil.silence) {
+    throw new Error("UkuleleTunerEngine false positive on digital silence");
+}
+const runTunerSynth = (presetId, f0, harms, opts = {}) => {
+    const eng = new UkuleleTunerEngine({ sampleRate: 48000, presetId, a4Hz: opts.a4Hz || 440 });
+    if (opts.mode === "chromatic") eng.setMode("chromatic");
+    else if (Number.isInteger(opts.manualIdx)) eng.setMode("manual", opts.manualIdx);
+    const len = Math.floor(48000 * 0.72);
+    const pcm = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+        const t = i / 48000;
+        let v = 0;
+        for (let h = 0; h < harms.length; h++) v += harms[h] * Math.sin(2 * Math.PI * (h + 1) * f0 * t);
+        pcm[i] = 0.16 * v;
+    }
+    let last = null;
+    for (let pos = 0; pos + 4096 <= len; pos += 1024) {
+        last = eng.detect(pcm.subarray(pos, pos + 4096), { nowMs: 500 + (pos / 48000) * 1000 });
+    }
+    return last;
+};
+const tFlatC4 = runTunerSynth("high-g", 246.9417, [0.9, 0.5, 0.25, 0.1], { manualIdx: 1 });
+const tSharpA4 = runTunerSynth("high-g", 440.0 * Math.pow(2, 35 / 1200), [1.0, 0.35, 0.15]);
+const tLowG = runTunerSynth("low-g", 196.0, [0.22, 1.0, 0.30, 0.45, 0.12]);
+const tBariD3 = runTunerSynth("baritone", 146.8324, [0.18, 1.0, 0.35, 0.50, 0.15]);
+const tChrom432 = runTunerSynth("high-g", 432.0, [1.0, 0.4, 0.15], { mode: "chromatic", a4Hz: 432 });
+if (
+    !tFlatC4?.active || tFlatC4.targetString?.name !== "C4" || Math.abs(tFlatC4.centsFromTarget + 100) > 1.5 ||
+    !tSharpA4?.active || tSharpA4.targetString?.name !== "A4" || Math.abs(tSharpA4.centsFromTarget - 35) > 1.0 ||
+    !tLowG?.active || tLowG.targetString?.name !== "G3" || !tLowG.inTune || !tLowG.tunedStrings[0] ||
+    !tBariD3?.active || tBariD3.targetString?.name !== "D3" || !tBariD3.inTune || !tBariD3.tunedStrings[0] ||
+    !tChrom432?.active || tChrom432.nearestNote?.noteName !== "A4" || Math.abs(tChrom432.centsFromTarget) > 1.0
+) {
+    throw new Error(`UkuleleTunerEngine synthetic verification failed: ${JSON.stringify({ tFlatC4: tFlatC4?.centsFromTarget, tSharpA4: tSharpA4?.centsFromTarget, tLowG: tLowG?.measuredFreqHz, tBariD3: tBariD3?.measuredFreqHz, tChrom432: tChrom432?.centsFromTarget })}`);
+}
+// Verify all-4-string hold-to-lock completion flow
+const lockEng = new UkuleleTunerEngine({ sampleRate: 48000, presetId: "high-g" });
+const hiGFreqs = [392.0, 261.6256, 329.6276, 440.0];
+let lockClock = 1000;
+for (let si = 0; si < 4; si++) {
+    const f0 = hiGFreqs[si];
+    const pcm = new Float32Array(Math.floor(48000 * 0.72));
+    for (let i = 0; i < pcm.length; i++) {
+        const t = i / 48000;
+        pcm[i] = 0.18 * (Math.sin(2 * Math.PI * f0 * t) + 0.4 * Math.sin(4 * Math.PI * f0 * t));
+    }
+    for (let pos = 0; pos + 4096 <= pcm.length; pos += 1024) {
+        lockEng.detect(pcm.subarray(pos, pos + 4096), { nowMs: lockClock });
+        lockClock += 21.333;
+    }
+    lockClock += 400;
+}
+if (!lockEng.tunedStrings.every(Boolean)) {
+    throw new Error(`UkuleleTunerEngine failed 4-string hold-to-lock sequence: ${JSON.stringify(lockEng.tunedStrings)}`);
+}
+// Verify real user recorded ukulele WAVs (Silence=0 FP, 100% open-string G4/C4/E4/A4 tracking)
+for (const tfx of UKU_TUNER_FIXTURES) {
+    const rEng = new UkuleleTunerEngine({ sampleRate: tfx.sr, presetId: "high-g" });
+    const f32 = new Float32Array(tfx.pcm16.length);
+    for (let i = 0; i < tfx.pcm16.length; i++) f32[i] = tfx.pcm16[i] / 32768.0;
+    let activeCount = 0;
+    let matchCount = 0;
+    for (let pos = 0; pos + 4096 <= f32.length; pos += 1024) {
+        const res = rEng.detect(f32.subarray(pos, pos + 4096), { nowMs: (pos / tfx.sr) * 1000 });
+        if (res.active) {
+            activeCount++;
+            if (res.targetString?.name === tfx.expectedString) matchCount++;
+        }
+    }
+    if (tfx.expectedString === null) {
+        if (activeCount !== 0) {
+            throw new Error(`UkuleleTunerEngine false positive on real silence WAV ${tfx.fname}: active=${activeCount}`);
+        }
+    } else if (activeCount < 20 || matchCount !== activeCount) {
+        throw new Error(`UkuleleTunerEngine misclassified real open-string WAV ${tfx.fname}: ${matchCount}/${activeCount} matched ${tfx.expectedString}`);
+    }
+}
+// Verify PianoMicrophone tunerMode HPF switching (95 Hz in tuner mode -> 180 Hz restored) & UkuleleTunerModal headless smoke
+const testMicTuner = new PianoMicrophone(null, { instrument: "ukulele", tuning: "high-g" });
+if (testMicTuner._getTargetHpfHz() !== 180) {
+    throw new Error(`Expected High-G default HPF 180 Hz, got ${testMicTuner._getTargetHpfHz()}`);
+}
+let routedFrames = 0;
+testMicTuner.setTunerMode(true, () => { routedFrames++; });
+if (testMicTuner._getTargetHpfHz() !== 95) {
+    throw new Error(`Expected Tuner mode HPF 95 Hz, got ${testMicTuner._getTargetHpfHz()}`);
+}
+testMicTuner._processFrame(new Float32Array(4096));
+testMicTuner.setTunerMode(false);
+if (routedFrames !== 1 || testMicTuner._getTargetHpfHz() !== 180) {
+    throw new Error(`PianoMicrophone tunerMode routing/restore failed: routed=${routedFrames}, hpf=${testMicTuner._getTargetHpfHz()}`);
+}
+const testTunerModal = new UkuleleTunerModal(ukuSynth, testMicTuner);
+testTunerModal.setPreset("baritone");
+testTunerModal.setA4Hz(442);
+if (testTunerModal.getPreset().id !== "baritone" || testTunerModal.engine.a4Hz !== 442) {
+    throw new Error("UkuleleTunerModal preset/A4 state update failed");
+}
+testTunerModal.setPreset("high-g");
+testTunerModal.setA4Hz(440);
+print(`PASS Ukulele Tuner DSP (5 presets, A4 432/440Hz, flat C4 -100c, weak-h1 Low-G/Baritone, 4/4 lock, ${UKU_TUNER_FIXTURES.length}/${UKU_TUNER_FIXTURES.length} Real WAVs 100%, Mic 95Hz HPF & Modal).`);
+
 // 12. Permanent Hindustani Classical Vocal Full-Stack Regression Suite
 // 12a. swaras.js Just Intonation, 12-TET, 22-Shruti, 10 Thaats, 7 Taals & Male/Female Presets
 if (
@@ -2288,6 +2425,8 @@ routes = [
     "/js/ukulele/curriculum.js",
     "/js/ukulele/renderer.js",
     "/js/ukulele/fretboard.js",
+    "/js/ukulele/tuner_dsp.js",
+    "/js/ukulele/tuner.js",
     "/js/trainer/ukulele_curriculum.js",
     "/js/audio/vocal_synth.js",
     "/js/audio/vocal_detector.js",

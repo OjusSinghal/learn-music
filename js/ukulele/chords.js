@@ -12,8 +12,9 @@
  *   - Explicit conversion helpers (`gceaToTabOrder`, `tabOrderToGcea`, `gceaIndexToTabString`,
  *     `tabStringToGceaIndex`) eliminate any off-by-one or string-inversion ambiguity.
  *
- * Fretting Finger Color Mapping (harmonized with canonical FINGER_PALETTE, zero harsh red):
- *   - 0 (Open):  "O" -> #48A870 (Conservatory Sage)
+ * Fretting Finger Color Mapping (zero harsh red; open string uses Acoustic Pearl Ivory
+ * so it stays visually distinct from sage-emerald play-along hit feedback):
+ *   - 0 (Open):  "O" -> #DCE3EC (Acoustic Pearl Ivory)
  *   - 1 (Index): "1" -> #F0C830 (Warm Gold)
  *   - 2 (Middle):"2" -> #6848F8 (Royal Indigo)
  *   - 3 (Ring):  "3" -> #4090F8 (Cerulean Azure)
@@ -41,7 +42,9 @@ export const GCEA_OPEN_MIDIS = [67, 60, 64, 69];
 export const GCEA_STRING_NAMES = ["G", "C", "E", "A"];
 
 /**
- * Canonical 5-color fretting finger palette aligned with `FINGER_PALETTE` in `js/engine/fingering.js`.
+ * Canonical 5-color fretting finger palette (fingers 1–4 aligned with `FINGER_PALETTE`,
+ * while Open `0` uses Acoustic Pearl Ivory `#DCE3EC` so accurate play-along hits turning
+ * sage-emerald `#5EB88A` are unmistakable).
  */
 export const UKULELE_FINGER_PALETTE = {
     0: {
@@ -49,10 +52,10 @@ export const UKULELE_FINGER_PALETTE = {
         label: "O",
         diagramLabel: "O",
         name: "Open",
-        primary: "#48A870",
-        light: "#74C695",
-        dark: "#2F8554",
-        text: "#FFFFFF"
+        primary: "#DCE3EC",
+        light: "#F1F5F9",
+        dark: "#A9B5C6",
+        text: "#0F172A"
     },
     1: {
         finger: 1,

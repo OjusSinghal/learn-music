@@ -1355,9 +1355,29 @@ export class UkulelePolyphonicDetector {
                             break;
                         }
                     } else {
-                        const strongIndependent = act >= lowAct * 0.72 && (highH2Pk > lowH1 * 0.06 || octaveExcess >= 1.55);
-                        const clearH2Excess = act >= lowAct * 0.34 && octaveExcess >= 1.48 && (highH2Pk > lowH3 * 0.90 || h4Excess >= 2.8);
-                        const clearH4Proof = act >= lowAct * 0.16 && h4Excess >= 3.2 && highH2Pk > maxClean * 0.035 && highH2Pk > lowH3 * 0.90;
+                        const highH1Pk = st.hPeaks[1] || 0;
+                        // A genuine upper-octave ukulele string (C5..A5) has a real fundamental h1, not an h4-only spike (h2 >> h1)
+                        const highHasRealH1 = highH1Pk >= highH2Pk * 0.65;
+                        // When lowMidi's odd harmonic h3 strongly dominates highH2 (e.g., A4 dual-polarization h1 dip where h2 & h3 remain booming),
+                        // the octave peak is an overtone of lowMidi rather than an independent higher string.
+                        const lowOddProvesParent = lowH3 > highH2Pk * 1.5 && lowH3 > lowH1 * 0.55;
+                        const strongIndependent =
+                            !lowOddProvesParent &&
+                            highHasRealH1 &&
+                            act >= lowAct * 0.72 &&
+                            (highH2Pk > lowH1 * 0.06 || octaveExcess >= 1.55);
+                        const clearH2Excess =
+                            !lowOddProvesParent &&
+                            highHasRealH1 &&
+                            act >= lowAct * 0.34 &&
+                            octaveExcess >= 1.48 &&
+                            (highH2Pk > lowH3 * 0.90 || h4Excess >= 2.8);
+                        const clearH4Proof =
+                            highHasRealH1 &&
+                            act >= lowAct * 0.16 &&
+                            h4Excess >= 3.2 &&
+                            highH2Pk > maxClean * 0.035 &&
+                            highH2Pk > lowH3 * 0.90;
                         if (!strongIndependent && !clearH2Excess && !clearH4Proof) {
                             isOvertoneArtifact = true;
                             break;
@@ -1431,7 +1451,14 @@ export class UkulelePolyphonicDetector {
                 this.streakFrames[ki] = 0;
                 this.keyH1Jumped[ki] = 0;
                 if (this.activeHoldFrames[ki] > 0) {
-                    this.activeHoldFrames[ki]--;
+                    // Keep sustain hold alive while a still-ringing string is temporarily outranked by the 4-voice cap
+                    const stillVibrating =
+                        currKeyH1[ki] >= 3.0 &&
+                        this.prevKeyH1[ki] >= 3.0 &&
+                        currKeyH1[ki] >= this.prevKeyH1[ki] * 0.72;
+                    if (this.activeHoldFrames[ki] > 1 || !stillVibrating) {
+                        this.activeHoldFrames[ki]--;
+                    }
                     if (this.activeHoldFrames[ki] > 0 && winRms >= this.rmsGate * 1.45) {
                         const midi = ABS_MIN_MIDI + ki;
                         activeNotes.push(this._makeNoteObject(midi, 0.62, 0, 0, false));
@@ -1465,6 +1492,9 @@ export class UkulelePolyphonicDetector {
             if (this.streakFrames[ki] < 250) this.streakFrames[ki]++;
             if (this.streakFrames[ki] === 1) {
                 this.keyH1Jumped[ki] = h1Jump ? 1 : 0;
+            } else if (h1Now < this.prevKeyH1[ki] * 0.60 && !isRmsAttack) {
+                // Fundamental collapsed >40% right after a 1-frame attack/body-thump spike (e.g., sympathetic C4 under C5)
+                this.keyH1Jumped[ki] = 0;
             } else if (h1Jump) {
                 this.keyH1Jumped[ki] = 1;
             }
@@ -1486,18 +1516,21 @@ export class UkulelePolyphonicDetector {
             // residual ring-out when the playhead crosses into lookahead before a real strum (even if
             // quiet background spectralFlux flickers slightly while winRms is flat or falling).
             const lowKi = ki - 12;
+            const lowRecentlyTriggered = lowKi >= 0 && (now - this.lastNoteTriggerMs[lowKi] <= 320);
             const isBeatingOrDecayingOct =
                 !item.isExpected &&
                 lowKi >= 0 &&
                 this.activeHoldFrames[lowKi] > 0 &&
-                this.keyH1Jumped[ki] === 0 &&
-                winRms < this.prevWinRms * 0.98;
+                (
+                    (this.keyH1Jumped[ki] === 0 && winRms < this.prevWinRms * 0.98) ||
+                    (lowRecentlyTriggered && !isRmsAttack && !isStillRising && !this.strumActive && winRms <= this.prevWinRms * 1.02)
+                );
             const isDecayingReentry =
                 midi >= 60 &&
                 this.keyH1Jumped[ki] === 0 &&
-                (item.isExpected
-                    ? (!isRmsAttack && !this.strumActive && winRms <= this.prevWinRms * 1.02)
-                    : (!isPluckAttack && winRms <= this.prevWinRms * 1.04));
+                !isRmsAttack &&
+                !this.strumActive &&
+                winRms <= this.prevWinRms * (item.isExpected ? 1.02 : 1.04);
 
             // Per-string re-attack detector for trailing strings in a staggered strum (or solo re-pluck
             // over ringing strings) where earlier strings already elevated global winRms so isPluckAttack is false.

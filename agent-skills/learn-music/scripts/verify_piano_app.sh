@@ -125,8 +125,8 @@ app_ids = set(re.findall(r'getElementById\(\s*"([^"]+)"\s*\)', app_js_text))
 missing_ids = sorted(app_ids - html_ids)
 if missing_ids:
     raise RuntimeError(f"js/app.js references missing DOM IDs in index.html: {missing_ids}")
-if len(app_ids) < 206:
-    raise RuntimeError(f"Expected at least 206 getElementById bindings in js/app.js, found {len(app_ids)}")
+if len(app_ids) < 212:
+    raise RuntimeError(f"Expected at least 212 getElementById bindings in js/app.js, found {len(app_ids)}")
 
 VOID_TAGS = {
     "area", "base", "br", "col", "embed", "hr", "img",
@@ -209,6 +209,8 @@ for studio_bar_id in (
     "tunerDisplay",
     "micSensSlider",
     "studioRightHints",
+    "fingerLegendPill",
+    "fingerChip0",
     "vocalLegendPill",
 ):
     anc_ids, anc_cls = layout_parser.id_ancestors.get(studio_bar_id, (set(), set()))
@@ -225,12 +227,18 @@ for popover_id in (
     "chordHelpFingerSteps",
     "btnAuditionChordStrum",
     "btnCloseChordHelp",
+    "fingerLegendPopover",
+    "fingerLegendTitle",
+    "fingerLegendSubtitle",
+    "btnCloseFingerLegend",
+    "fingerLegendList",
+    "fingerLegendFooterNote",
 ):
     if popover_id not in html_ids:
-        raise RuntimeError(f"Missing required Chord How-To Popover element #{popover_id} in index.html")
+        raise RuntimeError(f"Missing required Popover element #{popover_id} in index.html")
     anc_ids, anc_cls = layout_parser.id_ancestors.get(popover_id, (set(), set()))
-    if "app-header" in anc_cls:
-        raise RuntimeError(f"Popover element #{popover_id} must NOT sit inside global .app-header")
+    if "app-header" in anc_cls or "studio-toolbar" in anc_cls:
+        raise RuntimeError(f"Popover element #{popover_id} must NOT sit inside .app-header or .studio-toolbar")
 
 # (b) 2-Row footer.control-dock (.dock-scrubber-row + .dock-main-row)
 for dock_row_cls in ("dock-scrubber-row", "dock-main-row"):
@@ -294,6 +302,8 @@ for required_css in (
     ".hit-missed",
     ".studio-strum-pattern-pill",
     ".chord-help-popover",
+    ".finger-legend-popover",
+    ".finger-chip.chip-open",
     ".strum-brick-hover",
     ".meta-strum-pill",
     ".meta-arpeggio-pill",
@@ -304,9 +314,24 @@ for required_css in (
     if required_css not in css_text:
         raise RuntimeError(f"Missing required layout rule '{required_css}' in style.css")
 
-for required_js in ("updateStudioCurriculumBar", "updateStudioStrumPatternIndicator", "bindChordHelpEvents", "closeChordHelpPopover", "_handleStudioResize", "clearToasts", "openUkuleleTuner", "openGuitarTuner", "openActiveInstrumentTuner", "openAudioSyncModal", "handleAudioRouteChange"):
+for required_js in ("updateStudioCurriculumBar", "updateStudioStrumPatternIndicator", "bindChordHelpEvents", "closeChordHelpPopover", "bindFingerLegendEvents", "openFingerLegendPopover", "closeFingerLegendPopover", "_handleStudioResize", "clearToasts", "openUkuleleTuner", "openGuitarTuner", "openActiveInstrumentTuner", "openAudioSyncModal", "handleAudioRouteChange"):
     if required_js not in app_js_text:
         raise RuntimeError(f"Missing required UI lifecycle method '{required_js}' in js/app.js")
+
+# (c2) Ukulele Stage 5/6 octave/re-entry DSP JS <-> Python parity & session_recorder earlyLateCount parity
+uku_det_js = (app_dir / "js" / "audio" / "ukulele_detector.js").read_text(encoding="utf-8")
+uku_cal_py = (app_dir / "scripts" / "calibrate_ukulele.py").read_text(encoding="utf-8")
+sess_rec_js = (app_dir / "js" / "audio" / "session_recorder.js").read_text(encoding="utf-8")
+for js_tok, py_tok in (
+    ("highHasRealH1", "high_has_real_h1"),
+    ("lowOddProvesParent", "low_odd_proves_parent"),
+):
+    if js_tok not in uku_det_js:
+        raise RuntimeError(f"Missing Ukulele Stage 5 octave guard '{js_tok}' in js/audio/ukulele_detector.js")
+    if py_tok not in uku_cal_py:
+        raise RuntimeError(f"Missing Ukulele Stage 5 octave guard mirror '{py_tok}' in scripts/calibrate_ukulele.py")
+if "earlyLateCount" not in sess_rec_js or "earlyLateCount * 0.55" not in sess_rec_js:
+    raise RuntimeError("Missing earlyLateCount * 0.55 accuracyBreakdown parity in js/audio/session_recorder.js")
 
 # (d) Threaded HTTP server concurrency invariants in server.py
 server_py_text = (app_dir / "server.py").read_text(encoding="utf-8")
@@ -697,7 +722,7 @@ import {
     VOCAL_ACHIEVEMENT_DEFINITIONS
 } from "${IMPORT_PREFIX}/js/gamification/progress.js";
 import { UkuleleArranger, verifyUkuleleSong } from "${IMPORT_PREFIX}/js/ukulele/arranger.js";
-import { UKULELE_STRINGS, chordToTabNotes, getUkuleleChordGuide, describeUkuleleChordHowTo } from "${IMPORT_PREFIX}/js/ukulele/chords.js";
+import { UKULELE_STRINGS, UKULELE_FINGER_PALETTE, chordToTabNotes, getUkuleleChordGuide, describeUkuleleChordHowTo } from "${IMPORT_PREFIX}/js/ukulele/chords.js";
 import {
     UKULELE_CURRICULUM,
     getUkuleleCurriculumLevels,
@@ -760,7 +785,7 @@ import {
     getAllGuitarCurriculumParts,
     getGuitarCurriculumSongById
 } from "${IMPORT_PREFIX}/js/guitar/curriculum.js";
-import { GuitarTabRenderer, mapPitchToGuitarTab, FEEDBACK_TIER_PALETTE as GTR_FEEDBACK_PALETTE } from "${IMPORT_PREFIX}/js/guitar/renderer.js";
+import { GuitarTabRenderer, mapPitchToGuitarTab, GUITAR_FINGER_PALETTE, FEEDBACK_TIER_PALETTE as GTR_FEEDBACK_PALETTE } from "${IMPORT_PREFIX}/js/guitar/renderer.js";
 import { GuitarFretboard } from "${IMPORT_PREFIX}/js/guitar/fretboard.js";
 import {
     GuitarTunerEngine,
@@ -3406,7 +3431,18 @@ if (
 }
 print("PASS 4-Way ProgressManager Isolation (Piano/Ukulele/Guitar/Vocal) & PracticeSessionRecorder 'guitar' WAV/Telemetry verification.");
 
-// 14. Subtle 4-Tier Conservatory Feedback Palette & Grading Across All 4 Instruments
+// 14. Subtle 4-Tier Conservatory Feedback Palette & Decoupled Open-String Finger-0 Palette Across All 4 Instruments
+if (
+    UKULELE_FINGER_PALETTE[0]?.primary?.toUpperCase() !== "#DCE3EC" ||
+    UKULELE_FINGER_PALETTE[0]?.text?.toUpperCase() !== "#0F172A" ||
+    GUITAR_FINGER_PALETTE[0]?.primary?.toUpperCase() !== "#DCE3EC" ||
+    GUITAR_FINGER_PALETTE[0]?.text?.toUpperCase() !== "#0F172A" ||
+    FINGER_PALETTE[1]?.primary?.toUpperCase() !== "#48A870"
+) {
+    throw new Error(
+        `Decoupled Open-String vs Piano-Thumb palette mismatch: uku0=${JSON.stringify(UKULELE_FINGER_PALETTE[0])}, gtr0=${JSON.stringify(GUITAR_FINGER_PALETTE[0])}, piano1=${JSON.stringify(FINGER_PALETTE[1])}`
+    );
+}
 for (const [label, pal] of [
     ["FEEDBACK_COLORS", FEEDBACK_COLORS],
     ["Ukulele FEEDBACK_TIER_PALETTE", UKU_FEEDBACK_PALETTE],
@@ -3716,7 +3752,7 @@ for (const mult of [0.75, 1.0]) {
         backingStyle: "acoustic_pop",
         chords: ["Em"],
         notes: [0, 1, 2, 3].map((b) => ({
-            pitch: 40, string: 5, fret: 0, finger: 0, fingerLabel: "O", fingerColor: "#48A870",
+            pitch: 40, string: 5, fret: 0, finger: 0, fingerLabel: "O", fingerColor: "#DCE3EC",
             time: b * beatSec, duration: 0.45, lane: "melody", hand: "right", clef: "treble"
         }))
     });
@@ -4736,6 +4772,12 @@ if "bindChordHelpEvents" not in app_js_src or 'addEventListener("pointermove"' n
     errors.append("Missing PointerEvent chord-help popover wiring in js/app.js")
 if "    handleNativeBack() {" not in app_js_src or "closeChordHelpPopover" not in app_js_src.split("    handleNativeBack() {")[1][:600]:
     errors.append("Android handleNativeBack() in js/app.js must dismiss #chordHelpPopover")
+if "    handleNativeBack() {" not in app_js_src or "closeFingerLegendPopover" not in app_js_src.split("    handleNativeBack() {")[1][:600]:
+    errors.append("Android handleNativeBack() in js/app.js must dismiss #fingerLegendPopover")
+if 'id="fingerLegendPopover"' not in index_html_src or 'id="fingerLegendPopover"' in header_slice:
+    errors.append("#fingerLegendPopover must exist in index.html outside global .app-header")
+if "bindFingerLegendEvents" not in app_js_src or "closeFingerLegendPopover" not in app_js_src:
+    errors.append("Missing #fingerLegendPopover event/dismissal wiring in js/app.js")
 for css_rule in ("env(safe-area-inset-", "touch-action:", "@media (max-width: 900px)", "@media (max-height: 520px) and (orientation: landscape)"):
     if css_rule not in css_text:
         errors.append(f"Missing Android/mobile responsive CSS rule '{css_rule}' in style.css")

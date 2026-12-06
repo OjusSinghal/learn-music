@@ -23,11 +23,11 @@ export const UKULELE_STRINGS = [
 ];
 
 export const UKULELE_FINGER_PALETTE = {
-    0: { finger: 0, label: "O", name: "Open",   primary: "#48A870", light: "#74C695", dark: "#2F8554" },
-    1: { finger: 1, label: "1", name: "Index",  primary: "#F0C830", light: "#F8E080", dark: "#C89D14" },
-    2: { finger: 2, label: "2", name: "Middle", primary: "#6848F8", light: "#B0A0F8", dark: "#4C2FD9" },
-    3: { finger: 3, label: "3", name: "Ring",   primary: "#4090F8", light: "#98D8F8", dark: "#256EE0" },
-    4: { finger: 4, label: "4", name: "Pinky",  primary: "#E86078", light: "#F0A8B8", dark: "#C93B56" }
+    0: { finger: 0, label: "O", name: "Open",   primary: "#DCE3EC", light: "#F1F5F9", dark: "#A9B5C6", text: "#0F172A" },
+    1: { finger: 1, label: "1", name: "Index",  primary: "#F0C830", light: "#F8E080", dark: "#C89D14", text: "#FFFFFF" },
+    2: { finger: 2, label: "2", name: "Middle", primary: "#6848F8", light: "#B0A0F8", dark: "#4C2FD9", text: "#FFFFFF" },
+    3: { finger: 3, label: "3", name: "Ring",   primary: "#4090F8", light: "#98D8F8", dark: "#256EE0", text: "#FFFFFF" },
+    4: { finger: 4, label: "4", name: "Pinky",  primary: "#E86078", light: "#F0A8B8", dark: "#C93B56", text: "#FFFFFF" }
 };
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -290,11 +290,16 @@ const FALLBACK_CSS = `
     transform: scale(1);
     background: linear-gradient(
         180deg,
-        var(--uku-marker-light, #74C695) 0%,
-        var(--uku-marker-color, #48A870) 56%,
-        var(--uku-marker-dark, #2F8554) 100%
+        var(--uku-marker-light, #F1F5F9) 0%,
+        var(--uku-marker-color, #DCE3EC) 56%,
+        var(--uku-marker-dark, #A9B5C6) 100%
     );
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42), inset 0 1px 2px rgba(255, 255, 255, 0.28);
+}
+.uku-fret-marker.is-light-marker {
+    color: var(--uku-marker-text, #0F172A);
+    text-shadow: none;
+    border-color: rgba(255, 255, 255, 0.65);
 }
 .uku-fret-cell.is-target .uku-fret-marker,
 .uku-open-cell.is-target .uku-fret-marker {
@@ -824,13 +829,29 @@ export class UkuleleFretboard {
             "hit-missed",
             "hit-wrong"
         );
-        markerEl.classList.remove("visible");
+        markerEl.classList.remove("visible", "is-light-marker");
 
         if (active) {
             const st = active.style || _resolveFingerStyle(active.finger, fret, active.color);
+            const isFeedbackStatus = (
+                active.status === "correct" ||
+                active.status === "perfect" ||
+                active.status === "good" ||
+                active.status === "early" ||
+                active.status === "late" ||
+                active.status === "missed" ||
+                active.status === "wrong"
+            );
+            const isLight = !isFeedbackStatus && Boolean(st.text && st.text.toUpperCase() !== "#FFFFFF");
             cellEl.style.setProperty("--uku-marker-color", active.color || st.primary);
             cellEl.style.setProperty("--uku-marker-light", active.lightColor || st.light);
             cellEl.style.setProperty("--uku-marker-dark", active.darkColor || st.dark);
+            if (isLight) {
+                cellEl.style.setProperty("--uku-marker-text", st.text);
+                markerEl.classList.add("is-light-marker");
+            } else {
+                cellEl.style.removeProperty("--uku-marker-text");
+            }
 
             if (active.status === "preview") {
                 cellEl.classList.add("is-target");
@@ -855,9 +876,16 @@ export class UkuleleFretboard {
             markerEl.classList.add("visible");
         } else if (target) {
             const st = target.style || _resolveFingerStyle(target.finger, fret);
+            const isLight = Boolean(st.text && st.text.toUpperCase() !== "#FFFFFF");
             cellEl.style.setProperty("--uku-marker-color", st.primary);
             cellEl.style.setProperty("--uku-marker-light", st.light);
             cellEl.style.setProperty("--uku-marker-dark", st.dark);
+            if (isLight) {
+                cellEl.style.setProperty("--uku-marker-text", st.text);
+                markerEl.classList.add("is-light-marker");
+            } else {
+                cellEl.style.removeProperty("--uku-marker-text");
+            }
             cellEl.classList.add("is-target");
             markerEl.textContent = fret === 0 ? "O" : st.label;
             markerEl.classList.add("visible");
@@ -865,6 +893,7 @@ export class UkuleleFretboard {
             cellEl.style.removeProperty("--uku-marker-color");
             cellEl.style.removeProperty("--uku-marker-light");
             cellEl.style.removeProperty("--uku-marker-dark");
+            cellEl.style.removeProperty("--uku-marker-text");
             markerEl.textContent = fret === 0 ? "O" : defaultNoteName;
         }
 

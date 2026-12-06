@@ -433,14 +433,15 @@
                 </div>
 
                 <div id="studioRightHints" class="studio-right-hints">
-                    <div id="fingerLegendPill" class="finger-legend-pill" title="Finger Color Scheme — Left Hand (L→R): 4 3 2 1 T • Right Hand (L→R): T 1 2 3 4&#10;T = Thumb (Green) • 1 = Index (Yellow) • 2 = Middle (Purple) • 3 = Ring (Blue) • 4 = Pinky (Coral)">
+                    <button id="fingerLegendPill" type="button" class="finger-legend-pill is-interactive" aria-haspopup="dialog" aria-expanded="false" aria-controls="fingerLegendPopover" title="Click to open Finger Color Guide">
                         <span class="finger-legend-title">Fingers</span>
                         <span id="fingerChip0" class="finger-chip chip-thumb">T</span>
                         <span class="finger-chip chip-index">1</span>
                         <span class="finger-chip chip-middle">2</span>
                         <span class="finger-chip chip-ring">3</span>
                         <span class="finger-chip chip-pinky">4</span>
-                    </div>
+                        <span class="finger-legend-help-glyph" aria-hidden="true">?</span>
+                    </button>
                     <div id="vocalLegendPill" class="finger-legend-pill vocal-legend-pill" style="display: none;" title="Hindustani Swara Palette — Sa/Pa = Achal Drone Anchors (Sage) • R/G/m &amp; D/N = Shuddha (Azure/Gold) • r/g/d/n = Komal (Indigo) • M = Tivra Ma (Rose)">
                         <span class="finger-legend-title">Swaras</span>
                         <span class="vocal-legend-chip chip-achal">Sa/Pa</span>
@@ -866,6 +867,25 @@ Bass: B2:0.5, G2:0.5, B2:0.5, D3:1 | A2:1.5, B2:0.5 | B2:1, G2:0.5, B2:0.5 | D3:
                 <span id="chordHelpAuditionLabel">Hear Down Strum</span>
             </button>
             <span id="chordHelpFooterHint" class="chord-help-footer-hint">Click brick to pin · Esc</span>
+        </div>
+    </aside>
+
+    <!-- Interactive Finger Color Guide Popover (Piano / Ukulele / Acoustic Guitar) -->
+    <aside id="fingerLegendPopover" class="finger-legend-popover" role="dialog" aria-modal="false" aria-labelledby="fingerLegendTitle" aria-hidden="true" style="display: none;">
+        <div class="finger-legend-pop-header">
+            <div class="finger-legend-pop-heading">
+                <span id="fingerLegendTitle" class="finger-legend-pop-title">Finger Color Guide</span>
+                <span id="fingerLegendSubtitle" class="finger-legend-pop-subtitle">Tap any instrument to see finger &amp; open-string colors</span>
+            </div>
+            <button id="btnCloseFingerLegend" type="button" class="chord-help-close" title="Close Finger Color Guide (Esc)" aria-label="Close Finger Color Guide">✕</button>
+        </div>
+        <div class="finger-legend-pop-body">
+            <ul id="fingerLegendList" class="finger-legend-list">
+                <!-- Dynamically populated for Piano, Ukulele, or Acoustic Guitar -->
+            </ul>
+            <div id="fingerLegendFooterNote" class="finger-legend-footer-note">
+                <!-- Play-along feedback & hand-order hint -->
+            </div>
         </div>
     </aside>
 

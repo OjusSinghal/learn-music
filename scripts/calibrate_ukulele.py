@@ -1311,9 +1311,29 @@ class UkuleleDetectorPy:
                                 is_overtone = True
                                 break
                         else:
-                            strong_indep = act >= low_act * 0.72 and (high_h2 > low_h1 * 0.06 or oct_excess >= 1.55)
-                            clear_h2_excess = act >= low_act * 0.34 and oct_excess >= 1.48 and (high_h2 > low_h3 * 0.90 or h4_excess >= 2.8)
-                            clear_h4_proof = act >= low_act * 0.16 and h4_excess >= 3.2 and high_h2 > max_clean * 0.035 and high_h2 > low_h3 * 0.90
+                            high_h1 = st["h_peaks"][1]
+                            high_has_real_h1 = high_h1 >= high_h2 * 0.65
+                            low_odd_proves_parent = low_h3 > high_h2 * 1.5 and low_h3 > low_h1 * 0.55
+                            strong_indep = (
+                                (not low_odd_proves_parent)
+                                and high_has_real_h1
+                                and act >= low_act * 0.72
+                                and (high_h2 > low_h1 * 0.06 or oct_excess >= 1.55)
+                            )
+                            clear_h2_excess = (
+                                (not low_odd_proves_parent)
+                                and high_has_real_h1
+                                and act >= low_act * 0.34
+                                and oct_excess >= 1.48
+                                and (high_h2 > low_h3 * 0.90 or h4_excess >= 2.8)
+                            )
+                            clear_h4_proof = (
+                                high_has_real_h1
+                                and act >= low_act * 0.16
+                                and h4_excess >= 3.2
+                                and high_h2 > max_clean * 0.035
+                                and high_h2 > low_h3 * 0.90
+                            )
                             if not (strong_indep or clear_h2_excess or clear_h4_proof):
                                 is_overtone = True
                                 break
@@ -1368,7 +1388,13 @@ class UkuleleDetectorPy:
                 self.streak_frames[ki] = 0
                 self.key_h1_jumped[ki] = False
                 if self.active_hold_frames[ki] > 0:
-                    self.active_hold_frames[ki] -= 1
+                    still_vibrating = (
+                        curr_h1[ki] >= 3.0
+                        and self.prev_key_h1[ki] >= 3.0
+                        and curr_h1[ki] >= self.prev_key_h1[ki] * 0.72
+                    )
+                    if self.active_hold_frames[ki] > 1 or not still_vibrating:
+                        self.active_hold_frames[ki] -= 1
                     if self.active_hold_frames[ki] > 0 and win_rms >= rms_gate * 1.45:
                         active_notes.append({"midi": midi, "rel": 0.62, "cents": 0.0})
                 self.prev_key_energy[ki] *= 0.62
@@ -1389,6 +1415,8 @@ class UkuleleDetectorPy:
             self.streak_frames[ki] = min(250, self.streak_frames[ki] + 1)
             if self.streak_frames[ki] == 1:
                 self.key_h1_jumped[ki] = h1_jump
+            elif h1_now < self.prev_key_h1[ki] * 0.60 and not is_rms_attack:
+                self.key_h1_jumped[ki] = False
             elif h1_jump:
                 self.key_h1_jumped[ki] = True
 
@@ -1402,22 +1430,29 @@ class UkuleleDetectorPy:
                 continue
 
             low_ki = ki - 12
+            low_recently_triggered = low_ki >= 0 and (now_ms - self.last_trigger_ms[low_ki] <= 320.0)
             is_beating_or_decaying_oct = (
                 self.use_overtone_verifier
                 and not item["is_exp"]
                 and low_ki >= 0
                 and self.active_hold_frames[low_ki] > 0
-                and not self.key_h1_jumped[ki]
-                and win_rms < self.prev_win_rms * 0.98
+                and (
+                    ((not self.key_h1_jumped[ki]) and win_rms < self.prev_win_rms * 0.98)
+                    or (
+                        low_recently_triggered
+                        and (not is_rms_attack)
+                        and (not is_still_rising)
+                        and (not self.strum_active)
+                        and win_rms <= self.prev_win_rms * 1.02
+                    )
+                )
             )
             is_decaying_reentry = (
                 m >= 60
                 and not self.key_h1_jumped[ki]
-                and (
-                    ((not is_rms_attack) and (not self.strum_active) and win_rms <= self.prev_win_rms * 1.02)
-                    if item["is_exp"]
-                    else ((not is_attack) and win_rms <= self.prev_win_rms * 1.04)
-                )
+                and (not is_rms_attack)
+                and (not self.strum_active)
+                and win_rms <= self.prev_win_rms * (1.02 if item["is_exp"] else 1.04)
             )
             strong_string_reattack = (
                 act > max(12.0, prev_e * 2.4)

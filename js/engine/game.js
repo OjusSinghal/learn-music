@@ -57,7 +57,7 @@ function _resolveQualityFeedback(raw) {
 }
 
 const UKULELE_FINGER_STYLES = {
-    0: { finger: 0, diagramLabel: "O", name: "Open",   primary: "#48A870", light: "#74C695", dark: "#2F8554", text: "#FFFFFF" },
+    0: { finger: 0, diagramLabel: "O", name: "Open",   primary: "#DCE3EC", light: "#F1F5F9", dark: "#A9B5C6", text: "#0F172A" },
     1: { finger: 1, diagramLabel: "1", name: "Index",  primary: "#F0C830", light: "#F8E080", dark: "#C89D14", text: "#FFFFFF" },
     2: { finger: 2, diagramLabel: "2", name: "Middle", primary: "#6848F8", light: "#B0A0F8", dark: "#4C2FD9", text: "#FFFFFF" },
     3: { finger: 3, diagramLabel: "3", name: "Ring",   primary: "#4090F8", light: "#98D8F8", dark: "#256EE0", text: "#FFFFFF" },
@@ -359,7 +359,7 @@ export class GameEngine {
                 f = ((note.fret - 1) % 4) + 1;
             }
             const base = UKULELE_FINGER_STYLES[f] || UKULELE_FINGER_STYLES[0];
-            if (typeof note.fingerColor === "string" && note.fingerColor.startsWith("#")) {
+            if (f !== 0 && typeof note.fingerColor === "string" && note.fingerColor.startsWith("#")) {
                 return {
                     ...base,
                     primary: note.fingerColor,

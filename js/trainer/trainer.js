@@ -31,14 +31,14 @@ import { AudioDatasetRecorder } from "./recorder.js";
 import { DatasetStorage } from "./storage.js";
 
 const UKULELE_FINGER_COLORS = {
-    0: "#48A870", // Open — Calm Sage
+    0: "#DCE3EC", // Open — Acoustic Pearl Ivory (distinct from play-along sage green)
     1: "#F0C830", // Index — Warm Gold
     2: "#6848F8", // Middle — Indigo
     3: "#4090F8", // Ring — Azure
     4: "#E86078"  // Pinky — Muted Rose
 };
 
-// Canonical 5-finger palette shared identically across Piano, Ukulele, and Acoustic Guitar
+// Canonical 5-finger fretted palette shared identically across Ukulele and Acoustic Guitar
 const GUITAR_FINGER_COLORS = UKULELE_FINGER_COLORS;
 
 const GUITAR_TAB_STRINGS = GUITAR_SPEC.strings;
@@ -129,7 +129,7 @@ function _injectUkuleleDiagramFallbackStyles() {
             color: #64748B;
         }
         .uku-trainer-nut-status.is-open {
-            color: #48A870;
+            color: #DCE3EC;
             font-weight: 700;
         }
         .uku-trainer-cells {
@@ -290,7 +290,7 @@ function _injectGuitarDiagramFallbackStyles() {
             color: #64748B;
         }
         .gtr-trainer-nut-status.is-open {
-            color: #48A870;
+            color: #DCE3EC;
             font-weight: 700;
         }
         .gtr-trainer-nut-status.is-muted {
@@ -1262,11 +1262,11 @@ export class SoundCollectionTrainer {
         } else if (this.instrument === "ukulele") {
             step.targetNotes.forEach((n) => {
                 const finger = typeof n.finger === "number" ? n.finger : (n.fret === 0 ? 0 : Math.min(4, n.fret || 1));
-                const bg = UKULELE_FINGER_COLORS[finger] || "#48A870";
+                const bg = UKULELE_FINGER_COLORS[finger] || UKULELE_FINGER_COLORS[0];
                 const strMeta = UKULELE_TAB_STRINGS[n.string] || { letter: "?" };
                 const fretLabel = n.fret === 0 ? "Open" : `Fret ${n.fret}`;
                 const capsule = document.createElement("div");
-                capsule.className = "target-note-capsule";
+                capsule.className = `target-note-capsule${finger === 0 || finger === 1 ? " is-light-capsule" : ""}`;
                 capsule.style.background = bg;
                 capsule.innerHTML = `
                     <span class="capsule-clef">${strMeta.letter}</span>
@@ -1278,11 +1278,11 @@ export class SoundCollectionTrainer {
         } else if (this.instrument === "guitar") {
             step.targetNotes.forEach((n) => {
                 const finger = typeof n.finger === "number" ? n.finger : (n.fret === 0 ? 0 : Math.min(4, n.fret || 1));
-                const bg = GUITAR_FINGER_COLORS[finger] || "#48A870";
+                const bg = GUITAR_FINGER_COLORS[finger] || GUITAR_FINGER_COLORS[0];
                 const strMeta = GUITAR_TAB_STRINGS[n.string] || { letter: "?", name: "?", number: "" };
                 const fretLabel = n.fret === 0 ? "Open" : `Fret ${n.fret}`;
                 const capsule = document.createElement("div");
-                capsule.className = "target-note-capsule";
+                capsule.className = `target-note-capsule${finger === 0 || finger === 1 ? " is-light-capsule" : ""}`;
                 capsule.style.background = bg;
                 capsule.innerHTML = `
                     <span class="capsule-clef">${strMeta.name}</span>
@@ -1920,7 +1920,7 @@ export class SoundCollectionTrainer {
                 string: n.string,
                 fret: n.fret,
                 finger: typeof n.finger === "number" ? n.finger : (n.fret === 0 ? 0 : 1),
-                fingerColor: palette[typeof n.finger === "number" ? n.finger : 0] || "#48A870",
+                fingerColor: palette[typeof n.finger === "number" ? n.finger : 0] || palette[0],
                 chordSymbol: step.chordSymbol || null,
                 barre: step.barre || null
             }));

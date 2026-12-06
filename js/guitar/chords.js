@@ -16,7 +16,7 @@
  *     `eadgbeIndexToTabString`, `tabStringToEadgbeIndex`) eliminate off-by-one or string-inversion bugs.
  *
  * Canonical 5-Finger Palette (100% harmonized with Piano & Ukulele, zero harsh red):
- *   -  0 (Open):   "O" -> #48A870 (Conservatory Sage)
+ *   -  0 (Open):   "O" -> #DCE3EC (Acoustic Pearl Ivory — distinct from play-along sage green)
  *   -  1 (Index):  "1" -> #F0C830 (Warm Gold)
  *   -  2 (Middle): "2" -> #6848F8 (Royal Indigo)
  *   -  3 (Ring):   "3" -> #4090F8 (Cerulean Azure)
@@ -137,7 +137,9 @@ export const EADGBE_OPEN_MIDIS = [40, 45, 50, 55, 59, 64];
 export const EADGBE_STRING_NAMES = ["E2", "A2", "D3", "G3", "B3", "E4"];
 
 /**
- * Canonical 5-color fretting finger palette aligned with Piano & Ukulele + muted slate (-1).
+ * Canonical 5-color fretting finger palette (fingers 1–4 aligned with Piano & Ukulele,
+ * Open `0` in Acoustic Pearl Ivory `#DCE3EC` to contrast against sage play-along feedback,
+ * plus muted slate `-1`).
  */
 export const GUITAR_FINGER_PALETTE = {
     0: {
@@ -146,10 +148,10 @@ export const GUITAR_FINGER_PALETTE = {
         diagramLabel: "O",
         shortLabel: "O",
         name: "Open",
-        primary: "#48A870",
-        light: "#74C695",
-        dark: "#2F8554",
-        text: "#FFFFFF"
+        primary: "#DCE3EC",
+        light: "#F1F5F9",
+        dark: "#A9B5C6",
+        text: "#0F172A"
     },
     1: {
         finger: 1,

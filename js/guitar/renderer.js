@@ -12,8 +12,9 @@
  *   string = 4 (5th line, 5th)    : A2 (MIDI 45, .042"w wound phosphor-bronze)
  *   string = 5 (Bottom line, 6th) : E2 (MIDI 40, .053"w wound phosphor-bronze)
  *
- * Canonical 5-Color Fretting Finger Palette (harmonized with Piano & Ukulele):
- *   0 = Open   (#48A870 calm conservatory sage)
+ * Canonical 5-Color Fretting Finger Palette (fingers 1–4 harmonized with Piano & Ukulele;
+ * Open `0` uses Acoustic Pearl Ivory so accurate play-along hits turning sage-emerald stand out):
+ *   0 = Open   (#DCE3EC acoustic pearl ivory)
  *   1 = Index  (#F0C830 warm gold — also index barre)
  *   2 = Middle (#6848F8 indigo)
  *   3 = Ring   (#4090F8 azure)
@@ -2279,11 +2280,11 @@ export class GuitarTabRenderer {
         let gradMid = style.primary;
         let gradBot = style.dark;
         let pillAlpha = 0.95;
-        let strokeColor = "rgba(255, 255, 255, 0.32)";
-        let textColor = "#FFFFFF";
+        let useDarkText = Boolean(style.text && style.text.toUpperCase() !== "#FFFFFF");
+        let strokeColor = useDarkText ? "rgba(255, 255, 255, 0.72)" : "rgba(255, 255, 255, 0.32)";
+        let textColor = style.text || "#FFFFFF";
         let tailTint = style.primary;
         let isGhostMissed = false;
-        let useDarkText = false;
         const feedbackTier = showAccuracy ? _normalizeFeedbackTier(null, note) : null;
 
         if (!showAccuracy) {
@@ -2293,6 +2294,7 @@ export class GuitarTabRenderer {
             strokeColor = "rgba(203, 213, 225, 0.24)";
             textColor = "rgba(226, 232, 240, 0.76)";
             tailTint = "#475569";
+            useDarkText = false;
         } else if (feedbackTier === "perfect") {
             const p = FEEDBACK_TIER_PALETTE.perfect;
             gradTop = p.light;
@@ -2302,6 +2304,7 @@ export class GuitarTabRenderer {
             strokeColor = p.stroke;
             textColor = p.text;
             tailTint = p.primary;
+            useDarkText = false;
         } else if (feedbackTier === "good") {
             const p = FEEDBACK_TIER_PALETTE.good;
             gradTop = p.light;
@@ -2333,6 +2336,7 @@ export class GuitarTabRenderer {
             textColor = p.text;
             tailTint = p.primary;
             isGhostMissed = true;
+            useDarkText = false;
         }
 
         // 1. Horizontal Sustain Duration Tail Bar
@@ -2424,7 +2428,7 @@ export class GuitarTabRenderer {
 
         // Subtle concentric inner open-string ring for fret === 0
         if (tab.fret === 0 && !isGhostMissed) {
-            ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+            ctx.strokeStyle = useDarkText ? "rgba(15, 23, 42, 0.22)" : "rgba(255, 255, 255, 0.30)";
             ctx.lineWidth = 0.85;
             ctx.beginPath();
             ctx.arc(x, y, Math.max(3.5, pillRadius - 2.5), 0, Math.PI * 2);

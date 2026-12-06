@@ -16,8 +16,8 @@ import { AudioSyncModal } from "./audio/latency_modal.js";
 import { PracticeSessionRecorder } from "./audio/session_recorder.js";
 import { MidiInputManager } from "./audio/midi.js";
 import { YousicianRenderer } from "./engine/renderer.js";
-import { UkuleleTabRenderer } from "./ukulele/renderer.js";
-import { GuitarTabRenderer } from "./guitar/renderer.js";
+import { UkuleleTabRenderer, UKULELE_FINGER_PALETTE } from "./ukulele/renderer.js";
+import { GuitarTabRenderer, GUITAR_FINGER_PALETTE } from "./guitar/renderer.js";
 import { VocalPitchRenderer } from "./vocal/renderer.js";
 import { PianoKeyboard } from "./engine/keyboard.js";
 import { UkuleleFretboard } from "./ukulele/fretboard.js";
@@ -38,7 +38,7 @@ import {
     freqToSwaraInfo
 } from "./vocal/swaras.js";
 import { GameEngine } from "./engine/game.js";
-import { PianoFingeringEngine } from "./engine/fingering.js";
+import { FINGER_PALETTE, PianoFingeringEngine } from "./engine/fingering.js";
 import { MidiFileParser } from "./parser/midi.js";
 import { MusicXmlParser } from "./parser/musicxml.js";
 import { SheetMusicScanner } from "./parser/sheet.js";
@@ -562,6 +562,9 @@ export class PianoApp {
             lastPointerType: "mouse"
         };
 
+        // Interactive Finger Color Guide Popover state (Piano / Ukulele / Acoustic Guitar)
+        this._fingerLegendOpen = false;
+
         // UI DOM references (100% consistent with index.html across Piano, Ukulele, Guitar & Vocal)
         this.dom = {
             // Top Navigation, Instrument Switcher & Views
@@ -795,6 +798,14 @@ export class PianoApp {
             btnAuditionChordStrum: document.getElementById("btnAuditionChordStrum"),
             chordHelpAuditionLabel: document.getElementById("chordHelpAuditionLabel"),
             chordHelpFooterHint: document.getElementById("chordHelpFooterHint"),
+
+            // Interactive Finger Color Guide Popover Elements
+            fingerLegendPopover: document.getElementById("fingerLegendPopover"),
+            fingerLegendTitle: document.getElementById("fingerLegendTitle"),
+            fingerLegendSubtitle: document.getElementById("fingerLegendSubtitle"),
+            btnCloseFingerLegend: document.getElementById("btnCloseFingerLegend"),
+            fingerLegendList: document.getElementById("fingerLegendList"),
+            fingerLegendFooterNote: document.getElementById("fingerLegendFooterNote"),
             toastContainer: document.getElementById("appToastContainer")
         };
 
@@ -826,6 +837,7 @@ export class PianoApp {
         this.populateSongSelector();
         this.bindEvents();
         this.bindChordHelpEvents();
+        this.bindFingerLegendEvents();
         this.bindNavigationAndCatalogEvents();
         this.bindKeyboardShortcuts();
         this.bindImportModalEvents();
@@ -940,6 +952,7 @@ export class PianoApp {
             this.trainer.close();
         }
         this.closeChordHelpPopover();
+        this.closeFingerLegendPopover();
         this.closeCompletionModal();
         this.closeModal();
         this.clearToasts();
@@ -969,6 +982,7 @@ export class PianoApp {
             this.trainer.close();
         }
         this.closeChordHelpPopover();
+        this.closeFingerLegendPopover();
         this.closeCompletionModal();
         this.closeModal();
         this.clearToasts();
@@ -995,6 +1009,7 @@ export class PianoApp {
             this.trainer.close();
         }
         this.closeChordHelpPopover();
+        this.closeFingerLegendPopover();
         this.closeCompletionModal();
         this.closeModal();
         this.clearToasts();
@@ -1183,6 +1198,10 @@ export class PianoApp {
     }
 
     handleNativeBack() {
+        if (this._fingerLegendOpen) {
+            this.closeFingerLegendPopover();
+            return true;
+        }
         if (this._chordHelpState && this._chordHelpState.visible) {
             this.closeChordHelpPopover();
             return true;
@@ -1219,6 +1238,7 @@ export class PianoApp {
     }
 
     handleAppPause() {
+        this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
             this.ukuleleTuner.close();
@@ -1739,15 +1759,25 @@ export class PianoApp {
             this.dom.shortcutsHandsLabel.textContent = isVocal ? "Accomp" : (isFretted ? "Tracks" : "Hands");
         }
         if (this.dom.fingerChip0) {
-            this.dom.fingerChip0.textContent = isGuitar ? "O" : (isUku ? "0" : "T");
-            this.dom.fingerChip0.title = isGuitar ? "O = Open String" : (isUku ? "0 = Open String" : "T = Thumb");
+            this.dom.fingerChip0.textContent = isFretted ? "0" : "T";
+            this.dom.fingerChip0.title = isFretted ? "0 = Open String (unfretted)" : "T = Thumb";
+            if (this.dom.fingerChip0.classList) {
+                this.dom.fingerChip0.classList.toggle("chip-open", isFretted);
+                this.dom.fingerChip0.classList.toggle("chip-thumb", !isFretted);
+            }
         }
         if (this.dom.fingerLegendPill) {
             this.dom.fingerLegendPill.title = isGuitar
-                ? "Guitar Fretting Finger Palette — O Open = Open String (Sage) • 1 = Index (Gold) • 2 = Middle (Indigo) • 3 = Ring (Azure) • 4 = Pinky (Rose)"
+                ? "Click for Guitar Finger Guide — 0 / O = Open String (Pearl Ivory) · 1 = Index (Gold) · 2 = Middle (Indigo) · 3 = Ring (Azure) · 4 = Pinky (Rose) · × = Muted"
                 : (isUku
-                    ? "Ukulele Fretting Finger Palette — 0 = Open String (Sage) • 1 = Index (Gold) • 2 = Middle (Indigo) • 3 = Ring (Azure) • 4 = Pinky (Rose)"
-                    : "Finger Color Scheme — Left Hand (L→R): 4 3 2 1 T • Right Hand (L→R): T 1 2 3 4\nT = Thumb (Green) • 1 = Index (Yellow) • 2 = Middle (Purple) • 3 = Ring (Blue) • 4 = Pinky (Coral)");
+                    ? "Click for Ukulele Finger Guide — 0 / O = Open String (Pearl Ivory) · 1 = Index (Gold) · 2 = Middle (Indigo) · 3 = Ring (Azure) · 4 = Pinky (Rose)"
+                    : "Click for Piano Finger Guide — T = Thumb (Sage) · 1 = Index (Gold) · 2 = Middle (Indigo) · 3 = Ring (Azure) · 4 = Pinky (Rose)");
+            this.dom.fingerLegendPill.setAttribute(
+                "aria-label",
+                isGuitar
+                    ? "Acoustic Guitar finger color guide"
+                    : (isUku ? "Ukulele finger color guide" : "Piano finger color guide")
+            );
         }
         if (this.dom.btnPlayAlongToggle) {
             this.dom.btnPlayAlongToggle.title = isVocal
@@ -1799,6 +1829,7 @@ export class PianoApp {
         }
 
         // Pause playback & clear transient overlays cleanly
+        this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         if (this.game && this.game.isPlaying) {
             this.game.pause();
@@ -2040,6 +2071,7 @@ export class PianoApp {
         }
 
         if (this.currentView === "studio" && target !== "studio") {
+            this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
             if (this.game && this.game.isPlaying) {
                 this.game.pause();
@@ -2164,6 +2196,7 @@ export class PianoApp {
             return;
         }
 
+        this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         this.closeCompletionModal();
         if (this.game.isPlaying) {
@@ -2210,6 +2243,7 @@ export class PianoApp {
 
     startSongPlayAlong(songId) {
         this.clearToasts();
+        this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         this.closeCompletionModal();
         if (this.game.isPlaying) {
@@ -2782,6 +2816,9 @@ export class PianoApp {
         if (isPlaying && typeof this.closeChordHelpPopover === "function") {
             this.closeChordHelpPopover();
         }
+        if (isPlaying && typeof this.closeFingerLegendPopover === "function") {
+            this.closeFingerLegendPopover();
+        }
         if (!this.sessionRecorder) return;
         if (isPlaying) {
             if (!this.sessionRecorder.sessionContext && this.game && this.game.song) {
@@ -2852,6 +2889,8 @@ export class PianoApp {
 
     handleSongComplete(summary) {
         if (!summary) return;
+        this.closeFingerLegendPopover();
+        this.closeChordHelpPopover();
         if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
 
         // Persist last completed session's mic WAV + synchronized telemetry asynchronously
@@ -3208,6 +3247,7 @@ export class PianoApp {
         if (this.dom.songSelect) {
             this.dom.songSelect.title = rawSong.artist ? `${rawSong.title} — ${rawSong.artist}` : rawSong.title;
         }
+        this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         this.game.setTempoMultiplier(1.0);
         this.game.loadSong(playableSong, options);
@@ -3588,6 +3628,7 @@ export class PianoApp {
     }
 
     openModal() {
+        this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         this.clearToasts();
         if (this.dom.importModal) this.dom.importModal.style.display = "flex";
@@ -3596,6 +3637,9 @@ export class PianoApp {
     _handleStudioResize() {
         if (this.currentView !== "studio" || !this.renderer) return;
         this.renderer.resize();
+        if (this._fingerLegendOpen) {
+            this._positionFingerLegendPopover();
+        }
         if (this.game && !this.game.isPlaying) {
             this.game.renderCurrentFrame();
             this._repositionOpenChordHelpAfterResize();
@@ -3604,6 +3648,9 @@ export class PianoApp {
             window.requestAnimationFrame(() => {
                 if (this.currentView !== "studio" || !this.renderer) return;
                 this.renderer.resize();
+                if (this._fingerLegendOpen) {
+                    this._positionFingerLegendPopover();
+                }
                 if (this.game && !this.game.isPlaying) {
                     this.game.renderCurrentFrame();
                     this._repositionOpenChordHelpAfterResize();
@@ -3798,7 +3845,13 @@ export class PianoApp {
             ? ["Low E (6th)", "A (5th)", "D (4th)", "G (3rd)", "B (2nd)", "High E (1st)"]
             : ["G (4th)", "C (3rd)", "E (2nd)", "A (1st)"];
         const fingerNames = { 0: "Open", 1: "Index", 2: "Middle", 3: "Ring", 4: "Pinky" };
-        const fingerColors = { 0: "#48A870", 1: "#F0C830", 2: "#6848F8", 3: "#4090F8", 4: "#E86078" };
+        const fingerColors = {
+            0: GUITAR_FINGER_PALETTE[0].primary,
+            1: GUITAR_FINGER_PALETTE[1].primary,
+            2: GUITAR_FINGER_PALETTE[2].primary,
+            3: GUITAR_FINGER_PALETTE[3].primary,
+            4: GUITAR_FINGER_PALETTE[4].primary
+        };
         const placements = [];
         const openStrings = [];
         const mutedStrings = [];
@@ -3894,11 +3947,11 @@ export class PianoApp {
             : (isGuitar ? ["E", "A", "D", "G", "B", "e"] : ["G", "C", "E", "A"]);
         const openMidis = isGuitar ? [40, 45, 50, 55, 59, 64] : [67, 60, 64, 69];
         const fingerPalette = {
-            0: { fill: "#48A870", text: "#FFFFFF" },
-            1: { fill: "#F0C830", text: "#1A1506" },
-            2: { fill: "#6848F8", text: "#FFFFFF" },
-            3: { fill: "#4090F8", text: "#FFFFFF" },
-            4: { fill: "#E86078", text: "#FFFFFF" }
+            0: { fill: GUITAR_FINGER_PALETTE[0].primary, text: GUITAR_FINGER_PALETTE[0].text || "#0F172A" },
+            1: { fill: GUITAR_FINGER_PALETTE[1].primary, text: "#1A1506" },
+            2: { fill: GUITAR_FINGER_PALETTE[2].primary, text: "#FFFFFF" },
+            3: { fill: GUITAR_FINGER_PALETTE[3].primary, text: "#FFFFFF" },
+            4: { fill: GUITAR_FINGER_PALETTE[4].primary, text: "#FFFFFF" }
         };
 
         const positiveFrets = frets.filter((f) => f > 0);
@@ -3994,7 +4047,7 @@ export class PianoApp {
             } else if (fretVal === 0) {
                 const y = gridTop - 12;
                 const midi = openMidis[i];
-                parts.push(`<g class="chord-svg-interactive" data-audition-midi="${midi}" data-audition-tab-string="${tabString}" data-audition-fret="0"><title>Tap to hear open ${escapeHtml(stringNames[i])}</title><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.2" fill="rgba(72, 168, 112, 0.16)" stroke="#48A870" stroke-width="2" /></g>`);
+                parts.push(`<g class="chord-svg-interactive" data-audition-midi="${midi}" data-audition-tab-string="${tabString}" data-audition-fret="0"><title>Tap to hear open ${escapeHtml(stringNames[i])}</title><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5.2" fill="rgba(220, 227, 236, 0.20)" stroke="#DCE3EC" stroke-width="2" /></g>`);
             } else {
                 const row = fretVal - baseFret;
                 if (row >= 0 && row < numFrets) {
@@ -4143,6 +4196,7 @@ export class PianoApp {
     _showChordHelpForBrick(brick, { pinned = false } = {}) {
         const pop = this.dom?.chordHelpPopover;
         if (!pop || !brick || !this._canInspectStrumBricks()) return;
+        this.closeFingerLegendPopover();
 
         const st = this._chordHelpState;
         const guide = this._resolveChordGuideForBrick(brick);
@@ -4201,10 +4255,18 @@ export class PianoApp {
             const placements = Array.isArray(guide.fingerPlacements) ? guide.fingerPlacements : [];
             const rawSteps = Array.isArray(guide.fingerSteps) ? guide.fingerSteps : [];
             if (placements.length > 0) {
+                const openHex = GUITAR_FINGER_PALETTE[0].primary;
+                const fallbackColors = {
+                    0: openHex,
+                    1: GUITAR_FINGER_PALETTE[1].primary,
+                    2: GUITAR_FINGER_PALETTE[2].primary,
+                    3: GUITAR_FINGER_PALETTE[3].primary,
+                    4: GUITAR_FINGER_PALETTE[4].primary
+                };
                 this.dom.chordHelpFingerSteps.innerHTML = placements.map((p) => {
                     const fNum = Number.isInteger(p.finger) ? p.finger : 1;
-                    const bg = p.fingerColor || ({ 0: "#48A870", 1: "#F0C830", 2: "#6848F8", 3: "#4090F8", 4: "#E86078" }[fNum] || "#F0C830");
-                    const isLight = fNum === 1;
+                    const bg = p.fingerColor || fallbackColors[fNum] || GUITAR_FINGER_PALETTE[1].primary;
+                    const isLight = fNum === 0 || fNum === 1;
                     const badgeLabel = fNum === 0 ? "O" : String(fNum);
                     return `
                         <li class="chord-help-step-item">
@@ -4214,16 +4276,18 @@ export class PianoApp {
                     `;
                 }).join("");
             } else if (rawSteps.length > 0) {
-                this.dom.chordHelpFingerSteps.innerHTML = rawSteps.map((stepText, idx) => `
+                const openHex = GUITAR_FINGER_PALETTE[0].primary;
+                this.dom.chordHelpFingerSteps.innerHTML = rawSteps.map((stepText) => `
                     <li class="chord-help-step-item">
-                        <span class="chord-help-finger-dot" style="background:#48A870">${idx + 1}</span>
+                        <span class="chord-help-finger-dot is-light-dot" style="background:${openHex}">O</span>
                         <span>${escapeHtml(stepText)}</span>
                     </li>
                 `).join("");
             } else {
+                const openHex = GUITAR_FINGER_PALETTE[0].primary;
                 this.dom.chordHelpFingerSteps.innerHTML = `
                     <li class="chord-help-step-item">
-                        <span class="chord-help-finger-dot" style="background:#48A870">O</span>
+                        <span class="chord-help-finger-dot is-light-dot" style="background:${openHex}">O</span>
                         <span>All active strings ring open — no fretting fingers needed.</span>
                     </li>
                 `;
@@ -4550,6 +4614,347 @@ export class PianoApp {
         }
     }
 
+    /* ======================================================================
+       Interactive Finger Color Guide Popover (Piano / Ukulele / Guitar)
+       ====================================================================== */
+
+    _getFingerLegendSpec(instrument = this.activeInstrument) {
+        if (instrument === "guitar") {
+            const p = GUITAR_FINGER_PALETTE;
+            return {
+                title: "Guitar Fretting Finger Guide",
+                subtitle: "Left-hand finger numbers & open-string colors",
+                items: [
+                    {
+                        chip: "0",
+                        name: "Open String",
+                        tag: "0 on tabs · O on diagrams",
+                        desc: "Play the string unfretted — no left-hand finger pressing any fret. Rings open off the nut.",
+                        gradient: `linear-gradient(180deg, ${p[0].light} 0%, ${p[0].primary} 56%, ${p[0].dark} 100%)`,
+                        isLight: true,
+                        isOpenRing: true,
+                        featured: true
+                    },
+                    {
+                        chip: "1",
+                        name: "Index Finger",
+                        tag: "Finger 1",
+                        desc: "1st fretting finger — also lays flat across strings for barre chords.",
+                        gradient: `linear-gradient(180deg, ${p[1].light} 0%, ${p[1].primary} 56%, ${p[1].dark} 100%)`,
+                        isLight: true
+                    },
+                    {
+                        chip: "2",
+                        name: "Middle Finger",
+                        tag: "Finger 2",
+                        desc: "2nd fretting finger.",
+                        gradient: `linear-gradient(180deg, ${p[2].light} 0%, ${p[2].primary} 56%, ${p[2].dark} 100%)`
+                    },
+                    {
+                        chip: "3",
+                        name: "Ring Finger",
+                        tag: "Finger 3",
+                        desc: "3rd fretting finger.",
+                        gradient: `linear-gradient(180deg, ${p[3].light} 0%, ${p[3].primary} 56%, ${p[3].dark} 100%)`
+                    },
+                    {
+                        chip: "4",
+                        name: "Pinky Finger",
+                        tag: "Finger 4",
+                        desc: "4th fretting finger.",
+                        gradient: `linear-gradient(180deg, ${p[4].light} 0%, ${p[4].primary} 56%, ${p[4].dark} 100%)`
+                    },
+                    {
+                        chip: "×",
+                        name: "Muted String",
+                        tag: "Skip / X",
+                        desc: "Do not strum or pluck this string (common on low bass strings in guitar chords).",
+                        isMuted: true
+                    }
+                ],
+                handOrder: "",
+                playAlongHint: "During play-along, notes you play accurately turn sage green — open strings use pearl ivory so you can tell unplayed vs. hit notes apart immediately."
+            };
+        }
+
+        if (instrument === "ukulele") {
+            const p = UKULELE_FINGER_PALETTE;
+            return {
+                title: "Ukulele Fretting Finger Guide",
+                subtitle: "Left-hand finger numbers & open-string colors",
+                items: [
+                    {
+                        chip: "0",
+                        name: "Open String",
+                        tag: "0 on tabs · O on diagrams",
+                        desc: "Play the string unfretted — no left-hand finger pressing any fret. Rings open off the nut.",
+                        gradient: `linear-gradient(180deg, ${p[0].light} 0%, ${p[0].primary} 56%, ${p[0].dark} 100%)`,
+                        isLight: true,
+                        isOpenRing: true,
+                        featured: true
+                    },
+                    {
+                        chip: "1",
+                        name: "Index Finger",
+                        tag: "Finger 1",
+                        desc: "1st fretting finger — also lays flat across strings for barre chords.",
+                        gradient: `linear-gradient(180deg, ${p[1].light} 0%, ${p[1].primary} 56%, ${p[1].dark} 100%)`,
+                        isLight: true
+                    },
+                    {
+                        chip: "2",
+                        name: "Middle Finger",
+                        tag: "Finger 2",
+                        desc: "2nd fretting finger.",
+                        gradient: `linear-gradient(180deg, ${p[2].light} 0%, ${p[2].primary} 56%, ${p[2].dark} 100%)`
+                    },
+                    {
+                        chip: "3",
+                        name: "Ring Finger",
+                        tag: "Finger 3",
+                        desc: "3rd fretting finger.",
+                        gradient: `linear-gradient(180deg, ${p[3].light} 0%, ${p[3].primary} 56%, ${p[3].dark} 100%)`
+                    },
+                    {
+                        chip: "4",
+                        name: "Pinky Finger",
+                        tag: "Finger 4",
+                        desc: "4th fretting finger.",
+                        gradient: `linear-gradient(180deg, ${p[4].light} 0%, ${p[4].primary} 56%, ${p[4].dark} 100%)`
+                    }
+                ],
+                handOrder: "",
+                playAlongHint: "During play-along, notes you play accurately turn sage green — open strings use pearl ivory so you can tell unplayed vs. hit notes apart immediately."
+            };
+        }
+
+        // Piano (1..5 Thumb through Pinky)
+        const p = FINGER_PALETTE;
+        return {
+            title: "Piano Finger Color Guide",
+            subtitle: "Standard 1–5 fingering across Left & Right hands",
+            items: [
+                {
+                    chip: "T",
+                    name: "Thumb",
+                    tag: "Finger 1",
+                    desc: "Right hand: leftmost finger · Left hand: rightmost finger.",
+                    gradient: `linear-gradient(180deg, ${p[1].light} 0%, ${p[1].primary} 56%, ${p[1].dark} 100%)`
+                },
+                {
+                    chip: "1",
+                    name: "Index Finger",
+                    tag: "Finger 2",
+                    desc: "Pointer finger on both hands.",
+                    gradient: `linear-gradient(180deg, ${p[2].light} 0%, ${p[2].primary} 56%, ${p[2].dark} 100%)`,
+                    isLight: true
+                },
+                {
+                    chip: "2",
+                    name: "Middle Finger",
+                    tag: "Finger 3",
+                    desc: "Center finger on both hands.",
+                    gradient: `linear-gradient(180deg, ${p[3].light} 0%, ${p[3].primary} 56%, ${p[3].dark} 100%)`
+                },
+                {
+                    chip: "3",
+                    name: "Ring Finger",
+                    tag: "Finger 4",
+                    desc: "Fourth finger on both hands.",
+                    gradient: `linear-gradient(180deg, ${p[4].light} 0%, ${p[4].primary} 56%, ${p[4].dark} 100%)`
+                },
+                {
+                    chip: "4",
+                    name: "Pinky Finger",
+                    tag: "Finger 5",
+                    desc: "Outer little finger on both hands.",
+                    gradient: `linear-gradient(180deg, ${p[5].light} 0%, ${p[5].primary} 56%, ${p[5].dark} 100%)`
+                }
+            ],
+            handOrder: "Left Hand (L→R): 4 · 3 · 2 · 1 · T  |  Right Hand (L→R): T · 1 · 2 · 3 · 4",
+            playAlongHint: "Play-along feedback colors:"
+        };
+    }
+
+    _renderFingerLegendPopover() {
+        const spec = this._getFingerLegendSpec(this.activeInstrument);
+        if (this.dom.fingerLegendTitle) {
+            this.dom.fingerLegendTitle.textContent = spec.title;
+        }
+        if (this.dom.fingerLegendSubtitle) {
+            this.dom.fingerLegendSubtitle.textContent = spec.subtitle;
+        }
+        if (this.dom.fingerLegendList) {
+            this.dom.fingerLegendList.innerHTML = spec.items.map((item) => {
+                const swatchClasses = [
+                    "finger-legend-swatch",
+                    item.isLight ? "is-light-swatch" : "",
+                    item.isOpenRing ? "is-open-ring" : "",
+                    item.isMuted ? "is-muted-swatch" : ""
+                ].filter(Boolean).join(" ");
+                const swatchStyle = item.gradient ? ` style="background:${escapeHtml(item.gradient)}"` : "";
+                return `
+                    <li class="finger-legend-item${item.featured ? " is-featured" : ""}">
+                        <span class="${swatchClasses}"${swatchStyle} aria-hidden="true">${escapeHtml(item.chip)}</span>
+                        <div class="finger-legend-meta">
+                            <div class="finger-legend-name-row">
+                                <span class="finger-legend-name">${escapeHtml(item.name)}</span>
+                                <span class="finger-legend-tag">${escapeHtml(item.tag)}</span>
+                            </div>
+                            <span class="finger-legend-desc">${escapeHtml(item.desc)}</span>
+                        </div>
+                    </li>
+                `;
+            }).join("");
+        }
+        if (this.dom.fingerLegendFooterNote) {
+            const handOrderHtml = spec.handOrder
+                ? `<div class="finger-legend-hand-order">${escapeHtml(spec.handOrder)}</div>`
+                : "";
+            this.dom.fingerLegendFooterNote.innerHTML = `
+                ${handOrderHtml}
+                <div>${escapeHtml(spec.playAlongHint)}</div>
+                <div class="legend-fb-row" aria-label="Play-along hit colors">
+                    <span class="legend-fb-chip"><span class="legend-fb-dot is-perfect"></span>Perfect</span>
+                    <span class="legend-fb-chip"><span class="legend-fb-dot is-good"></span>Good</span>
+                    <span class="legend-fb-chip"><span class="legend-fb-dot is-timing"></span>Early / Late</span>
+                    <span class="legend-fb-chip"><span class="legend-fb-dot is-missed"></span>Missed</span>
+                </div>
+            `;
+        }
+    }
+
+    _positionFingerLegendPopover() {
+        const pop = this.dom?.fingerLegendPopover;
+        const anchor = this.dom?.fingerLegendPill;
+        if (!pop || !anchor || typeof anchor.getBoundingClientRect !== "function") return;
+        const vw = typeof window !== "undefined" ? (window.innerWidth || 1280) : 1280;
+        const vh = typeof window !== "undefined" ? (window.innerHeight || 800) : 800;
+        const margin = 12;
+        const gap = 8;
+
+        const aRect = anchor.getBoundingClientRect();
+        const popRect = typeof pop.getBoundingClientRect === "function"
+            ? pop.getBoundingClientRect()
+            : { width: 344, height: 340 };
+        const rawW = (Number.isFinite(pop.offsetWidth) && pop.offsetWidth > 0) ? pop.offsetWidth : (popRect.width || 344);
+        const rawH = (Number.isFinite(pop.offsetHeight) && pop.offsetHeight > 0) ? pop.offsetHeight : (popRect.height || 340);
+        const popW = Math.min(vw - margin * 2, Math.max(240, rawW));
+        const popH = Math.min(vh - margin * 2, Math.max(160, rawH));
+
+        // Align right edge with the Fingers pill, strictly clamped inside the viewport
+        let left = aRect.right - popW;
+        left = Math.max(margin, Math.min(vw - popW - margin, left));
+
+        // Prefer directly below the toolbar pill; flip above only if space below is insufficient
+        let top = aRect.bottom + gap;
+        if (top + popH > vh - margin && aRect.top - gap - popH >= margin) {
+            top = aRect.top - gap - popH;
+        }
+        top = Math.max(margin, Math.min(vh - popH - margin, top));
+
+        pop.style.right = "auto";
+        pop.style.left = `${Math.round(left)}px`;
+        pop.style.top = `${Math.round(top)}px`;
+    }
+
+    openFingerLegendPopover() {
+        const pop = this.dom?.fingerLegendPopover;
+        const pill = this.dom?.fingerLegendPill;
+        if (!pop || !pill || this.isVocalMode()) return;
+
+        this.closeChordHelpPopover();
+        if (typeof this.clearToasts === "function") {
+            this.clearToasts();
+        }
+        this._renderFingerLegendPopover();
+
+        this._fingerLegendOpen = true;
+        pop.style.display = "flex";
+        pop.setAttribute("aria-hidden", "false");
+        pill.setAttribute("aria-expanded", "true");
+        pill.classList?.add("is-open");
+
+        this._positionFingerLegendPopover();
+        pop.classList?.add("is-open");
+    }
+
+    closeFingerLegendPopover({ restoreFocus = false } = {}) {
+        const wasOpen = Boolean(this._fingerLegendOpen);
+        this._fingerLegendOpen = false;
+
+        const pop = this.dom?.fingerLegendPopover;
+        const pill = this.dom?.fingerLegendPill;
+        if (pop) {
+            pop.classList?.remove("is-open");
+            pop.setAttribute("aria-hidden", "true");
+            pop.style.display = "none";
+        }
+        if (pill) {
+            pill.setAttribute("aria-expanded", "false");
+            pill.classList?.remove("is-open");
+            if (restoreFocus && wasOpen && typeof pill.focus === "function") {
+                pill.focus();
+            }
+        }
+    }
+
+    toggleFingerLegendPopover() {
+        if (this._fingerLegendOpen) {
+            this.closeFingerLegendPopover();
+        } else {
+            this.openFingerLegendPopover();
+        }
+    }
+
+    bindFingerLegendEvents() {
+        const pill = this.dom?.fingerLegendPill;
+        const pop = this.dom?.fingerLegendPopover;
+        const closeBtn = this.dom?.btnCloseFingerLegend;
+
+        if (pill && typeof pill.addEventListener === "function") {
+            pill.addEventListener("click", (e) => {
+                e.stopPropagation();
+                this.toggleFingerLegendPopover();
+            });
+            pill.addEventListener("keydown", (e) => {
+                if (e.code === "Enter" || e.code === "Space" || e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) {
+                        this.toggleFingerLegendPopover();
+                    }
+                }
+            });
+        }
+
+        if (closeBtn && typeof closeBtn.addEventListener === "function") {
+            closeBtn.addEventListener("click", () => {
+                this.closeFingerLegendPopover({ restoreFocus: true });
+            });
+            closeBtn.addEventListener("keydown", (e) => {
+                if (e.code === "Enter" || e.code === "Space" || e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!e.repeat) {
+                        this.closeFingerLegendPopover({ restoreFocus: true });
+                    }
+                }
+            });
+        }
+
+        if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+            document.addEventListener("pointerdown", (e) => {
+                if (!this._fingerLegendOpen) return;
+                const t = e.target;
+                if (!t) return;
+                if (pop && pop.contains && pop.contains(t)) return;
+                if (pill && (t === pill || (pill.contains && pill.contains(t)))) return;
+                this.closeFingerLegendPopover();
+            });
+        }
+    }
+
     bindEvents() {
         // Song dropdown (switching piece exits curriculum part mode into repertoire Studio)
         this.dom.songSelect?.addEventListener("change", (e) => {
@@ -4750,6 +5155,7 @@ export class PianoApp {
 
         // Acoustic Sound & Data Collection Trainer
         this.dom.btnOpenTrainer?.addEventListener("click", () => {
+            this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
             if (this.audioSyncModal && this.audioSyncModal.isOpen) {
                 this.audioSyncModal.close();
@@ -4984,6 +5390,7 @@ export class PianoApp {
             this.game.pause();
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
         } else {
+            this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
             this.game.play();
             if (this.dom.playIcon) this.dom.playIcon.textContent = "⏸";
@@ -4993,6 +5400,10 @@ export class PianoApp {
     bindKeyboardShortcuts() {
         window.addEventListener("keydown", (e) => {
             if (e.code === "Escape") {
+                if (this._fingerLegendOpen) {
+                    this.closeFingerLegendPopover({ restoreFocus: true });
+                    return;
+                }
                 if (this._chordHelpState && this._chordHelpState.visible) {
                     this.closeChordHelpPopover();
                     return;

@@ -330,11 +330,16 @@ const FALLBACK_CSS = `
     transform: scale(1);
     background: linear-gradient(
         180deg,
-        var(--gtr-marker-light, #74C695) 0%,
-        var(--gtr-marker-color, #48A870) 56%,
-        var(--gtr-marker-dark, #2F8554) 100%
+        var(--gtr-marker-light, #F1F5F9) 0%,
+        var(--gtr-marker-color, #DCE3EC) 56%,
+        var(--gtr-marker-dark, #A9B5C6) 100%
     );
     box-shadow: 0 1.5px 6px rgba(0, 0, 0, 0.44), inset 0 1px 1.5px rgba(255, 255, 255, 0.28);
+}
+.gtr-fret-marker.is-light-marker {
+    color: var(--gtr-marker-text, #0F172A);
+    text-shadow: none;
+    border-color: rgba(255, 255, 255, 0.65);
 }
 .gtr-open-cell.is-muted .gtr-fret-marker {
     opacity: 0.88;
@@ -926,13 +931,29 @@ export class GuitarFretboard {
             "hit-missed",
             "hit-wrong"
         );
-        markerEl.classList.remove("visible");
+        markerEl.classList.remove("visible", "is-light-marker");
 
         if (active) {
             const st = active.style || _resolveFingerStyle(active.finger, fret, active.color);
+            const isFeedbackStatus = (
+                active.status === "correct" ||
+                active.status === "perfect" ||
+                active.status === "good" ||
+                active.status === "early" ||
+                active.status === "late" ||
+                active.status === "missed" ||
+                active.status === "wrong"
+            );
+            const isLight = !isFeedbackStatus && Boolean(st.text && st.text.toUpperCase() !== "#FFFFFF");
             cellEl.style.setProperty("--gtr-marker-color", active.color || st.primary);
             cellEl.style.setProperty("--gtr-marker-light", active.lightColor || st.light);
             cellEl.style.setProperty("--gtr-marker-dark", active.darkColor || st.dark);
+            if (isLight) {
+                cellEl.style.setProperty("--gtr-marker-text", st.text);
+                markerEl.classList.add("is-light-marker");
+            } else {
+                cellEl.style.removeProperty("--gtr-marker-text");
+            }
 
             if (active.status === "preview") {
                 cellEl.classList.add("is-target");
@@ -957,9 +978,16 @@ export class GuitarFretboard {
             markerEl.classList.add("visible");
         } else if (target) {
             const st = target.style || _resolveFingerStyle(target.finger, fret);
+            const isLight = Boolean(st.text && st.text.toUpperCase() !== "#FFFFFF");
             cellEl.style.setProperty("--gtr-marker-color", st.primary);
             cellEl.style.setProperty("--gtr-marker-light", st.light);
             cellEl.style.setProperty("--gtr-marker-dark", st.dark);
+            if (isLight) {
+                cellEl.style.setProperty("--gtr-marker-text", st.text);
+                markerEl.classList.add("is-light-marker");
+            } else {
+                cellEl.style.removeProperty("--gtr-marker-text");
+            }
             cellEl.classList.add("is-target");
             markerEl.textContent = fret === 0 ? "O" : st.label;
             markerEl.classList.add("visible");
@@ -967,12 +995,14 @@ export class GuitarFretboard {
             cellEl.style.removeProperty("--gtr-marker-color");
             cellEl.style.removeProperty("--gtr-marker-light");
             cellEl.style.removeProperty("--gtr-marker-dark");
+            cellEl.style.removeProperty("--gtr-marker-text");
             cellEl.classList.add("is-muted");
             markerEl.textContent = "×";
         } else {
             cellEl.style.removeProperty("--gtr-marker-color");
             cellEl.style.removeProperty("--gtr-marker-light");
             cellEl.style.removeProperty("--gtr-marker-dark");
+            cellEl.style.removeProperty("--gtr-marker-text");
             markerEl.textContent = fret === 0 ? "O" : defaultNoteName;
         }
 

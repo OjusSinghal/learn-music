@@ -395,11 +395,14 @@ export class PracticeSessionRecorder {
         const rms = this.totalSamples > 0 ? Math.sqrt(this.sumSq / this.totalSamples) : 0;
         const perfectCount = summary.perfectCount || 0;
         const goodCount = summary.goodCount || 0;
+        const earlyCount = summary.earlyCount || 0;
+        const lateCount = summary.lateCount || 0;
+        const earlyLateCount = summary.earlyLateCount ?? (earlyCount + lateCount);
         const missedCount = summary.missedCount || 0;
         const wrongCount = summary.wrongCount || 0;
         const totalActiveNotes = summary.totalActiveNotes || 0;
-        const weightedHits = Math.round((perfectCount + goodCount * 0.85) * 100) / 100;
-        const denominator = Math.round((Math.max(totalActiveNotes, perfectCount + goodCount + missedCount) + wrongCount * 0.5) * 100) / 100;
+        const weightedHits = Math.round((perfectCount + goodCount * 0.85 + earlyLateCount * 0.55) * 100) / 100;
+        const denominator = Math.round((Math.max(totalActiveNotes, perfectCount + goodCount + earlyLateCount + missedCount) + wrongCount * 0.5) * 100) / 100;
 
         const scoreNotes = Array.isArray(extra.scoreNotes)
             ? extra.scoreNotes.map((n) => ({
@@ -472,12 +475,15 @@ export class PracticeSessionRecorder {
                 fileSizeBytes: wavBuffer ? wavBuffer.byteLength : 0
             },
             accuracyBreakdown: {
-                formula: "(perfect + 0.85 * good) / (max(totalActiveNotes, perfect + good + missed) + 0.5 * wrong) * 100",
+                formula: "(perfect + 0.85 * good + 0.55 * earlyLate) / (max(totalActiveNotes, perfect + good + earlyLate + missed) + 0.5 * wrong) * 100",
                 accuracy: summary.accuracy ?? 0,
                 score: summary.score ?? 0,
                 maxStreak: summary.maxStreak ?? 0,
                 perfectCount,
                 goodCount,
+                earlyCount,
+                lateCount,
+                earlyLateCount,
                 missedCount,
                 wrongCount,
                 totalActiveNotes,

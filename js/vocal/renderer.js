@@ -32,6 +32,76 @@ import {
 const CHORD_WINDOW_SEC = 0.055;
 const MAX_PITCH_HISTORY = 480;
 
+/**
+ * Canonical subtle 4-tier conservatory feedback colors (Studio Obsidian & Acoustic Ivory).
+ */
+const VOCAL_FEEDBACK_PALETTE = {
+    perfect: {
+        primary: "#5EB88A",
+        light: "#76C99E",
+        dark: "#418E67",
+        stroke: "rgba(94, 184, 138, 0.56)",
+        ripple: "#76C99E",
+        text: "#FFFFFF",
+        label: "Perfect",
+        rank: 0
+    },
+    good: {
+        primary: "#9FD6B7",
+        light: "#B7E3CA",
+        dark: "#76B091",
+        stroke: "rgba(159, 214, 183, 0.56)",
+        ripple: "#B7E3CA",
+        text: "#10231A",
+        label: "Good",
+        rank: 1
+    },
+    early: {
+        primary: "#D9B86C",
+        light: "#E6CC8C",
+        dark: "#AE8F49",
+        stroke: "rgba(217, 184, 108, 0.58)",
+        ripple: "#E6CC8C",
+        text: "#1F190C",
+        label: "Early",
+        rank: 2
+    },
+    late: {
+        primary: "#D9B86C",
+        light: "#E6CC8C",
+        dark: "#AE8F49",
+        stroke: "rgba(217, 184, 108, 0.58)",
+        ripple: "#E6CC8C",
+        text: "#1F190C",
+        label: "Late",
+        rank: 2
+    },
+    missed: {
+        primary: "#C97A7E",
+        light: "#D8969A",
+        dark: "#9B575B",
+        gradTop: "rgba(216, 150, 154, 0.44)",
+        gradMid: "rgba(201, 122, 126, 0.36)",
+        gradBot: "rgba(155, 87, 91, 0.44)",
+        stroke: "rgba(201, 122, 126, 0.48)",
+        text: "rgba(241, 218, 220, 0.80)",
+        label: "Missed",
+        rank: 3
+    }
+};
+
+function _normalizeVocalFeedbackKind(text, meta = null) {
+    const raw = (meta && (meta.quality || meta.kind)) || text || "";
+    const s = String(raw).trim().toLowerCase();
+    if (s.includes("miss")) return "missed";
+    if (s.includes("wrong") || s === "off") return "wrong";
+    if (s === "early") return "early";
+    if (s === "late") return "late";
+    if (s === "good") return "good";
+    if (s === "perfect" || s === "correct") return "perfect";
+    return "good";
+}
+
 function _nowMs() {
     return (typeof performance !== "undefined" && typeof performance.now === "function")
         ? performance.now()
@@ -344,12 +414,12 @@ export class VocalPitchRenderer {
         this.ghostMarks = [];
     }
 
-    triggerHitEffect(note, status = "PERFECT", label = null) {
-        const upper = String(status || "PERFECT").toUpperCase();
-        const kind = upper === "PERFECT" ? "perfect" : (upper.includes("MISS") ? "missed" : "good");
-        const color = kind === "perfect" ? "#6EE7B7" : "#E2C98A";
-        this.addHitFeedback(label || status || "Perfect", color, true, {
+    triggerHitEffect(note, status = "perfect", label = null, extraMeta = null) {
+        const kind = _normalizeVocalFeedbackKind(status, extraMeta);
+        const pal = VOCAL_FEEDBACK_PALETTE[kind] || VOCAL_FEEDBACK_PALETTE.good;
+        this.addHitFeedback(label || pal.label, (extraMeta && extraMeta.color) || pal.primary, true, {
             kind,
+            quality: kind,
             note,
             pitch: note && Number.isFinite(note.pitch) ? note.pitch : null,
             swaraOffset: note && Number.isFinite(note.swaraOffset) ? note.swaraOffset : null,
@@ -366,12 +436,9 @@ export class VocalPitchRenderer {
 
     addHitFeedback(text, color, isTreble = true, meta = null) {
         const now = _nowMs();
-        const upper = String(text || "").toUpperCase();
-        const kind = (meta && meta.kind)
-            ? meta.kind
-            : (upper.includes("MISS") ? "missed" : (upper.includes("WRONG") ? "wrong" : (upper === "PERFECT" ? "perfect" : "good")));
+        const kind = _normalizeVocalFeedbackKind(text, meta);
 
-        // Missed notes quietly dim into desaturated ghost capsules — zero punitive popups!
+        // Missed notes quietly settle into muted dusty-rose #C97A7E capsules — zero punitive popups!
         if (kind === "missed") {
             return;
         }
@@ -406,8 +473,8 @@ export class VocalPitchRenderer {
             return;
         }
 
-        const isPerfect = kind === "perfect";
-        const subtleColor = isPerfect ? "#6EE7B7" : "#E2C98A";
+        const pal = VOCAL_FEEDBACK_PALETTE[kind] || VOCAL_FEEDBACK_PALETTE.good;
+        const subtleColor = pal.ripple;
         this._swaraGlowUntil.set(swaraOffset, now + 320);
 
         this.ripples.push({
@@ -438,18 +505,23 @@ export class VocalPitchRenderer {
             });
         }
 
-        const formattedLabel = upper === "PERFECT"
-            ? "Perfect"
-            : (upper === "EARLY" ? "Early" : (upper === "LATE" ? "Late" : "Good"));
+        const formattedLabel = pal.label;
 
         const recentWhisper = this.hitTexts.find((ht) => (now - ht.createdAt) < 120);
         if (recentWhisper) {
+            const prevRank = Number.isFinite(recentWhisper.rank) ? recentWhisper.rank : 0;
+            if (pal.rank > prevRank) {
+                recentWhisper.text = formattedLabel;
+                recentWhisper.color = subtleColor;
+                recentWhisper.rank = pal.rank;
+            }
             return;
         }
         const labelY = Math.max(layout.topBarHeight + 18, layout.deckTop - 18);
         this.hitTexts.push({
             text: formattedLabel,
             color: subtleColor,
+            rank: pal.rank,
             x: layout.playheadX,
             y: labelY,
             createdAt: now,
@@ -1348,9 +1420,14 @@ export class VocalPitchRenderer {
                 const midY = (startY + item.y) * 0.5;
 
                 ctx.save();
-                ctx.strokeStyle = note.state === "correct"
-                    ? "rgba(110, 231, 183, 0.58)"
-                    : "rgba(233, 213, 161, 0.52)";
+                const meendQ = String(note.hitQuality || "").toLowerCase();
+                ctx.strokeStyle = (note.state === "correct" || note.status === "hit")
+                    ? (meendQ === "early" || meendQ === "late"
+                        ? "rgba(217, 184, 108, 0.58)"
+                        : (meendQ === "good" ? "rgba(159, 214, 183, 0.58)" : "rgba(94, 184, 138, 0.58)"))
+                    : ((note.state === "wrong" || note.status === "missed")
+                        ? "rgba(201, 122, 126, 0.46)"
+                        : "rgba(233, 213, 161, 0.52)");
                 ctx.lineWidth = Math.max(2.6, pillHalfH * 0.32);
                 ctx.lineCap = "round";
                 ctx.beginPath();
@@ -1406,9 +1483,9 @@ export class VocalPitchRenderer {
         const pillH = pillHalfH * 2;
         const topY = y - pillHalfH;
 
-        const isCorrect = note.state === "correct";
-        const isGood = isCorrect && note.hitQuality === "GOOD";
-        const isMissed = note.state === "wrong";
+        const qNorm = String(note.hitQuality || "").toLowerCase();
+        const isCorrect = note.state === "correct" || note.status === "hit";
+        const isMissed = note.state === "wrong" || note.status === "missed" || qNorm === "missed";
         const isLiveLit = Boolean(note._liveLit && note.state === "pending");
         const coverage = Number.isFinite(note._vocalCoverage) ? _clamp(note._vocalCoverage, 0, 1) : 0;
 
@@ -1420,26 +1497,22 @@ export class VocalPitchRenderer {
         let alpha = 0.94;
 
         if (isCorrect) {
-            if (isGood) {
-                gradTop = "#F2E2B8";
-                gradMid = "#E2C98A";
-                gradBot = "#B89D58";
-                strokeColor = "rgba(245, 231, 193, 0.65)";
-                textColor = "#0E131B";
-            } else {
-                gradTop = "#84D9AE";
-                gradMid = "#52B788";
-                gradBot = "#358762";
-                strokeColor = "rgba(209, 250, 229, 0.56)";
-                textColor = "#FFFFFF";
-            }
+            const tierKey = (qNorm === "early" || qNorm === "late" || qNorm === "good") ? qNorm : "perfect";
+            const pal = VOCAL_FEEDBACK_PALETTE[tierKey];
+            gradTop = pal.light;
+            gradMid = pal.primary;
+            gradBot = pal.dark;
+            strokeColor = pal.stroke;
+            textColor = pal.text;
         } else if (isMissed) {
-            gradTop = "rgba(100, 116, 139, 0.36)";
-            gradMid = "rgba(71, 85, 105, 0.30)";
-            gradBot = "rgba(30, 41, 59, 0.38)";
-            strokeColor = "rgba(148, 163, 184, 0.22)";
-            textColor = "rgba(203, 213, 225, 0.52)";
-            alpha = 0.72;
+            // Pleasant muted dusty-rose / terracotta red (#C97A7E) — calm & non-punitive
+            const missPal = VOCAL_FEEDBACK_PALETTE.missed;
+            gradTop = missPal.gradTop;
+            gradMid = missPal.gradMid;
+            gradBot = missPal.gradBot;
+            strokeColor = missPal.stroke;
+            textColor = missPal.text;
+            alpha = 0.80;
         }
 
         // Wait-mode serene breathing target halo + radial pitch-lock progress ring!
@@ -1503,16 +1576,22 @@ export class VocalPitchRenderer {
             ctx.clip();
 
             const liveGrad = ctx.createLinearGradient(x, topY, x + fillW, topY);
-            liveGrad.addColorStop(0, "rgba(82, 183, 136, 0.88)");
-            liveGrad.addColorStop(0.82, "rgba(110, 231, 183, 0.72)");
-            liveGrad.addColorStop(1, "rgba(110, 231, 183, 0.25)");
+            if (coverage >= 0.65 || isLiveLit) {
+                liveGrad.addColorStop(0, "rgba(94, 184, 138, 0.86)");
+                liveGrad.addColorStop(0.82, "rgba(118, 201, 158, 0.70)");
+                liveGrad.addColorStop(1, "rgba(118, 201, 158, 0.22)");
+            } else {
+                liveGrad.addColorStop(0, "rgba(159, 214, 183, 0.80)");
+                liveGrad.addColorStop(0.82, "rgba(183, 227, 202, 0.62)");
+                liveGrad.addColorStop(1, "rgba(183, 227, 202, 0.20)");
+            }
             ctx.fillStyle = liveGrad;
             ctx.fillRect(x, topY, fillW, pillH);
             ctx.restore();
         }
 
         // Crisp hairline rim (gold accent on Vadi swara)
-        ctx.strokeStyle = isLiveLit ? "rgba(110, 231, 183, 0.72)" : strokeColor;
+        ctx.strokeStyle = isLiveLit ? "rgba(94, 184, 138, 0.72)" : strokeColor;
         ctx.lineWidth = note.isVadi ? 1.5 : 1.05;
         ctx.beginPath();
         this.drawPill(ctx, x, topY, ribbonW, pillH, pillHalfH);
@@ -1558,7 +1637,8 @@ export class VocalPitchRenderer {
         const lyric = (typeof note.lyric === "string" && note.lyric.trim()) ? note.lyric.trim() : "";
         const showLyric = lyric && lyric.toLowerCase() !== baseSwara.toLowerCase() && lyric.toLowerCase() !== info.sargam.toLowerCase();
         if (showLyric && ribbonW >= 54) {
-            ctx.fillStyle = isMissed ? "rgba(203, 213, 225, 0.45)" : (textColor === "#0E131B" ? "rgba(14, 19, 27, 0.78)" : "rgba(248, 250, 252, 0.86)");
+            const darkInk = textColor === "#0E131B" || textColor === "#10231A" || textColor === "#1F190C";
+            ctx.fillStyle = isMissed ? "rgba(241, 218, 220, 0.65)" : (darkInk ? "rgba(14, 19, 27, 0.78)" : "rgba(248, 250, 252, 0.86)");
             ctx.font = "500 10px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
             ctx.textAlign = "left";
             ctx.textBaseline = "middle";
@@ -1659,8 +1739,9 @@ export class VocalPitchRenderer {
 
             let strokeHex = "#CBD5E1"; // Gliding / neutral acoustic ivory
             if (p1.ornament !== "meend") {
-                if (centsErr <= 28) strokeHex = "#6EE7B7";      // Calm conservatory sage (in-tune)
-                else if (centsErr <= 55) strokeHex = "#E2C98A"; // Warm champagne gold (near)
+                if (centsErr <= 24) strokeHex = "#5EB88A";      // Subtle sage-emerald (perfect in-tune)
+                else if (centsErr <= 42) strokeHex = "#9FD6B7"; // Lighter soft mist-mint (good)
+                else if (centsErr <= 65) strokeHex = "#D9B86C"; // Subtle warm ochre (near/drifting)
             }
 
             const distFade = _clamp((x1 - railWidth) / Math.max(40, playheadX - railWidth), 0.12, 1.0);

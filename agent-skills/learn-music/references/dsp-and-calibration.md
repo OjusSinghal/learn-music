@@ -1,4 +1,4 @@
-# DSP & Acoustic Calibration Reference (61-Key Piano, High-G Ukulele & Hindustani Classical Vocal)
+# DSP & Acoustic Calibration Reference (61-Key Piano, High-G Ukulele, Steel-String Acoustic Guitar & Hindustani Classical Vocal)
 
 ---
 
@@ -45,79 +45,119 @@ Measured from the 28 lossless `48,000 Hz` 16-bit mono WAV files in `/Users/ojus/
 3. **Stage 3**: Spectral Flatness (`SFM > 0.44`) & HNR pluck-click gate.
 4. **Stage 4**: Asymmetric `[-30¢, +40¢]` peak gate + parabolic sub-cent `G-C-E-A` chromatic tuner.
 5. **Stage 5**: Nylon KL-NMF (22 iters), unison-resilient scaling (`min(maxAct, secondAct * 1.45)`), symmetric adjacent-semitone skirt guard, two-ratio (`h2/h1` + `h4/h1`) octave verifier, and 4-string voice cap.
-6. **Stage 6**: 2-frame `h1`-jump decaying-ring/overtone onset guard + persistence-verified `122 ms` Strum-Aggregation Window (with `0 ms` single-note melody bypass at `28.9 ms` latency).
-7. **Stage 7**: Empirically calibrated `stringProfiles` same-pitch classifier (`MIDI 67/69/64`, Steps 29–31: `E·f3` vs `G·O`, `G·f2` vs `A·O`, `C·f4` vs `E·O`) achieving **`6/6` (`100%`, `conf >= 0.994`) Frame-1 calibration separation** and **`17/17` (`100%`) live open-string accuracy** + `identifyUkuleleChord()`.
+6. **Stage 6**: Per-string staggered-strum re-attack detector (`strongStringReattack`: `act > max(12, 2.4*prevEnergy)` & `h1 > max(10, 1.85*max(prevKeyH1, prev2KeyH1))` so trailing strings in a down/up-strum over ringing open strings always trigger), decaying-tail lookahead immunity (`isRmsAttack` + `keyH1Jumped` guard preventing phantom early onsets on monotonically decaying residual ring-out even if quiet `spectralFlux` flickers), and persistence-verified `122 ms` Strum-Aggregation Window (with `0 ms` single-note melody bypass at `28.9 ms` latency).
+7. **Stage 7**: Empirically calibrated `stringProfiles` same-pitch classifier (`MIDI 67/69/64`, Steps 29–31: `E·f3` vs `G·O`, `G·f2` vs `A·O`, `C·f4` vs `E·O`) with nominal+fundamental dual-anchored `h2..h6` search (immune to Frame-1 Helmholtz body-thump sharp `f1` pulls), `h5/h6` total upper-harmonic brightness (`measUb`, resolving `1/3`-node `r3` comb-filter nulls on Open `G4`), and goodness-of-fit confidence scaling (`1 / (1 + 0.55 * bestDist)`), achieving **`6/6` (`100%`) Frame-1 calibration separation**, **`100%` (`114/114` Perfect)** on live `uku_l1_1_p1/p2/p3` sessions + `identifyUkuleleChord()`.
 - **Real-WAV Benchmark (`31` WAVs in `audio_dataset/ukulele/samples/`)**: Blind LOOCV & Hybrid **`97.96%` F1** across all 28 core steps (`27/28` exact; **`100.00%` / `27/27`** across all strummed steps excluding slow `1.07 s` broken-arpeggio `step 27`), `0` OctErr, Silence FP `0`.
 - **OOD Synthetic 5-Model Ablation**: Tuned v2.0.0 Blind LOOCV & Hybrid **`100.00%` F1 (`28/28` exact, `8/8` unified chords, `0.94¢` tuner MAE, `0` OctErr)**.
 
 ### 4.1 Dedicated Precision Ukulele Tuner DSP (`js/ukulele/tuner_dsp.js` — `UkuleleTunerEngine`)
-Because polyphonic gameplay gates to `180 Hz` and `[C4..C6]`, the interactive Ukulele Tuner runs a dedicated zero-allocation monophonic tracker (`mic.setTunerMode(true)` lowers live HPF to `95 Hz`) across **`98–1150 Hz` (`G2..D6`)** covering **5 presets** (*Standard High-G*, *Low-G*, *D-Tuning*, *Baritone*, *Open C*) + **Chromatic** + **`A4 (430–450 Hz)`**:
-1. DC removal + 2nd-order Butterworth bandpass (`90–2600 Hz`, 64-sample reflected warm-up) + hysteresis RMS gate (`0.62×` sustain hold).
-2. `8192`-pt zero-padded Wiener–Khinchin exact linear autocorrelation → McLeod Pitch Method (`NSDF`) + YIN `CMNDF` key-maxima (`clarity >= 0.78` onset / `0.72` sustain).
-3. `8192`-pt Blackman-Harris spectral odd-harmonic prominence verifier (`prominence >= 4.0×` local floor outside ±3-bin mainlobe) solving weak-$h_1$ Low-G `G3` / Baritone `D3` octave-up traps while eliminating 100% of quiet decay-tail sub-octave drops + parabolic sub-sample refinement (`< 0.3¢` error).
-4. Median-3 + adaptive log-frequency EMA smoother, hysteresis Auto string snap / Manual lock, and `550 ms` `±5¢` hold-to-lock confirmation.
-- **Verified Accuracy**: **`100.0%` (`224/224` frames)** across the user's real recorded open-string WAVs (`G4`, `C4`, `E4`, `A4`, soft `C4`), **`0`** silence FP, and **`0.00–0.29¢`** error on severely detuned (`-100¢` flat `C4`, `+35¢` sharp `A4`) & weak-$h_1$ Low-G/Baritone synthetic benchmarks.
+Runs a dedicated zero-allocation monophonic tracker (`mic.setTunerMode(true)` sets live HPF to **`95 Hz`** for Ukulele) across **`98–1150 Hz` (`G2..D6`)** covering **5 presets** (*Standard High-G*, *Low-G*, *D-Tuning*, *Baritone*, *Open C*) + **Chromatic** + **`A4 (430–450 Hz)`**:
+- `90–2600 Hz` 2nd-order Butterworth bandpass + `8192`-pt Wiener–Khinchin NSDF/CMNDF + Blackman-Harris odd-harmonic prominence verifier (`>= 4.0×` local floor) + `550 ms` `±5¢` hold-to-lock.
+- **Verified Accuracy**: **`100.0%` (`224/224` frames)** on real recorded open-string WAVs (`G4`, `C4`, `E4`, `A4`, soft `C4`), `0` silence FP, `< 0.3¢` on detuned & weak-$h_1$ Low-G/Baritone benchmarks.
 
 ---
 
-## PART C — Hindustani Classical Vocal Acoustics & 6-Stage Pitch DSP (`js/audio/vocal_detector.js`)
+## PART C — Steel-String Acoustic Guitar Profile & 7-Stage DSP (`js/audio/guitar_detector.js`)
+
+*(Full dreadnought/OM acoustic physics study, schema & 36-step protocol in `/Users/ojus/official/piano-app/docs/GUITAR_ACOUSTIC_RESEARCH.md`.)*
+
+### 5. Acoustic Physics of Steel-String Acoustic Guitar (`E2–A2–D3–G3–B3–E4`, MIDI `40..76`, Drop-D `D2=38`)
+1. **Dreadnought / OM Body Resonances & Sub-$A_0$ Weak Fundamental**:
+   - Helmholtz soundhole mode $A_0 \approx 95\text{–}115\text{ Hz}$ (peaks near `G2–A2`) and main top-plate monopole $T(1,1) \approx 175\text{–}210\text{ Hz}$ (peaks near `F3–G#3`).
+   - Low `E2 (82.41 Hz)` and Drop-D `D2 (73.42 Hz)` fall **below $A_0$**, causing severe dipole air-cancellation of $h_1$ (`0%–18%` of $h_2/h_3$) — naive pitch pickers jump up an octave to `E3`/`D3`.
+2. **Wound Phosphor-Bronze Bass (`E2, A2, D3, G3`) vs. Plain Steel Treble (`B3, E4`)**:
+   - Crisp `G3 → B3` timbral boundary; rich `12–16` upper harmonics up to `10.5 kHz`; long `2.2–6.0 s` steel sustain; metallic pick/nail transient (`1.8–6.8 kHz`) and wound-string finger-slide squeaks (`2.0–5.0 kHz`, very low sub-`1.2 kHz` energy).
+3. **Multi-Octave 4/5/6-String Chord Doublings & Strum Sweeps (`35–145 ms`)**:
+   - Open & barre chords deliberately double octaves (`Em/E`: `E2+E3+E4` & `B2+B3`; `G`: `G2+G3+G4`; `F`: `F2+F3+F4` & `C3+C4`). Detector must preserve **true octave doublings** while suppressing spurious upper overtones (`+19, +24, +28`) and respecting muted bass strings (`Am/A/C/B7` mute `E2`; `D/Dm` mute `E2, A2`).
+4. **5 Canonical Same-Pitch Adjacent-String Unison Pairs**:
+   - `E2·f5 = A2·O [45]`, `A2·f5 = D3·O [50]`, `D3·f5 = G3·O [55]`, `G3·f4 = B3·O [59]`, `B3·f5 = E4·O [64]`. Because low strings have weak $h_1$, string-position features normalize harmonics against **`pRef = max(p1, p2)`** (`r2..r5`, `h3/h2`, `h4/h2`, `h5/h3`, stiffness $B$).
+
+### 6. Steel-String Guitar 7-Stage Polyphonic Pipeline & Verified Benchmarks (`scripts/calibrate_guitar.py`)
+1. **Stage 1 — Tuning-Adaptive HPF & Right-Edge Attack Gate**: `58.0 Hz` Standard / `48.0 Hz` Drop-D & alt tunings (`mic.js` + detector); dual `rawRMS` & Blackman-Harris `winRMS` gate (`windowEdgeRatioGate = 0.70`, `baseRmsGate = 0.0062`).
+2. **Stage 2 — `8192`-pt Blackman-Harris FFT (`4096/1024`) & Noise Subtraction**: `400 × 25 Hz` room floor subtraction (`<= 10.5 kHz`, `12` harmonics, `MIDI 38..79` = `42` templates).
+3. **Stage 3 — Metallic Chuck & Wound-String Slide-Squeak Rejection**: Rejects broadband palm-muted chucks (`SFM > 0.46`) and high-frequency finger-slide squeaks (`lowBandRatio < 0.08`, `squeakLowBandRatioMin = 0.08`).
+4. **Stage 4 — Weak-$h_1$-Safe Candidate Peak Gate & Sub-Cent Tuner**:
+   - Bass `MIDI 38..51`: allows weak/absent $h_1$ via `{h1, h3, h5, h7}` odd-harmonic prominence + Major-Triad sub-octave trap guard.
+   - Mid/Treble `MIDI >= 52`: requires direct `h1` peak + asymmetric `[-30¢, +40¢]` tension-bend tolerance.
+5. **Stage 5 — Multi-Octave-Preserving 6-String KL-NMF (24 iters)**: `maxVoices = 6`, adjacent-semitone skirt guard, dual-ratio octave residual (`rho1 >= 1.58 || rho2 >= 1.78`) preserving genuine guitar octave doubles (`E2+E3+E4`, `B2+B3`, `C3+C4`, `F2+F3+F4`) while pruning phantom harmonics.
+6. **Stage 6 — `145 ms` Persistence-Verified Strum-Aggregation & Single-Note Bypass**: Unifies 4/5/6-string down-, up-, and slow-rolled barre strums within `145 ms`; bypasses immediately (`21.3 ms` latency) for single-note melody steps.
+7. **Stage 7 — 5-Pair `stringProfiles` Classifier (Frozen Early-Attack EMA) & `identifyGuitarChord()`**: Classifies all 5 canonical unison pairs (`45/50/55/59/64`) using `pRef = max(p1, p2)` and freezes EMA after early attack (`count >= 12` or energy drop) to prevent long steel-sustain drift.
+
+Verified via pure-Python 3.9 stdlib 5-model OOD dreadnought ablation (`python3 scripts/calibrate_guitar.py --synthetic-benchmark`):
+
+| Steel-String Guitar Model (`31` Core Eval Steps — LOOCV + Zero-Shot Chords) | Overall F1 | Exact Steps | Single-Note LOOCV (`17`) | 4/5/6-Str Chords (`10`) | Chord Symbols | Octave Errors | Silence / Squeak / Chuck FP |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 1. Monophonic YIN | `48.08%` | — | — | — | — | — | `0` |
+| 2. Raw FFT Peak Picking | `60.08%` | — | — | — | — | `49` | — |
+| 3. Naive Uncalibrated NMF | `53.70%` | — | — | — | — | — | — |
+| **4. Proposed 7-Stage Guitar KL-NMF + Strum-Agg (Blind)** | **`98.67%`** | **`29/31`** | **`100.00%` (`17/17`)** | **`98.04%` (`8/10`)** | **`10/10 (100%)`** | **`0`** | **`0 / 0 / 0`** |
+| **5. Proposed 7-Stage Guitar KL-NMF + Strum-Agg (Hybrid)** | **`100.00%`** | **`31/31`** | **`100.00%` (`17/17`)** | **`100.00%` (`10/10`)** | **`10/10 (100%)`** | **`0`** | **`0 / 0 / 0`** |
+
+- **Additional Verified Metrics**: Tuner MAE **`1.07¢`**, single-note latency **`21.3 ms`**, `0` muted-bass FP, missing-$h_1$ stress (`E2 h1=0%`, `A2 weak`, `Drop-D D2 h1=0%`) **`3/3 PASS`**, all 5 string-position pairs **`10/10` Frame-1 & `10/10` Steady-State** (`conf 0.990–1.000`). Headless JS `GuitarPolyphonicDetector` matches (`0` FP, Blind chord F1 `97.1%` / 10/10 chord symbols, Hybrid `100.0%` 10/10 exact, `10/10` string positions).
+
+### 6.1 Dedicated Precision Guitar Tuner DSP (`js/guitar/tuner_dsp.js` — `GuitarTunerEngine`)
+Runs a zero-allocation monophonic tracker (`mic.setTunerMode(true)` sets live HPF to **`48 Hz`** when `instrument === "guitar"`, keeping **`95 Hz`** for Ukulele) across **`55–1200 Hz` (`A1..D6`)** covering **6 presets** (*Standard EADGBE*, *Drop D*, *Half-Step Down Eb*, *DADGAD*, *Open G*, *Open D*) + **Chromatic** + **`A4 (430–450 Hz)`**:
+- `48–3200 Hz` 2nd-order Butterworth bandpass + `8192`-pt Wiener–Khinchin NSDF/CMNDF (`Float32Array(2048)` lag buffers safe up to `96 kHz`) + `{h1,h3,h5,h7}` odd-harmonic prominence sub-octave verifier + `550 ms` `±5¢` hold-to-lock.
+- **Verified Accuracy**: `0% h1` `E2 (82.41 Hz)` MAE **`0.201¢`** (`0` oct err); `0% h1` Drop-D `D2 (73.42 Hz)` MAE **`0.168¢`** @ `48 kHz` and **`0.344¢`** @ `96 kHz` (`0` oct err); `E4` MAE **`0.090¢`**; `-85¢ G3` = `-85.0¢`; Chromatic `A4=432 Hz` = `0.0¢`; `6/6` string hold-to-lock; `0` silence FP.
+
+### 6.2 36-Step (Quick 16 Essential) Acoustic Guitar Calibration Protocol (`js/trainer/guitar_curriculum.js` → `audio_dataset/guitar/`)
+- **Categories (`36` steps)**: Step `1` Room Silence; Steps `2–7` All 6 Open Strings (`E2..E4`, `2.5–2.8 s` sustain); Steps `8–18` Fretboard & Inharmonicity Anchors (`F2`..`E5` fret 12, capturing wound→plain boundary & high-fret $B$); Steps `19–21` Dynamics & Negative Gate (soft `E3`, hard `G3`, palm-muted chucks + wound-string slide squeak `noise_negative`); Steps `22–31` 10 Essential 4/5/6-String Open & Barre Chords (`Em, E, Am, A, C, G, D, Dm [up], F [rolled barre], B7`); Steps `32–36` All 5 Same-Pitch Adjacent-String Pairs (`E2·f5`, `A2·f5`, `D3·f5`, `G3·f4`, `B3·f5`).
+- **Quick 16 Essential**: Covers Silence, all 6 Open Strings, 4 Fretboard Anchors, Step 21 Negative Gate, `Em`/`C`/`D` chords, and `E2·f5` pair — ready for immediate user recording and live `POST /api/dataset/guitar/recalibrate` on both Browser (`calibrate_guitar.py --real-wavs`) and Android (`AcousticCalibrator.calibrateGuitar`).
+
+---
+
+## PART D — Hindustani Classical Vocal Acoustics & 6-Stage Pitch DSP (`js/audio/vocal_detector.js`)
 
 *(Full vocal acoustics study, 22-Shruti tables, and mathematical derivations in `/Users/ojus/official/piano-app/docs/VOCAL_ACOUSTIC_RESEARCH.md`.)*
 
-### 5. Acoustic Physics of Hindustani Singing (Male & Female Voices)
+### 7. Acoustic Physics of Hindustani Singing (Male & Female Voices)
 1. **Movable Tonic (`Sa`) & Voice Operating Ranges**:
    - **Male (`voiceType: "male"`)**: Default `Sa = C#3` (Kali 1, MIDI `49`, `138.59 Hz`), operational compass `G2–G4` (`98–392 Hz`), detector search `72–580 Hz` (`MIDI 38..74`), Web Audio HPF `65 Hz`, in-detector bandpass `68–2400 Hz`.
    - **Female (`voiceType: "female"`)**: Default `Sa = G#3` (Kali 4, MIDI `56`, `207.65 Hz`), operational compass `D3–G5` (`147–784 Hz`), detector search `128–1080 Hz` (`MIDI 48..84`), Web Audio HPF `118 Hz`, in-detector bandpass `120–3800 Hz`.
    - **Auto / Wide (`voiceType: "auto"`)**: `72–1080 Hz` (`MIDI 38..84`), HPF `65 Hz`, bandpass `68–3800 Hz`.
 2. **Dual Formant Octave-Error Traps**:
-   - **Trap 1 (Weak-$h_1$ Formant Octave-Up, `f0 → 2 f0`)**: On low chest `/a/, /i/, /u/` (e.g., Male `G2 = 98 Hz`), $F_1$ amplifies $h_2/h_4$ by `+10..16 dB` over $h_1$, causing naive YIN & MPM to pick the first dip/peak at $\tau/2$ (`196 Hz`).
-   - **Trap 2 (Soprano Pure Head-Voice Sub-Octave, `f0 → f0/2`)**: On high Female `/u/` (e.g., `F5 = 698.5 Hz`, $h_2 < -18\text{ dB}$), both $\tau$ and $2\tau$ yield near-zero CMNDF; naive pickers drop an octave.
+   - **Trap 1 (Weak-$h_1$ Formant Octave-Up, `f0 → 2 f0`)**: On low chest `/a/, /i/, /u/` (e.g., Male `G2 = 98 Hz`), $F_1$ amplifies $h_2/h_4$ by `+10..16 dB` over $h_1$.
+   - **Trap 2 (Soprano Pure Head-Voice Sub-Octave, `f0 → f0/2`)**: On high Female `/u/` (e.g., `F5 = 698.5 Hz`, $h_2 < -18\text{ dB}$), both $\tau$ and $2\tau$ yield near-zero CMNDF.
 3. **5-Limit Just Intonation (`default: "just"`) vs `12-TET` & 22 Shrutis**:
-   - Canonical JI ratios relative to `Sa`: `1/1, 16/15, 9/8, 6/5, 5/4, 4/3, 45/32, 3/2, 8/5, 5/3, 9/5, 15/8` (differing from 12-TET by up to `±17.6¢` on `Ga`, `Dha`, `ni`, `Ni`), plus nearest 22-Shruti telemetry (`SHRUTI_22`).
-4. **Consonants, Breaths, Expressive Ornaments & Tanpura Bleed**:
-   - Unvoiced sibilants (`/s/`), voiceless plosives (`/p/`), and breaths must be rejected (`0` wrong-note spam), while soft nasal hums (`/m/, /n/, Om`) are preserved.
-   - Expressive *vibrato/kampan* (`4.5–7.0 Hz`, `±20–55¢`), *andolan* (`1.5–4.0 Hz`), *meend* glides, and *gamak* are tracked on the trailing **`2048`-sample (`42.67 ms`)** sub-frame (`21.3 ms` lower lag than `4096`).
+   - Canonical JI ratios relative to `Sa`: `1/1, 16/15, 9/8, 6/5, 5/4, 4/3, 45/32, 3/2, 8/5, 5/3, 9/5, 15/8` + `SHRUTI_22` telemetry.
 
-### 6. Production 6-Stage Real-Time `VocalPitchDetector` Pipeline (`< 0.9 ms` / hop, zero per-frame allocations)
-1. **Stage 1 — Voice-Adaptive 2nd-Order Butterworth Bandpass & Dual RMS Gate**:
-   - Applies HPF (`68 Hz` Male/Auto, `120 Hz` Female) + LPF (`2400 Hz` Male, `3800 Hz` Female/Auto) with 128-sample pre-roll to the trailing `2048`-sample sub-frame while preserving raw `4096` samples for consonant/FFT analysis. Dual `rawRms` / `bpRms` gate scales smoothly with sensitivity (`baseRmsGate = 0.0060`, calibrated floor `>= 0.0055`).
-2. **Stage 2 — Voiced / Unvoiced Consonant & Breath Pre-Gate**:
-   - Rejects sibilants (`ZCR > 0.24 && LHR_dB < 2.0`), broadband breaths (`SFM > 0.42 && LHR_dB < 4.5`), and plosive clicks (`SC > 3400 Hz && bpRms < 0.45 * rawRms`) while preserving low-ZCR high-LHR nasal hums.
-3. **Stage 3 — `4096`-pt Wiener–Khinchin Dual MPM NSDF + Unbiased pYIN `Beta(2, 18)` CMNDF + Boersma Drone-Subtracted ACF**:
-   - Single `4096`-pt FFT/IFFT produces exact linear autocorrelation $r(\tau)$ + $\mathcal{O}(\tau_{\max})$ energy recursion $m(\tau)$ → simultaneous NSDF $n(\tau)$ and unbiased CMNDF $d'(\tau)$, parabolic sub-sample refinement (`< 0.5¢`), and top $K \le 6$ candidates (always retaining $\tau_0/2$ and $2\tau_0$).
-   - During speaker-mode Tanpura bleed, applies **Boersma (1993) window-autocorrelation lag compensation** (`rwHann[tau]`) to the `1.15×` drone-subtracted `4096`-pt power spectrum, cleanly rejecting idle Tanpura while tracking both `Ga`/`Ma#` and sung `Sa`/`Pa`.
-4. **Stage 4 — `8192`-pt Blackman-Harris Formant-Invariant Log-Harmonic Summation (`LHS`) & Tanpura Comb Immunity**:
-   - Subtracts `1.65×` `400 × 25 Hz` room noise floor + narrowband `±22¢` Tanpura comb floor (`+4.5 dB` vocal presence excess on drone pitches).
-   - Evaluates compressed $\text{LHS}(f)$ ($\gamma = 25.0$, $H = 8$, $\lambda_h = h^{-0.55}$) with explicit odd-harmonic ($h_1, h_3, h_5, h_7$) disambiguation solving **both** Trap 1 (`N_odd >= 2` promotes true sub-octave) and Trap 2 (`N_odd == 0` penalizes false sub-octave `-2.50`).
-5. **Stage 5 — Sparse Causal Online HMM Pitch Tracker (`0`-Frame Lookahead, `<= 49` ops/frame)**:
-   - Continuous transition kernel allows fast *meend*/*gamak* (`±2.2 st`/hop), guards single-frame octave glitches (`-3.60` unless expected or persistent `2` frames = `42.7 ms`), and outputs normalized `voicingProb` (`isVoiced` requires `voicingProb >= 0.58 && clarity >= 0.52`).
-6. **Stage 6 — 12-Frame Vibrato/Andolan Center-Pitch Estimator, Swara/22-Shruti Mapper & Hysteresis Onset Emitter**:
-   - Classifies `"steady" | "vibrato" | "andolan" | "meend" | "gamak"`; uses `median3` during glides/onsets (`21 ms` lag) and middle-60% `trimmedLogMean` over 1 oscillation cycle during vibrato/andolan; maps to `Sa`-relative 12-Swara (`just` or `12tet`) + 22-Shruti + `±55¢` hysteresis onset emitter.
+### 8. Production 6-Stage Real-Time `VocalPitchDetector` Pipeline (`< 0.9 ms` / hop) & Verified Benchmarks
+1. Voice-adaptive 2nd-order Butterworth bandpass (`68–2400 Hz` Male / `120–3800 Hz` Female) on trailing `2048`-sample sub-frame + dual RMS gate (`baseRmsGate = 0.0060`, calibrated floor `>= 0.0055`).
+2. Voiced/Unvoiced consonant & breath pre-gate (`ZCR`, `SFM`, `LHR`, `SC`).
+3. `4096`-pt Wiener–Khinchin dual MPM NSDF + unbiased pYIN `Beta(2, 18)` CMNDF + Boersma (1993) window-compensated drone-subtracted ACF.
+4. `8192`-pt Blackman-Harris Formant-Invariant Log-Harmonic Summation (`LHS`) & narrowband `±22¢` Tanpura comb immunity solving both Trap 1 & Trap 2.
+5. Sparse Causal Online HMM (`0`-frame lookahead, `voicingProb >= 0.58 && clarity >= 0.52`).
+6. 12-Frame Vibrato/Andolan Center-Pitch Estimator, ornament classifier (`steady|vibrato|andolan|meend|gamak`), 12-Swara JI/12-TET + 22-Shruti mapper, and `±55¢` hysteresis onset emitter.
 
-### 7. Verified 5-Model Synthetic Ablation (`python3 scripts/calibrate_vocal.py --synthetic-benchmark`)
-Pure Python 3.9 stdlib 3-formant Source–Filter Male + Female benchmark across silence, vowels, Trap 1 weak-$h_1$, Trap 2 soprano `/u/`, octave leaps, `±30¢ @ 5.5 Hz` vibrato, *meend*, consonants/breaths, and speaker-mode Tanpura bleed:
+Verified via `python3 scripts/calibrate_vocal.py --synthetic-benchmark`:
 
 | Vocal Pitch Model (`calibrate_vocal.py --synthetic-benchmark`) | `RPA@50¢` | `RPA@25¢` | `OER` | `VFA` | Vibrato MAE | Silence FP | Tanpura Idle FP |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | 1. Raw Time-Domain YIN | `93.93%` | `93.93%` | `6.07%` | `3.92%` | `21.0¢` | `0` | `4` |
 | 2. Standard MPM / NSDF | `94.22%` | `94.22%` | `5.78%` | `1.96%` | `21.0¢` | `0` | `2` |
 | 3. NSDF + CMNDF + LHS (No HMM / Drone Sub) | `100.00%` | `100.00%` | `0.00%` | `3.92%` | `21.0¢` | `0` | `4` |
-| **4. Proposed 6-Stage `VocalPitchDetector` (Blind)** | **`100.00%`** | **`100.00%`** | **`0.00%`** | **`0.00%`** | **`6.6¢`** (`2.5–3.4¢` JS) | **`0`** | **`0`** |
-| **5. Proposed 6-Stage `VocalPitchDetector` (Hybrid)** | **`100.00%`** | **`100.00%`** | **`0.00%`** | **`0.00%`** | **`6.6¢`** (`2.5–3.4¢` JS) | **`0`** | **`0`** |
+| **4. Proposed 6-Stage `VocalPitchDetector` (Blind & Hybrid)** | **`100.00%`** | **`100.00%`** | **`0.00%`** | **`0.00%`** | **`6.6¢`** (`2.5–3.4¢` JS) | **`0`** | **`0`** |
 
-- **Auto-Tonic Recommendation Verification**: Male `G2..F4 → male · Kali 1 (C#3, 138.59 Hz)` · Female `D3..D5 → female · Kali 4 (G#3, 207.65 Hz)`.
-- **Headless JS `VocalPitchDetector` Verification (`verify_piano_app.sh` Stage 3)**: Male weak-$h_1$ `G2 (98 Hz)` = `0.00¢` err (`0` OER), Female pure head-voice `F5 (698.5 Hz)` = `0.11¢` err (`0` OER), Vibrato `Pa` center = `3.44¢` err, Sibilant = `0` FP, Idle Tanpura = `0` FP + sung `Ga` over Tanpura = `100%` tracked.
-
-### 8. 18-Step (Quick 8 Essential) Vocal Voice & Tonic Calibration Protocol (`js/trainer/vocal_curriculum.js` → `audio_dataset/vocal/samples/`)
-- **Quick 8 Essential (`< 45 s`)**: Step 1 Room Silence (`3.0s`), Steps 2–4 Pitch-Agnostic Voice Range Discovery (Rest $R$, Mandra Low $L$, Taar High $H$), plus Steps 5 (`Sa`), 7 (`Ga`), 9 (`Pa`), and 12 (`Taar Sa'`).
-- **Full 18 Steps**: Adds remaining Shuddha swaras (`Re, Ma, Dha, Ni`), Vikrit/Mandra anchors (`komal ga`, `tivra Ma#`, `Mandra Pa`), soft-to-strong dynamics (`Step 16`), vibrato/andolan profiling (`Step 17`), and `Sa → Pa` *meend* + quiet breath rejection (`Step 18`). Steps 5–18 transpose dynamically via `getVocalTrainingSteps(saMidi, voiceType, tuningSystem)`.
-- **Automatic Voice Classification & Tonic `Sa` Formula** (identical in `scripts/calibrate_vocal.py` and Android `AcousticCalibrator.kt`):
-  - $M = 0.50 R + 0.30 L + 0.20 (H - 12)$; $M \le 52.5 \implies \text{"male"}$, else `"female"`.
-  - $\text{rawSa} = 0.45 (L + 5) + 0.35 R + 0.20 (H - 14)$, clamped Male `[47..53]` / Female `[53..61]`.
+- **18-Step (Quick 8 Essential) Vocal Protocol (`js/trainer/vocal_curriculum.js`)**: $M = 0.50 R + 0.30 L + 0.20 (H - 12) \le 52.5 \implies \text{"male"}$, $\text{rawSa} = 0.45 (L + 5) + 0.35 R + 0.20 (H - 14)$ (clamped Male `[47..53]` / Female `[53..61]`).
 
 ---
 
-## PART D — Mandatory Browser ↔ Android Calibration & DSP Parity
+## PART E — Audio & Bluetooth Loopback Latency Calibration (`js/audio/latency_calibrator.js`, `piano_worklet.js`, `mic.js`)
 
-- **Single-Source Runtime DSP**: Both Browser and Android WebView run the exact same `js/audio/polyphonic_detector.js`, `js/audio/ukulele_detector.js`, `js/audio/vocal_detector.js`, `js/audio/piano_worklet.js`, `js/audio/mic.js`, and bundled `js/audio/{calibrated,ukulele,vocal}_profile.js` (packaged via `android/app/build.gradle.kts` `syncWebAssets`).
-- **Dual-Implementation Calibration Lockstep**: Whenever calibration math, FFT/window/hop sizes (`4096/2048/8192/4096/1024`), Piano (`10` harmonics), Ukulele (`8` harmonics, `strumWindowMs=122`, `pluckFlatnessGate=0.44`, `windowEdgeRatioGate=0.70`, `stringProfiles` Steps 29–31), or Vocal (`calibrateVocal`, `68–3800 Hz` bandpass, `400 × 25 Hz` silence floor `0.0055`, Wiener–Khinchin NSDF+CMNDF + LHS, `M <= 52.5` Male/Female split, `0.45*(L+5)+0.35*R+0.20*(H-14)` tonic formula, `voiceProfile`/`swaraOffsetsCents`) are modified in **`scripts/calibrate_{and_benchmark,ukulele,vocal}.py`** OR in **`android/app/src/main/java/com/ojussinghal/learnmusic/AcousticCalibrator.kt`**, you **MUST** port the exact change to the counterpart implementation and update `AcousticCalibratorTest.kt` + `verify_piano_app.sh` Stage 5 before finishing.
+1. **Shared Hardware Clock (`mic.getAudioContext()` + `AudioWorkletGlobalScope.currentFrame`)**:
+   - `PianoCaptureWorkletProcessor` supports `setCalibrationMode({ enabled: true/false })`, emitting raw `128`-sample `calChunk` payloads stamped with `currentFrame` while pausing `4096`-window detection (zero extra work when disabled).
+   - `AcousticLoopbackCalibrator` schedules a `400 ms` `-36 dBFS` Bluetooth A2DP wake-up carrier + `7` Hann-tapered `25 ms` `900–4500 Hz` log-sweep chirps spaced `520 ms` apart strictly on `mic.getAudioContext()` (zero cross-context clock drift).
+2. **Matched-Filter Cross-Correlation & Hardware Split**:
+   - Pure-JS Float64 Radix-2 FFT analytic/Hilbert-envelope normalized cross-correlation (`correlatePulseLagMs`) + parabolic sub-sample interpolation + out-of-band noise-floor SNR (`searchMinMs: 0`, `searchMaxMs: 460`) achieves **`<= 0.04 ms` error** across `0 / 45 / 185 / 310 ms` + heavy noise/phase shifts and **`0` FP** on silence/white noise.
+   - `analyzeLoopbackResults` filters low-SNR pulses and rejects MAD outliers to compute median `roundTripHwMs`, `jitterMs`, and `confidence` (`high | medium | low`).
+   - `computeLatencySplit(roundTripHwMs, opts)` derives `audioVisualOffsetMs = roundTripHwMs - estimatedInputPlusDisplayMs` (`38 ms` desktop / `60 ms` Android WebView baseline, clamped `0..450 ms`), `micRoundTripMs` (`0..600 ms`), and `dspLatencyMs` (`42 ms`).
+3. **Bluetooth HFP/SCO Guard, Strum `onsetDelayMs` & 8-Beat Tap Fallback**:
+   - `PianoMicrophone` prefers Built-In non-Bluetooth microphones on `auto`, exposes `listInputDevices()`/`setInputDeviceId()`, flags `<= 16 kHz` HFP/SCO collapse (`isLikelyBluetoothSco`), and forwards Ukulele/Guitar strum-buffer `onsetDelayMs` (`0..160 ms`) into `GameEngine` so chord strums are never late-biased.
+   - `TapBeatCalibrator` discards 2 warm-up taps and computes median visual offset + jitter across beats 3–8 (`66 BPM`, covering `0..450 ms` without beat wraparound).
+
+---
+
+## PART F — Mandatory Browser ↔ Android Calibration & DSP Parity
+
+- **Single-Source Runtime DSP**: Both Browser and Android WebView run the exact same `js/audio/polyphonic_detector.js`, `js/audio/ukulele_detector.js`, `js/audio/guitar_detector.js`, `js/audio/vocal_detector.js`, `js/ukulele/tuner_dsp.js`, `js/guitar/tuner_dsp.js`, `js/audio/piano_worklet.js`, `js/audio/mic.js`, `js/audio/latency_calibrator.js`, `js/audio/latency_modal.js`, and bundled `js/audio/{calibrated,ukulele,guitar,vocal}_profile.js` (packaged via `android/app/build.gradle.kts` `syncWebAssets`), paired with Android's native `AudioRouteMonitor.kt` (`MODE_NORMAL` A2DP guard + `AudioDeviceCallback`).
+- **Dual-Implementation Calibration Lockstep**: Whenever calibration math, FFT/window/hop sizes (`4096/2048/8192/4096/1024`), Piano (`10` harmonics), Ukulele (`8` harmonics, `strumWindowMs=122`, `pluckFlatnessGate=0.44`, `windowEdgeRatioGate=0.70`, 3-pair `stringProfiles`), **Acoustic Guitar (`calibrateGuitar`, `MIDI 38..79`, `12` harmonics, `hpfHzStandard=58.0`, `hpfHzDropD=48.0`, `maxFreqHz=10500.0`, `strumWindowMs=145`, `pluckFlatnessGate=0.46`, `lowBandRatioGate=0.08`, `squeakLowBandRatioMin=0.08`, `windowEdgeRatioGate=0.70`, `B ∈ [0.00003..0.00066]`, weak-$h_1$-immune `pRef=max(p1,p2)` 5-pair `stringProfiles` `45/50/55/59/64`)**, or Vocal (`calibrateVocal`, `68–3800 Hz`, Wiener–Khinchin NSDF+CMNDF + LHS, `M <= 52.5`, tonic `Sa` formula) are modified in **`scripts/calibrate_{and_benchmark,ukulele,guitar,vocal}.py`** OR in **`android/app/src/main/java/com/ojussinghal/learnmusic/AcousticCalibrator.kt`**, you **MUST** port the exact change to the counterpart implementation and update `AcousticCalibratorTest.kt` + `verify_piano_app.sh` Stage 5 before finishing.

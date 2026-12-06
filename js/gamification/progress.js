@@ -9,6 +9,7 @@ import { PIANO_CURRICULUM } from "../curriculum/index.js";
 
 const DEFAULT_STORAGE_KEY = "yousician_piano_progress_v1";
 const UKULELE_STORAGE_KEY = "yousician_ukulele_progress_v1";
+export const GUITAR_STORAGE_KEY = "yousician_guitar_progress_v1";
 export const VOCAL_STORAGE_KEY = "yousician_vocal_progress_v1";
 const IN_MEMORY_FALLBACK_STORE = new Map();
 
@@ -28,6 +29,15 @@ export const UKULELE_RANKS = [
     { rank: 4, id: "fretboard_stylist", title: "Fretboard Stylist", minXp: 1300 },
     { rank: 5, id: "chord_melody_artist", title: "Chord-Melody Artist", minXp: 2400 },
     { rank: 6, id: "conservatory_ukulelist", title: "Conservatory Ukulelist", minXp: 4000 }
+];
+
+export const GUITAR_RANKS = [
+    { rank: 1, id: "open_string_novice",           title: "Open-String Novice",           minXp: 0 },
+    { rank: 2, id: "campfire_strummer",            title: "Campfire Strummer",            minXp: 500 },
+    { rank: 3, id: "folk_balladeer",               title: "Folk Balladeer",               minXp: 1500 },
+    { rank: 4, id: "fingerstyle_artisan",          title: "Fingerstyle Artisan",          minXp: 3200 },
+    { rank: 5, id: "fretboard_virtuoso",           title: "Fretboard Virtuoso",           minXp: 5800 },
+    { rank: 6, id: "acoustic_conservatory_master", title: "Acoustic Conservatory Master", minXp: 9500 }
 ];
 
 export const VOCAL_RANKS = [
@@ -122,6 +132,49 @@ export const UKULELE_ACHIEVEMENT_DEFINITIONS = [
         id: "concert_repertoire",
         title: "Island Repertoire",
         description: "Complete 3 full ukulele song play-along arrangements."
+    }
+];
+
+export const GUITAR_ACHIEVEMENT_DEFINITIONS = [
+    {
+        id: "first_steps",
+        title: "First Six-String Resonance",
+        description: "Complete your first acoustic guitar curriculum part or song play-along."
+    },
+    {
+        id: "chord_explorer",
+        title: "Muted-Bass Discipline",
+        description: "Complete an acoustic guitar Chords & Strumming study part or chordal piece."
+    },
+    {
+        id: "two_hand_harmony",
+        title: "Campfire Groove",
+        description: "Complete a combined acoustic guitar chord-and-melody piece with both lanes active."
+    },
+    {
+        id: "precision_95",
+        title: "Travis Picker (95%+)",
+        description: "Finish any acoustic guitar lesson part or song with 95% or higher accuracy."
+    },
+    {
+        id: "golden_touch",
+        title: "Barre Breaker",
+        description: "Earn 3 stars on 5 different acoustic guitar curriculum parts or songs."
+    },
+    {
+        id: "streak_3",
+        title: "Pentatonic Explorer",
+        description: "Practice acoustic guitar on 3 consecutive days."
+    },
+    {
+        id: "level_complete",
+        title: "Full-Neck Voyager",
+        description: "Complete every lesson and part in a full acoustic guitar curriculum level."
+    },
+    {
+        id: "concert_repertoire",
+        title: "Guitar Conservatory Graduate",
+        description: "Complete 3 full acoustic guitar song play-along arrangements."
     }
 ];
 
@@ -241,11 +294,15 @@ export class ProgressManager {
     constructor(options = {}) {
         this.instrument = options.instrument === "ukulele"
             ? "ukulele"
-            : (options.instrument === "vocal" ? "vocal" : "piano");
+            : (options.instrument === "guitar"
+                ? "guitar"
+                : (options.instrument === "vocal" ? "vocal" : "piano"));
         this.storageKey = options.storageKey || (
             this.instrument === "ukulele"
                 ? UKULELE_STORAGE_KEY
-                : (this.instrument === "vocal" ? VOCAL_STORAGE_KEY : DEFAULT_STORAGE_KEY)
+                : (this.instrument === "guitar"
+                    ? GUITAR_STORAGE_KEY
+                    : (this.instrument === "vocal" ? VOCAL_STORAGE_KEY : DEFAULT_STORAGE_KEY))
         );
         this.storage = resolveStorageBackend(options.storage || null);
         this.curriculum = Array.isArray(options.curriculum)
@@ -255,12 +312,16 @@ export class ProgressManager {
             ? options.ranks
             : (this.instrument === "ukulele"
                 ? UKULELE_RANKS
-                : (this.instrument === "vocal" ? VOCAL_RANKS : PIANIST_RANKS));
+                : (this.instrument === "guitar"
+                    ? GUITAR_RANKS
+                    : (this.instrument === "vocal" ? VOCAL_RANKS : PIANIST_RANKS)));
         this.achievementDefinitions = Array.isArray(options.achievements) && options.achievements.length > 0
             ? options.achievements
             : (this.instrument === "ukulele"
                 ? UKULELE_ACHIEVEMENT_DEFINITIONS
-                : (this.instrument === "vocal" ? VOCAL_ACHIEVEMENT_DEFINITIONS : ACHIEVEMENT_DEFINITIONS));
+                : (this.instrument === "guitar"
+                    ? GUITAR_ACHIEVEMENT_DEFINITIONS
+                    : (this.instrument === "vocal" ? VOCAL_ACHIEVEMENT_DEFINITIONS : ACHIEVEMENT_DEFINITIONS)));
         this.onChange = typeof options.onChange === "function" ? options.onChange : null;
 
         this._partIndex = new Map();

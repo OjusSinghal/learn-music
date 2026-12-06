@@ -10,6 +10,76 @@
 
 import { FINGER_PALETTE, PianoFingeringEngine } from "./fingering.js";
 
+/**
+ * Canonical subtle 4-tier conservatory feedback colors (Studio Obsidian & Acoustic Ivory).
+ */
+const PIANO_FEEDBACK_PALETTE = {
+    perfect: {
+        primary: "#5EB88A",
+        light: "#76C99E",
+        dark: "#418E67",
+        stroke: "rgba(94, 184, 138, 0.50)",
+        ripple: "#76C99E",
+        text: "#FFFFFF",
+        label: "Perfect",
+        rank: 0
+    },
+    good: {
+        primary: "#9FD6B7",
+        light: "#B7E3CA",
+        dark: "#76B091",
+        stroke: "rgba(159, 214, 183, 0.52)",
+        ripple: "#B7E3CA",
+        text: "#10231A",
+        label: "Good",
+        rank: 1
+    },
+    early: {
+        primary: "#D9B86C",
+        light: "#E6CC8C",
+        dark: "#AE8F49",
+        stroke: "rgba(217, 184, 108, 0.52)",
+        ripple: "#E6CC8C",
+        text: "#1F190C",
+        label: "Early",
+        rank: 2
+    },
+    late: {
+        primary: "#D9B86C",
+        light: "#E6CC8C",
+        dark: "#AE8F49",
+        stroke: "rgba(217, 184, 108, 0.52)",
+        ripple: "#E6CC8C",
+        text: "#1F190C",
+        label: "Late",
+        rank: 2
+    },
+    missed: {
+        primary: "#C97A7E",
+        light: "#D8969A",
+        dark: "#9B575B",
+        gradTop: "rgba(216, 150, 154, 0.44)",
+        gradMid: "rgba(201, 122, 126, 0.36)",
+        gradBot: "rgba(155, 87, 91, 0.44)",
+        stroke: "rgba(201, 122, 126, 0.46)",
+        text: "rgba(241, 218, 220, 0.80)",
+        label: "Missed",
+        rank: 3
+    }
+};
+
+function _normalizeFeedbackKind(text, meta = null) {
+    const raw = (meta && (meta.quality || meta.kind)) || text || "";
+    const s = String(raw).trim().toLowerCase();
+    if (s.includes("miss")) return "missed";
+    if (s.includes("wrong") || s === "off") return "wrong";
+    if (s === "early") return "early";
+    if (s === "late") return "late";
+    if (s === "good") return "good";
+    if (s === "perfect" || s === "correct") return "perfect";
+    return "good";
+}
+
 export class YousicianRenderer {
     constructor(canvas, options = {}) {
         this.canvas = canvas;
@@ -196,22 +266,49 @@ export class YousicianRenderer {
         }
     }
 
+    resetEffects() {
+        this.particles = [];
+        this.hitTexts = [];
+        this.ripples = [];
+        this.ghostMarks = [];
+    }
+
+    clearWrongHints() {
+        this.ghostMarks = [];
+    }
+
+    triggerHitEffect(note, quality = "perfect", label = null, extraMeta = null) {
+        const kind = _normalizeFeedbackKind(quality, extraMeta);
+        const pal = PIANO_FEEDBACK_PALETTE[kind] || PIANO_FEEDBACK_PALETTE.good;
+        const hand = (extraMeta && (extraMeta.hand === "left" || extraMeta.hand === "right"))
+            ? extraMeta.hand
+            : this.getNoteHand(note);
+        const isTreble = (extraMeta && typeof extraMeta.isTreble === "boolean")
+            ? extraMeta.isTreble
+            : hand === "right";
+        this.addHitFeedback(label || pal.label, (extraMeta && extraMeta.color) || pal.primary, isTreble, {
+            kind,
+            quality: kind,
+            note,
+            pitch: note && Number.isFinite(note.pitch) ? note.pitch : null,
+            hand,
+            delta: extraMeta ? extraMeta.delta : undefined
+        });
+    }
+
     addHitFeedback(text, color, isTreble = true, meta = null) {
         if (isTreble && !this.activeHands.right) return;
         if (!isTreble && !this.activeHands.left) return;
 
         const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-        const upper = String(text || "").toUpperCase();
-        const kind = (meta && meta.kind)
-            ? meta.kind
-            : (upper.includes("MISS") ? "missed" : (upper.includes("WRONG") ? "wrong" : (upper === "PERFECT" ? "perfect" : "good")));
+        const kind = _normalizeFeedbackKind(text, meta);
 
-        // 1. Missed notes: zero red popups and zero particles — the note pill quietly dims into a ghost capsule
+        // 1. Missed notes: zero popups and zero particles — the note pill quietly settles into muted dusty-rose #C97A7E
         if (kind === "missed") {
             return;
         }
 
-        // 2. Off-target key press: zero red popups/particles — place a quiet translucent ghost ring at the played pitch height
+        // 2. Off-target key press: zero popups/particles — place a quiet translucent ghost ring at the played pitch height
         if (kind === "wrong") {
             const playedPitch = (meta && Number.isFinite(meta.pitch))
                 ? meta.pitch
@@ -229,7 +326,7 @@ export class YousicianRenderer {
             return;
         }
 
-        // 3. Positive hit ("perfect" | "good"): delicate concentric ripple at note head + whisper micro-label
+        // 3. Positive hit ("perfect" | "good" | "early" | "late"): delicate concentric ripple + whisper micro-label
         const x = this.getPlayheadX();
         const layout = this._lastLayout;
         const pitch = (meta && Number.isFinite(meta.pitch))
@@ -244,8 +341,8 @@ export class YousicianRenderer {
             rippleY = this.getNoteY(pitch, clef, layout.trebleCenterY, layout.bassCenterY, layout.staffSpacing);
         }
 
-        const isPerfect = kind === "perfect";
-        const subtleColor = isPerfect ? "#86EFAC" : "#E9D5A1";
+        const pal = PIANO_FEEDBACK_PALETTE[kind] || PIANO_FEEDBACK_PALETTE.good;
+        const subtleColor = pal.ripple;
 
         this.ripples.push({
             x,
@@ -279,16 +376,16 @@ export class YousicianRenderer {
         }
 
         // Deduplicate per-beat chord micro-labels so multi-note chords show a single poised whisper
-        const formattedLabel = upper === "PERFECT"
-            ? "Perfect"
-            : (upper === "EARLY" ? "Early" : (upper === "LATE" ? "Late" : text));
+        const formattedLabel = pal.label;
         const recentSameStaff = this.hitTexts.find(
             (ht) => ht.isTreble === isTreble && (now - ht.createdAt) < 90
         );
         if (recentSameStaff) {
-            if (!isPerfect && recentSameStaff.text === "Perfect") {
+            const prevRank = Number.isFinite(recentSameStaff.rank) ? recentSameStaff.rank : 0;
+            if (pal.rank > prevRank) {
                 recentSameStaff.text = formattedLabel;
                 recentSameStaff.color = subtleColor;
+                recentSameStaff.rank = pal.rank;
             }
             return;
         }
@@ -300,6 +397,7 @@ export class YousicianRenderer {
         this.hitTexts.push({
             text: formattedLabel,
             color: subtleColor,
+            rank: pal.rank,
             x,
             y: labelY,
             isTreble,
@@ -858,22 +956,27 @@ export class YousicianRenderer {
             let textColor = "#FFFFFF";
             let isGhostMissed = false;
 
-            // Subtle, non-punitive hit/miss styling when hand accuracy is active
+            // Subtle 4-tier conservatory hit/miss styling when hand accuracy is active
             if (showAccuracy) {
-                if (note.state === "correct") {
-                    gradTop = "#84D9AE";
-                    gradMid = "#52B788";
-                    gradBot = "#358762";
+                const qNorm = String(note.hitQuality || "").toLowerCase();
+                if (note.state === "correct" || note.status === "hit") {
+                    const tierKey = (qNorm === "early" || qNorm === "late" || qNorm === "good") ? qNorm : "perfect";
+                    const pal = PIANO_FEEDBACK_PALETTE[tierKey];
+                    gradTop = pal.light;
+                    gradMid = pal.primary;
+                    gradBot = pal.dark;
                     pillAlpha = 0.92;
-                    strokeColor = "rgba(209, 250, 229, 0.42)";
-                } else if (note.state === "wrong") {
-                    // Calm desaturated slate ghost capsule instead of harsh red
-                    gradTop = "rgba(100, 116, 139, 0.34)";
-                    gradMid = "rgba(71, 85, 105, 0.30)";
-                    gradBot = "rgba(30, 41, 59, 0.36)";
-                    pillAlpha = 0.76;
-                    strokeColor = "rgba(148, 163, 184, 0.20)";
-                    textColor = "rgba(203, 213, 225, 0.48)";
+                    strokeColor = pal.stroke;
+                    textColor = pal.text;
+                } else if (note.state === "wrong" || note.status === "missed" || qNorm === "missed") {
+                    // Pleasant muted dusty-rose / terracotta red (#C97A7E) — calm & non-punitive
+                    const missPal = PIANO_FEEDBACK_PALETTE.missed;
+                    gradTop = missPal.gradTop;
+                    gradMid = missPal.gradMid;
+                    gradBot = missPal.gradBot;
+                    pillAlpha = 0.82;
+                    strokeColor = missPal.stroke;
+                    textColor = missPal.text;
                     isGhostMissed = true;
                 }
             }

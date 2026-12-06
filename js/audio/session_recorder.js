@@ -3,7 +3,7 @@
  * =================================================
  * Captures gapless mono 16-bit PCM WAV microphone audio plus synchronized
  * detector-onset and evaluator hit/wrong/missed telemetry during live Studio
- * playthroughs (Piano & Ukulele).
+ * playthroughs (Piano, Ukulele, Guitar & Vocal).
  *
  * Persistence policy:
  * - Only saves when a lesson part or song finishes completely (`onSongComplete`)
@@ -27,6 +27,39 @@ function _nowMs() {
 
 function _round4(v) {
     return Number.isFinite(v) ? Math.round(v * 10000) / 10000 : 0;
+}
+
+function _normalizeLatencyMeta(raw) {
+    if (!raw || typeof raw !== "object") {
+        return {
+            enabled: false,
+            presetId: "speakers_wired",
+            audioVisualOffsetMs: 0,
+            micRoundTripMs: 0,
+            dspLatencyMs: 0,
+            inputDeviceLabel: null,
+            outputRouteKey: "default"
+        };
+    }
+    const clampMs = (v, max) => {
+        const n = Number(v);
+        if (!Number.isFinite(n)) return 0;
+        return Math.round(Math.max(0, Math.min(max, n)) * 10) / 10;
+    };
+    const rawRt = raw.micRoundTripMs !== undefined ? raw.micRoundTripMs : raw.roundTripHwMs;
+    return {
+        enabled: Boolean(raw.enabled),
+        presetId: (typeof raw.presetId === "string" && raw.presetId.trim()) ? raw.presetId.trim() : "speakers_wired",
+        audioVisualOffsetMs: clampMs(raw.audioVisualOffsetMs ?? 0, 450),
+        micRoundTripMs: clampMs(rawRt ?? 0, 600),
+        dspLatencyMs: clampMs(raw.dspLatencyMs ?? 0, 120),
+        inputDeviceLabel: (typeof raw.inputDeviceLabel === "string" && raw.inputDeviceLabel.trim())
+            ? raw.inputDeviceLabel.trim()
+            : null,
+        outputRouteKey: (typeof raw.outputRouteKey === "string" && raw.outputRouteKey.trim())
+            ? raw.outputRouteKey.trim()
+            : "default"
+    };
 }
 
 export function sanitizeSessionId(rawId) {
@@ -134,7 +167,9 @@ export class PracticeSessionRecorder {
         this.reset();
         const instrument = context.instrument === "ukulele"
             ? "ukulele"
-            : (context.instrument === "vocal" ? "vocal" : "piano");
+            : (context.instrument === "guitar"
+                ? "guitar"
+                : (context.instrument === "vocal" ? "vocal" : "piano"));
         const sessionType = context.sessionType === "lesson_part" ? "lesson_part" : "song";
         const rawId = context.sessionId || context.partId || context.songId || "unknown_piece";
         const sessionId = sanitizeSessionId(rawId);
@@ -154,7 +189,8 @@ export class PracticeSessionRecorder {
             bpm: context.bpm || 100,
             timeSignature: Array.isArray(context.timeSignature) ? [...context.timeSignature] : [4, 4],
             keySignature: context.keySignature || null,
-            vocalConfig: context.vocalConfig ? { ...context.vocalConfig } : null
+            vocalConfig: context.vocalConfig ? { ...context.vocalConfig } : null,
+            latency: context.latency ? _normalizeLatencyMeta(context.latency) : null
         };
     }
 
@@ -308,7 +344,8 @@ export class PracticeSessionRecorder {
                     stringConfidence: typeof n.stringConfidence === "number" ? n.stringConfidence : null,
                     swara: n.swara || null,
                     swaraName: n.swaraName || null,
-                    f0Hz: Number.isFinite(n.f0Hz ?? n.centerFreq) ? Math.round((n.f0Hz ?? n.centerFreq) * 10) / 10 : null
+                    f0Hz: Number.isFinite(n.f0Hz ?? n.centerFreq) ? Math.round((n.f0Hz ?? n.centerFreq) * 10) / 10 : null,
+                    ...(Number.isFinite(Number(n.onsetDelayMs)) ? { onsetDelayMs: Math.max(0, Math.min(160, Math.round(Number(n.onsetDelayMs)))) } : {})
                 })),
                 activeMidis: Array.isArray(result.activeMidis) ? [...result.activeMidis] : [],
                 expectedMidis: Array.isArray(info.expectedMidis) ? [...info.expectedMidis] : null,
@@ -413,8 +450,16 @@ export class PracticeSessionRecorder {
                 metronomeEnabled: Boolean(extra.metronomeEnabled),
                 micSensitivity: extra.micSensitivity ?? null,
                 ukuleleTuning: extra.ukuleleTuning || null,
+                guitarTuning: extra.guitarTuning || null,
                 vocalConfig: extra.vocalConfig || this.sessionContext.vocalConfig || null,
-                calibrationProfileVersion: extra.calibrationProfileVersion || null
+                calibrationProfileVersion: extra.calibrationProfileVersion || null,
+                latency: _normalizeLatencyMeta(
+                    extra.latency ||
+                    extra.latencyCalibration ||
+                    this.sessionContext.runtimeConfig?.latency ||
+                    this.sessionContext.latency ||
+                    null
+                )
             },
             audio: {
                 sampleRate: this.sampleRate,

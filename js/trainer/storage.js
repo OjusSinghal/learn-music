@@ -7,6 +7,8 @@
  *                  audio URL `/audio_dataset/samples/<file>`
  * - `"ukulele"` -> key `"yousician_ukulele_dataset_manifest_v1"`, routes `/api/dataset/ukulele/*`,
  *                  audio URL `/audio_dataset/ukulele/samples/<file>`
+ * - `"guitar"`  -> key `"yousician_guitar_dataset_manifest_v1"`, routes `/api/dataset/guitar/*`,
+ *                  audio URL `/audio_dataset/guitar/samples/<file>`
  * - `"vocal"`   -> key `"yousician_vocal_dataset_v1"`, routes `/api/dataset/vocal/*`,
  *                  audio URL `/audio_dataset/vocal/samples/<file>`
  *
@@ -39,13 +41,20 @@ export class DatasetStorage {
     setInstrument(instrument = "piano") {
         const mode = instrument === "ukulele"
             ? "ukulele"
-            : (instrument === "vocal" ? "vocal" : "piano");
+            : (instrument === "guitar"
+                ? "guitar"
+                : (instrument === "vocal" ? "vocal" : "piano"));
         this.instrument = mode;
         if (mode === "ukulele") {
             this.storageKey = "yousician_ukulele_dataset_manifest_v1";
             this.apiBase = "/api/dataset/ukulele";
             this.samplesUrlPrefix = "/audio_dataset/ukulele/samples";
             this.zipFilename = "ukulele_acoustic_dataset.zip";
+        } else if (mode === "guitar") {
+            this.storageKey = "yousician_guitar_dataset_manifest_v1";
+            this.apiBase = "/api/dataset/guitar";
+            this.samplesUrlPrefix = "/audio_dataset/guitar/samples";
+            this.zipFilename = "guitar_acoustic_dataset.zip";
         } else if (mode === "vocal") {
             this.storageKey = "yousician_vocal_dataset_v1";
             this.apiBase = "/api/dataset/vocal";

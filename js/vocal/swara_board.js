@@ -240,14 +240,31 @@ const FALLBACK_CSS = `
     border-color: rgba(255, 255, 255, 0.45);
     color: #FFFFFF;
 }
-.vocal-swara-pad.hit-correct {
-    background: linear-gradient(180deg, #84D9AE 0%, #52B788 58%, #358762 100%) !important;
-    border-color: rgba(209, 250, 229, 0.65) !important;
+.vocal-swara-pad.hit-correct,
+.vocal-swara-pad.hit-perfect {
+    background: linear-gradient(180deg, #76C99E 0%, #5EB88A 58%, #418E67 100%) !important;
+    border-color: rgba(94, 184, 138, 0.65) !important;
+    box-shadow: 0 0 10px rgba(94, 184, 138, 0.28) !important;
+    color: #FFFFFF !important;
 }
 .vocal-swara-pad.hit-good {
-    background: linear-gradient(180deg, #F2E2B8 0%, #E2C98A 58%, #B89D58 100%) !important;
-    border-color: rgba(245, 231, 193, 0.65) !important;
-    color: #0E131B !important;
+    background: linear-gradient(180deg, #B7E3CA 0%, #9FD6B7 58%, #76B091 100%) !important;
+    border-color: rgba(159, 214, 183, 0.65) !important;
+    box-shadow: 0 0 10px rgba(159, 214, 183, 0.26) !important;
+    color: #10231A !important;
+}
+.vocal-swara-pad.hit-early,
+.vocal-swara-pad.hit-late {
+    background: linear-gradient(180deg, #E6CC8C 0%, #D9B86C 58%, #AE8F49 100%) !important;
+    border-color: rgba(217, 184, 108, 0.65) !important;
+    box-shadow: 0 0 10px rgba(217, 184, 108, 0.26) !important;
+    color: #1F190C !important;
+}
+.vocal-swara-pad.hit-missed {
+    background: linear-gradient(180deg, #D8969A 0%, #C97A7E 58%, #9B575B 100%) !important;
+    border-color: rgba(201, 122, 126, 0.62) !important;
+    box-shadow: 0 0 10px rgba(201, 122, 126, 0.24) !important;
+    color: #FDF2F3 !important;
 }
 .vocal-swara-pad.hit-wrong {
     background: linear-gradient(180deg, #A6B0BF 0%, #8B95A5 58%, #647082 100%) !important;
@@ -673,7 +690,7 @@ export class VocalSwaraBoard {
         const target = this.targetOffsets.get(offset) || null;
         const isSung = this._sungOffset === offset;
 
-        padEl.classList.remove("is-active", "is-target", "is-sung", "hit-correct", "hit-good", "hit-wrong");
+        padEl.classList.remove("is-active", "is-target", "is-sung", "hit-correct", "hit-perfect", "hit-good", "hit-early", "hit-late", "hit-missed", "hit-wrong");
 
         if (isSung) {
             padEl.classList.add("is-sung");
@@ -685,11 +702,18 @@ export class VocalSwaraBoard {
             } else {
                 padEl.classList.add("is-active");
             }
-            if (active.status === "correct" || active.status === "perfect") {
-                padEl.classList.add("hit-correct");
-            } else if (active.status === "good") {
+            const st = String(active.status || "").toLowerCase();
+            if (st === "correct" || st === "perfect") {
+                padEl.classList.add("hit-correct", "hit-perfect");
+            } else if (st === "good") {
                 padEl.classList.add("hit-good");
-            } else if (active.status === "wrong") {
+            } else if (st === "early") {
+                padEl.classList.add("hit-early");
+            } else if (st === "late") {
+                padEl.classList.add("hit-late");
+            } else if (st === "missed") {
+                padEl.classList.add("hit-missed");
+            } else if (st === "wrong") {
                 padEl.classList.add("hit-wrong");
             }
         } else if (target) {
@@ -847,15 +871,36 @@ export class VocalSwaraBoard {
         const offset = (meta && Number.isFinite(meta.swaraOffset))
             ? _clamp(Math.round(meta.swaraOffset), VOCAL_BOARD_MIN_OFFSET, VOCAL_MAX_OFFSET)
             : this._midiToBoardOffset(midi);
-        const upper = String(status || "perfect").toUpperCase();
-        const isPerfect = upper === "PERFECT" || upper === "CORRECT";
+        const norm = String(status || "perfect").trim().toLowerCase();
+        let quality = "good";
+        let primary = "#9FD6B7";
+        let lightColor = "#B7E3CA";
+        let darkColor = "#76B091";
+        if (norm === "perfect" || norm === "correct") {
+            quality = "perfect";
+            primary = "#5EB88A";
+            lightColor = "#76C99E";
+            darkColor = "#418E67";
+        } else if (norm === "early" || norm === "late") {
+            quality = norm;
+            primary = "#D9B86C";
+            lightColor = "#E6CC8C";
+            darkColor = "#AE8F49";
+        } else if (norm.includes("miss")) {
+            quality = "missed";
+            primary = "#C97A7E";
+            lightColor = "#D8969A";
+            darkColor = "#9B575B";
+        }
 
         this._clearFlashTimer(offset);
         this.setActiveNote(midi, true, {
             ...(meta || {}),
             offset,
-            status: isPerfect ? "correct" : "good",
-            color: isPerfect ? "#52B788" : "#E2C98A"
+            status: quality,
+            color: primary,
+            lightColor,
+            darkColor
         });
 
         if (typeof setTimeout === "function") {

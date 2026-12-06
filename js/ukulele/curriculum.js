@@ -34,104 +34,277 @@ function round4(v) {
 }
 
 /**
- * Curated ukulele strum & fingerpicking patterns per meter (beat offsets within 1 measure).
+ * Curated progressive ukulele strumming pattern registry (Levels 1–9).
+ * Each entry exposes structured `{ id, name, notation, beats, description }` metadata
+ * shared by curriculum parts, songs, Studio pattern badges, and the Chord How-To popover.
  */
-const STRUM_PATTERNS = {
-    whole_44: [
-        { beat: 0, dur: 4, dir: "down" }
-    ],
-    half_44: [
-        { beat: 0, dur: 2, dir: "down" },
-        { beat: 2, dur: 2, dir: "down" }
-    ],
-    quarter_44: [
-        { beat: 0, dur: 1, dir: "down" },
-        { beat: 1, dur: 1, dir: "down" },
-        { beat: 2, dur: 1, dir: "down" },
-        { beat: 3, dur: 1, dir: "down" }
-    ],
-    folk_du_44: [
-        { beat: 0, dur: 1, dir: "down" },
-        { beat: 1, dur: 1, dir: "down" },
-        { beat: 2, dur: 1, dir: "down" },
-        { beat: 3, dur: 0.5, dir: "down" },
-        { beat: 3.5, dur: 0.5, dir: "up" }
-    ],
-    // Iconic Hawaiian Island Strum: D - D U - U D U
-    island_44: [
-        { beat: 0, dur: 1, dir: "down" },
-        { beat: 1, dur: 0.5, dir: "down" },
-        { beat: 1.5, dur: 1, dir: "up" },
-        { beat: 2.5, dur: 0.5, dir: "up" },
-        { beat: 3, dur: 0.5, dir: "down" },
-        { beat: 3.5, dur: 0.5, dir: "up" }
-    ],
-    pop_sync_44: [
-        { beat: 0, dur: 1.5, dir: "down" },
-        { beat: 1.5, dur: 1, dir: "up" },
-        { beat: 2.5, dur: 0.5, dir: "up" },
-        { beat: 3, dur: 1, dir: "down" }
-    ],
-    driving_rock_44: [
-        { beat: 0, dur: 0.5, dir: "down" },
-        { beat: 0.5, dur: 0.5, dir: "up" },
-        { beat: 1, dur: 1, dir: "down" },
-        { beat: 2, dur: 0.5, dir: "down" },
-        { beat: 2.5, dur: 0.5, dir: "up" },
-        { beat: 3, dur: 1, dir: "down" }
-    ],
-    jazz_four_44: [
-        { beat: 0, dur: 1, dir: "down" },
-        { beat: 1, dur: 1, dir: "down" },
-        { beat: 2, dur: 1, dir: "down" },
-        { beat: 3, dur: 1, dir: "down" }
-    ],
-    blues_shuffle_44: [
-        { beat: 0, dur: 1, dir: "down" },
-        { beat: 1, dur: 0.67, dir: "down" },
-        { beat: 1.67, dur: 0.33, dir: "up" },
-        { beat: 2, dur: 1, dir: "down" },
-        { beat: 3, dur: 0.67, dir: "down" },
-        { beat: 3.67, dur: 0.33, dir: "up" }
-    ],
-    bossa_44: [
-        { beat: 0, dur: 1.5, dir: "down" },
-        { beat: 1.5, dur: 1.5, dir: "up" },
-        { beat: 3, dur: 1, dir: "down" }
-    ],
-    waltz_gentle_34: [
-        { beat: 0, dur: 2, dir: "down" },
-        { beat: 2, dur: 1, dir: "up" }
-    ],
-    waltz_34: [
-        { beat: 0, dur: 1, dir: "down" },
-        { beat: 1, dur: 1, dir: "down" },
-        { beat: 2, dur: 1, dir: "up" }
-    ],
-    duple_24: [
-        { beat: 0, dur: 1, dir: "down" },
-        { beat: 1, dur: 0.5, dir: "down" },
-        { beat: 1.5, dur: 0.5, dir: "up" }
-    ],
-    ballad_68: [
-        { beat: 0, dur: 1, dir: "down" },
-        { beat: 1, dur: 1, dir: "down" }
-    ],
-    ballad_68_lilt: [
-        { beat: 0, dur: 0.67, dir: "down" },
-        { beat: 0.67, dur: 0.33, dir: "up" },
-        { beat: 1, dur: 0.67, dir: "down" },
-        { beat: 1.67, dur: 0.33, dir: "up" }
-    ]
+const RAW_UKULELE_STRUM_PATTERNS = {
+    whole_44: {
+        id: "whole_44",
+        name: "Whole-Note Down",
+        notation: "D - - -",
+        description: "One resonant down-strum on beat 1 letting all 4 strings ring across the bar",
+        beats: [
+            { beat: 0, dur: 4, dir: "down" }
+        ]
+    },
+    half_44: {
+        id: "half_44",
+        name: "Half-Note Pulse",
+        notation: "D - D -",
+        description: "Relaxed down-strums on beats 1 and 3 for clean chord transitions",
+        beats: [
+            { beat: 0, dur: 2, dir: "down" },
+            { beat: 2, dur: 2, dir: "down" }
+        ]
+    },
+    quarter_44: {
+        id: "quarter_44",
+        name: "Quarter-Note Drive",
+        notation: "D D D D",
+        description: "Steady even down-strums on every beat (1–2–3–4)",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 1, dir: "down" },
+            { beat: 2, dur: 1, dir: "down" },
+            { beat: 3, dur: 1, dir: "down" }
+        ]
+    },
+    eighth_du_44: {
+        id: "eighth_du_44",
+        name: "Basic 8th Down-Up",
+        notation: "D U D U D U D U",
+        description: "Continuous pendulum wrist motion: down on beats 1–4, crisp up on every '&'",
+        beats: [
+            { beat: 0, dur: 0.5, dir: "down" },
+            { beat: 0.5, dur: 0.5, dir: "up" },
+            { beat: 1, dur: 0.5, dir: "down" },
+            { beat: 1.5, dur: 0.5, dir: "up" },
+            { beat: 2, dur: 0.5, dir: "down" },
+            { beat: 2.5, dur: 0.5, dir: "up" },
+            { beat: 3, dur: 0.5, dir: "down" },
+            { beat: 3.5, dur: 0.5, dir: "up" }
+        ]
+    },
+    folk_du_44: {
+        id: "folk_du_44",
+        name: "Folk Down-Up",
+        notation: "D - D - D - D U",
+        description: "Steady down-strums on beats 1–4 with a lifted up-strum pickup on the '&' of 4",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 1, dir: "down" },
+            { beat: 2, dur: 1, dir: "down" },
+            { beat: 3, dur: 0.5, dir: "down" },
+            { beat: 3.5, dur: 0.5, dir: "up" }
+        ]
+    },
+    folk_pop_44: {
+        id: "folk_pop_44",
+        name: "Folk-Pop Groove",
+        notation: "D - D U D - D U",
+        description: "Driving folk-pop bounce with crisp up-strums on the '&' of beats 2 and 4",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 0.5, dir: "down" },
+            { beat: 1.5, dur: 0.5, dir: "up" },
+            { beat: 2, dur: 1, dir: "down" },
+            { beat: 3, dur: 0.5, dir: "down" },
+            { beat: 3.5, dur: 0.5, dir: "up" }
+        ]
+    },
+    // Iconic Hawaiian Island / Calypso Strum: D - D U - U D U
+    island_44: {
+        id: "island_44",
+        name: "Island Strum",
+        notation: "D - D U - U D U",
+        description: "Syncopated Hawaiian groove — keep your wrist swinging past ghost beat 3",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 0.5, dir: "down" },
+            { beat: 1.5, dur: 1, dir: "up" },
+            { beat: 2.5, dur: 0.5, dir: "up" },
+            { beat: 3, dur: 0.5, dir: "down" },
+            { beat: 3.5, dur: 0.5, dir: "up" }
+        ]
+    },
+    reggae_skank_44: {
+        id: "reggae_skank_44",
+        name: "Reggae / Ska Up-Strum",
+        notation: "- U - U - U - U",
+        description: "Crisp syncopated off-beat up-strums on every '&' — relax fretting grip between strokes",
+        beats: [
+            { beat: 0.5, dur: 0.5, dir: "up" },
+            { beat: 1.5, dur: 0.5, dir: "up" },
+            { beat: 2.5, dur: 0.5, dir: "up" },
+            { beat: 3.5, dur: 0.5, dir: "up" }
+        ]
+    },
+    driving_rock_44: {
+        id: "driving_rock_44",
+        name: "Driving 8th Groove",
+        notation: "D U D - D U D U",
+        description: "Energetic pop-rock 8th-note propulsion with lively down-up sweeps",
+        beats: [
+            { beat: 0, dur: 0.5, dir: "down" },
+            { beat: 0.5, dur: 0.5, dir: "up" },
+            { beat: 1, dur: 1, dir: "down" },
+            { beat: 2, dur: 0.5, dir: "down" },
+            { beat: 2.5, dur: 0.5, dir: "up" },
+            { beat: 3, dur: 0.5, dir: "down" },
+            { beat: 3.5, dur: 0.5, dir: "up" }
+        ]
+    },
+    sixteenth_groove_44: {
+        id: "sixteenth_groove_44",
+        name: "16th-Note Acoustic Groove",
+        notation: "D - - U D - U - D - - U D - U -",
+        description: "Crisp dotted-8th + 16th up-strum propulsion anchored across beats 1–4",
+        beats: [
+            { beat: 0, dur: 0.75, dir: "down" },
+            { beat: 0.75, dur: 0.25, dir: "up" },
+            { beat: 1, dur: 0.5, dir: "down" },
+            { beat: 1.5, dur: 0.5, dir: "up" },
+            { beat: 2, dur: 0.75, dir: "down" },
+            { beat: 2.75, dur: 0.25, dir: "up" },
+            { beat: 3, dur: 0.5, dir: "down" },
+            { beat: 3.5, dur: 0.5, dir: "up" }
+        ]
+    },
+    jazz_four_44: {
+        id: "jazz_four_44",
+        name: "Four-to-the-Bar Swing",
+        notation: "D D D D",
+        description: "Classic Hawaiian & Tin Pan Alley four-to-the-bar quarter-note swing comping",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 1, dir: "down" },
+            { beat: 2, dur: 1, dir: "down" },
+            { beat: 3, dur: 1, dir: "down" }
+        ]
+    },
+    jazz_swing_44: {
+        id: "jazz_swing_44",
+        name: "Jazz Swing Comp",
+        notation: "D - D U D - D U",
+        description: "Swung lounge comping with light triplet up-strums anticipating beats 3 and 1",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 0.67, dir: "down" },
+            { beat: 1.67, dur: 0.33, dir: "up" },
+            { beat: 2, dur: 1, dir: "down" },
+            { beat: 3, dur: 0.67, dir: "down" },
+            { beat: 3.67, dur: 0.33, dir: "up" }
+        ]
+    },
+    blues_shuffle_44: {
+        id: "blues_shuffle_44",
+        name: "Swung Blues Shuffle",
+        notation: "D - D U D - D U",
+        description: "Triplet-swung 12-bar ukulele blues shuffle with snappy up-strum skip beats",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 0.67, dir: "down" },
+            { beat: 1.67, dur: 0.33, dir: "up" },
+            { beat: 2, dur: 1, dir: "down" },
+            { beat: 3, dur: 0.67, dir: "down" },
+            { beat: 3.67, dur: 0.33, dir: "up" }
+        ]
+    },
+    bossa_44: {
+        id: "bossa_44",
+        name: "Bossa Nova Clave",
+        notation: "D - - U - U D -",
+        description: "Syncopated Brazilian bossa nova clave with floating off-beat up-strums",
+        beats: [
+            { beat: 0, dur: 1.5, dir: "down" },
+            { beat: 1.5, dur: 1, dir: "up" },
+            { beat: 2.5, dur: 0.5, dir: "up" },
+            { beat: 3, dur: 1, dir: "down" }
+        ]
+    },
+    waltz_gentle_34: {
+        id: "waltz_gentle_34",
+        name: "Gentle Hymn Waltz",
+        notation: "D - U",
+        description: "Open 3/4 ballad sway letting beats 1–2 ring before a light beat-3 up-strum",
+        beats: [
+            { beat: 0, dur: 2, dir: "down" },
+            { beat: 2, dur: 1, dir: "up" }
+        ]
+    },
+    waltz_34: {
+        id: "waltz_34",
+        name: "Waltz 3/4",
+        notation: "D D U",
+        description: "Graceful 3/4 waltz pulse: strong beat 1 down, warm beat 2 down, lifted beat 3 up",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 1, dir: "down" },
+            { beat: 2, dur: 1, dir: "up" }
+        ]
+    },
+    duple_24: {
+        id: "duple_24",
+        name: "2/4 Folk Drive",
+        notation: "D - D U",
+        description: "Crisp 2/4 acoustic march with an upbeat up-strum on the '&' of beat 2",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 0.5, dir: "down" },
+            { beat: 1.5, dur: 0.5, dir: "up" }
+        ]
+    },
+    ballad_68: {
+        id: "ballad_68",
+        name: "6/8 Ballad Pulse",
+        notation: "D - - D - -",
+        description: "Broad compound 6/8 down-strums on dotted beats 1 and 4",
+        beats: [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 1, dir: "down" }
+        ]
+    },
+    ballad_68_lilt: {
+        id: "ballad_68_lilt",
+        name: "6/8 Ballad Sway",
+        notation: "D - U D - U",
+        description: "Compound 6/8 rolling lilt with light up-strums on subdivisions 3 and 6",
+        beats: [
+            { beat: 0, dur: 0.67, dir: "down" },
+            { beat: 0.67, dur: 0.33, dir: "up" },
+            { beat: 1, dur: 0.67, dir: "down" },
+            { beat: 1.67, dur: 0.33, dir: "up" }
+        ]
+    }
 };
 
+// Backwards-compatible alias for `pop_sync_44` -> `folk_pop_44`
+export const UKULELE_STRUM_PATTERNS = {
+    ...RAW_UKULELE_STRUM_PATTERNS,
+    pop_sync_44: RAW_UKULELE_STRUM_PATTERNS.folk_pop_44
+};
+
+/** Returns a fresh cloned `{ id, name, notation, beats, description }` pattern record. */
+export function getUkuleleStrumPatternMeta(patternName) {
+    const def = UKULELE_STRUM_PATTERNS[patternName] || RAW_UKULELE_STRUM_PATTERNS.half_44;
+    return {
+        id: def.id,
+        name: def.name,
+        notation: def.notation,
+        beats: def.beats.map((b) => ({ ...b })),
+        description: def.description
+    };
+}
+
 /**
- * Generates strumming chord notes (`lane: "chords"`, `hand: "left"`) for `chords[]`.
+ * Generates strumming chord notes (`lane: "chords"`, `hand: "left"`, `playStyle: "strum"`) for `chords[]`.
  */
 function buildStrumNotes(chords, bpm, beatsPerMeasure, patternName, options = {}) {
     const beatSec = 60.0 / bpm;
     const measureSec = beatsPerMeasure * beatSec;
-    const pulses = STRUM_PATTERNS[patternName] || STRUM_PATTERNS.half_44;
+    const patternDef = UKULELE_STRUM_PATTERNS[patternName] || RAW_UKULELE_STRUM_PATTERNS.half_44;
+    const pulses = patternDef.beats;
     const notes = [];
 
     for (let m = 0; m < chords.length; m++) {
@@ -145,12 +318,20 @@ function buildStrumNotes(chords, bpm, beatsPerMeasure, patternName, options = {}
             const dur = Math.max(MIN_DUR, measureSec - ARTICULATION_GAP);
             const strum = chordToTabNotes(seg.shape, mStart, dur, {
                 strumDir: "down",
+                strumDirection: "down",
+                playStyle: "strum",
                 lane: "chords",
                 hand: "left",
                 chordSymbol: seg.symbol,
                 chordGroupId: `m${m}_cadence_${seg.symbol}`
             });
-            notes.push(...strum);
+            for (const sn of strum) {
+                sn.playStyle = "strum";
+                sn.strumDirection = "down";
+                sn.strumDir = "down";
+                sn.isChordNote = true;
+                notes.push(sn);
+            }
             continue;
         }
 
@@ -167,14 +348,23 @@ function buildStrumNotes(chords, bpm, beatsPerMeasure, patternName, options = {}
             }
             const t = mStart + pulse.beat * beatSec;
             const dur = Math.max(MIN_DUR, pulse.dur * beatSec - ARTICULATION_GAP);
+            const dir = pulse.dir === "up" ? "up" : "down";
             const strum = chordToTabNotes(seg.shape, t, dur, {
-                strumDir: pulse.dir,
+                strumDir: dir,
+                strumDirection: dir,
+                playStyle: "strum",
                 lane: "chords",
                 hand: "left",
                 chordSymbol: seg.symbol,
                 chordGroupId: `m${m}_p${p}_${seg.symbol}`
             });
-            notes.push(...strum);
+            for (const sn of strum) {
+                sn.playStyle = "strum";
+                sn.strumDirection = dir;
+                sn.strumDir = dir;
+                sn.isChordNote = true;
+                notes.push(sn);
+            }
         }
     }
 
@@ -182,8 +372,9 @@ function buildStrumNotes(chords, bpm, beatsPerMeasure, patternName, options = {}
 }
 
 /**
- * Generates broken-chord arpeggio picking notes directly from each bar's chord shape
+ * Generates broken-chord arpeggio picking notes (`playStyle: "arpeggio"`) directly from each bar's chord shape
  * (e.g. T-I-M-A rolling patterns across strings `G(3)-C(2)-E(1)-A(0)`).
+ * Distinct per-string timestamps — NEVER collapsed into a strum brick.
  */
 function buildChordArpeggioNotes(chords, bpm, beatsPerMeasure, stringSeq, stepBeats, lane = "melody") {
     const beatSec = 60.0 / bpm;
@@ -231,22 +422,38 @@ function buildChordArpeggioNotes(chords, bpm, beatsPerMeasure, stringSeq, stepBe
                 hand,
                 clef,
                 chordSymbol: seg.symbol,
-                isChordNote: lane === "chords"
+                playStyle: "arpeggio",
+                isChordNote: false
             });
         }
     }
     return notes;
 }
 
+function resolveChordSymbolAtBarBeat(chords, bar, beat, beatsPerMeasure) {
+    if (!Array.isArray(chords) || bar < 0 || bar >= chords.length) return null;
+    const segs = parseUkuleleChordBar(chords[bar]);
+    if (segs.length === 0) return null;
+    const frac = beat / beatsPerMeasure;
+    for (let s = 0; s < segs.length; s++) {
+        if (frac >= segs[s].startFraction - 1e-4 && frac < segs[s].endFraction - 1e-4) {
+            return segs[s].symbol;
+        }
+    }
+    return segs[0].symbol;
+}
+
 /**
  * Converts compact explicit tab events `[[bar, beat, durBeats, string, fret, finger?], ...]`
- * into verified ukulele notes.
+ * into verified ukulele notes (`playStyle: "melody" | "arpeggio"`).
  */
-function buildExplicitTabNotes(events, bpm, beatsPerMeasure, lane = "melody") {
+function buildExplicitTabNotes(events, bpm, beatsPerMeasure, lane = "melody", options = {}) {
     const beatSec = 60.0 / bpm;
     const measureSec = beatsPerMeasure * beatSec;
     const hand = lane === "chords" ? "left" : "right";
     const clef = hand === "left" ? "bass" : "treble";
+    const playStyle = options.playStyle === "arpeggio" ? "arpeggio" : "melody";
+    const chords = options.chords || null;
 
     return events.map(([bar, beat, durBeats, sIdx, fret, explicitFinger]) => {
         const strMeta = UKULELE_STRINGS[sIdx];
@@ -262,7 +469,7 @@ function buildExplicitTabNotes(events, bpm, beatsPerMeasure, lane = "melody") {
             finger = Math.min(4, Math.max(1, ((clampedFret - 5) % 4) + 1));
         }
         const fStyle = getUkuleleFingerStyle(finger);
-        return {
+        const noteObj = {
             pitch: strMeta.openMidi + clampedFret,
             time: round4(bar * measureSec + beat * beatSec),
             duration: round4(Math.max(MIN_DUR, durBeats * beatSec - ARTICULATION_GAP)),
@@ -275,8 +482,12 @@ function buildExplicitTabNotes(events, bpm, beatsPerMeasure, lane = "melody") {
             lane,
             hand,
             clef,
+            playStyle,
             isChordNote: false
         };
+        const sym = resolveChordSymbolAtBarBeat(chords, bar, beat, beatsPerMeasure);
+        if (sym) noteObj.chordSymbol = sym;
+        return noteObj;
     });
 }
 
@@ -286,15 +497,24 @@ function buildExplicitTabNotes(events, bpm, beatsPerMeasure, lane = "melody") {
 function buildPitchMelodyNotes(events, bpm, beatsPerMeasure, solverOpts = {}) {
     const beatSec = 60.0 / bpm;
     const measureSec = beatsPerMeasure * beatSec;
-    const raw = events.map(([bar, beat, durBeats, pitch]) => ({
-        pitch,
-        time: round4(bar * measureSec + beat * beatSec),
-        duration: round4(Math.max(MIN_DUR, durBeats * beatSec - ARTICULATION_GAP))
-    }));
+    const playStyle = solverOpts.playStyle === "arpeggio" ? "arpeggio" : "melody";
+    const chords = solverOpts.chords || null;
+    const raw = events.map(([bar, beat, durBeats, pitch]) => {
+        const item = {
+            pitch,
+            time: round4(bar * measureSec + beat * beatSec),
+            duration: round4(Math.max(MIN_DUR, durBeats * beatSec - ARTICULATION_GAP)),
+            playStyle
+        };
+        const sym = resolveChordSymbolAtBarBeat(chords, bar, beat, beatsPerMeasure);
+        if (sym) item.chordSymbol = sym;
+        return item;
+    });
     return arrangeMelodyNotes(raw, {
         autoOctaveShift: false,
         lane: "melody",
         hand: "right",
+        playStyle,
         ...solverOpts
     });
 }
@@ -336,6 +556,7 @@ function createUkuleleLesson(cfg) {
         p2Subtitle,
         p3Title,
         p3Subtitle,
+        soloPlayStyle = "melody",
         strumPattern,
         combinedStrumPattern,
         buildSoloNotes,
@@ -352,25 +573,32 @@ function createUkuleleLesson(cfg) {
     const p1Bpm = bpm;
     const p2Bpm = bpm;
     const p3Bpm = Math.min(124, bpm + 2);
+    const p2PatternKey = strumPattern || "half_44";
+    const p3PatternKey = combinedStrumPattern || p2PatternKey;
+    const p2PatternMeta = getUkuleleStrumPatternMeta(p2PatternKey);
+    const p3PatternMeta = getUkuleleStrumPatternMeta(p3PatternKey);
 
     const p1Notes = buildSoloNotes(p1Bpm, beatsPerMeasure, chords);
-    const p2Notes = buildStrumNotes(chords, p2Bpm, beatsPerMeasure, strumPattern, { cadenceWholeLastBar: true });
+    const p2Notes = buildStrumNotes(chords, p2Bpm, beatsPerMeasure, p2PatternKey, { cadenceWholeLastBar: true });
 
     const p3Mel = (buildCombinedMelodyNotes || buildSoloNotes)(p3Bpm, beatsPerMeasure, chords);
     const p3Chd = buildStrumNotes(
         chords,
         p3Bpm,
         beatsPerMeasure,
-        combinedStrumPattern || strumPattern,
+        p3PatternKey,
         { cadenceWholeLastBar: true }
     );
-    const p3Resolved = resolveSimultaneousCollisions(p3Mel, p3Chd);
+    const p3Resolved = resolveSimultaneousCollisions(p3Mel, p3Chd, {
+        omitMelodyOnStrumBeat: true,
+        clampStrumDurations: true
+    });
 
     const p1Id = `uku_l${level}_${order}_p1`;
     const p2Id = `uku_l${level}_${order}_p2`;
     const p3Id = `uku_l${level}_${order}_p3`;
 
-    const makeSong = (songId, songTitle, songBpm, notes) => ({
+    const makeSong = (songId, songTitle, songBpm, notes, songPlayStyle, songStrumPattern) => ({
         id: songId,
         title: songTitle,
         artist,
@@ -382,6 +610,8 @@ function createUkuleleLesson(cfg) {
         timeSignature: [...timeSignature],
         keySignature,
         backingStyle,
+        playStyle: songPlayStyle,
+        strumPattern: songStrumPattern,
         chords: [...chords],
         notes
     });
@@ -395,6 +625,7 @@ function createUkuleleLesson(cfg) {
         description,
         modeFocus,
         skills,
+        strumPattern: p2PatternMeta,
         parts: [
             {
                 id: p1Id,
@@ -405,9 +636,11 @@ function createUkuleleLesson(cfg) {
                 title: p1Title,
                 subtitle: p1Subtitle,
                 partType: "solo",
+                playStyle: soloPlayStyle,
+                strumPattern: null,
                 targetHands: { left: false, right: true },
                 xpReward: Math.min(200, xpBase),
-                song: makeSong(`uku_curr_l${level}_${order}_p1`, p1Title, p1Bpm, p1Notes)
+                song: makeSong(`uku_curr_l${level}_${order}_p1`, p1Title, p1Bpm, p1Notes, soloPlayStyle, null)
             },
             {
                 id: p2Id,
@@ -418,9 +651,11 @@ function createUkuleleLesson(cfg) {
                 title: p2Title,
                 subtitle: p2Subtitle,
                 partType: "chords",
+                playStyle: "strum",
+                strumPattern: p2PatternMeta,
                 targetHands: { left: true, right: false },
                 xpReward: Math.min(200, xpBase + 5),
-                song: makeSong(`uku_curr_l${level}_${order}_p2`, p2Title, p2Bpm, p2Notes)
+                song: makeSong(`uku_curr_l${level}_${order}_p2`, p2Title, p2Bpm, p2Notes, "strum", p2PatternMeta)
             },
             {
                 id: p3Id,
@@ -431,9 +666,11 @@ function createUkuleleLesson(cfg) {
                 title: p3Title,
                 subtitle: p3Subtitle,
                 partType: "combined",
+                playStyle: "combined",
+                strumPattern: p3PatternMeta,
                 targetHands: { left: true, right: true },
                 xpReward: Math.min(200, xpBase + 15),
-                song: makeSong(`uku_curr_l${level}_${order}_p3`, p3Title, p3Bpm, p3Resolved.notes)
+                song: makeSong(`uku_curr_l${level}_${order}_p3`, p3Title, p3Bpm, p3Resolved.notes, "combined", p3PatternMeta)
             }
         ]
     };
@@ -463,11 +700,12 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["G–C–E–A String Names", "Open-String Plucking", "Whole & Half Down-Strums"],
                 keySignature: "C", bpm: 68, backingStyle: "warm_pad",
                 chords: ["C6", "C6", "C6", "C6", "C6", "C6", "C6", "C6"],
+                soloPlayStyle: "arpeggio",
                 strumPattern: "whole_44", combinedStrumPattern: "whole_44",
-                p1Title: "Four Strings Awake", p1Subtitle: "Open G4, C4, E4, and A4 quarter & half plucks",
+                p1Title: "Four Strings Awake", p1Subtitle: "Open G4, C4, E4, and A4 arpeggiated quarter & half plucks",
                 p2Title: "Open C6 Breeze", p2Subtitle: "Relaxed whole-note open down-strums across all 4 strings",
-                p3Title: "Sunlit Open Harbor", p3Subtitle: "Combine open-string melody with open C6 whole strums",
-                buildSoloNotes: (bpm, bpmM) => buildExplicitTabNotes(barMap([
+                p3Title: "Sunlit Open Harbor", p3Subtitle: "Combine open-string arpeggios with open C6 whole strums",
+                buildSoloNotes: (bpm, bpmM, ch) => buildExplicitTabNotes(barMap([
                     [[0, 1, 3, 0], [1, 1, 2, 0], [2, 1, 1, 0], [3, 1, 0, 0]],
                     [[0, 2, 0, 0], [2, 2, 1, 0]],
                     [[0, 1, 2, 0], [1, 1, 1, 0], [2, 1, 3, 0], [3, 1, 0, 0]],
@@ -476,7 +714,7 @@ const RAW_UKULELE_CURRICULUM = [
                     [[0, 1, 0, 0], [1, 1, 1, 0], [2, 2, 3, 0]],
                     [[0, 1, 2, 0], [1, 1, 1, 0], [2, 1, 0, 0], [3, 1, 1, 0]],
                     [[0, 2, 2, 0], [2, 2, 0, 0]]
-                ]), bpm, bpmM)
+                ]), bpm, bpmM, "melody", { playStyle: "arpeggio", chords: ch })
             }),
             createUkuleleLesson({
                 level: 1, order: 2, xpBase: 55,
@@ -594,8 +832,8 @@ const RAW_UKULELE_CURRICULUM = [
                 chords: ["C", "F", "G7", "C", "C", "F", "G7", "C"],
                 strumPattern: "quarter_44", combinedStrumPattern: "half_44",
                 p1Title: "Octave Climb (C4–C5)", p1Subtitle: "Ascending & descending C Major scale across C, E, and A strings",
-                p2Title: "F to G7 Pivot Drill", p2Subtitle: "Primary I–IV–V7–I strums anchoring Index on E-string fret 1",
-                p3Title: "Harbor Bells in C", p3Subtitle: "Full-octave C Major melody over C–F–G7–C harmony",
+                p2Title: "F to G7 Pivot Drill", p2Subtitle: "Primary I–IV–V7–I quarter down-strums anchoring Index on E-string fret 1",
+                p3Title: "Harbor Bells in C", p3Subtitle: "Full-octave C Major melody anchored by steady half-note C–F–G7–C strums",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
                     [[0, 1, 60], [1, 1, 62], [2, 1, 64], [3, 1, 65]],
                     [[0, 1, 69], [1, 1, 65], [2, 2, 69]],
@@ -615,10 +853,10 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["Relaxed Wrist Up-Strums", "D–D–D–DU Folk Pattern", "C–Am–F–G7 Turnaround"],
                 keySignature: "C", bpm: 84, backingStyle: "acoustic_pop",
                 chords: ["C", "Am", "F", "G7", "C", "Am", "F", "G7 → C"],
-                strumPattern: "folk_du_44", combinedStrumPattern: "folk_du_44",
+                strumPattern: "folk_du_44", combinedStrumPattern: "half_44",
                 p1Title: "Skipping Stones Melody", p1Subtitle: "Bouncy folk melody with 3rd skips & stepwise answers",
                 p2Title: "Folk Down-Up Engine", p2Subtitle: "Crisp D–D–D–DU groove on the classic 50s turnaround",
-                p3Title: "Boardwalk Singalong", p3Subtitle: "Combine singing folk melody with D–D–D–DU strums",
+                p3Title: "Boardwalk Singalong", p3Subtitle: "Combine singing folk melody with half-note C–Am–F–G7 chord strums",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
                     [[0, 1, 64], [1, 1, 67], [2, 1, 72], [3, 1, 67]],
                     [[0, 1, 69], [1, 1, 64], [2, 2, 60]],
@@ -676,10 +914,10 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["G Major (0232) Shape", "C → G Ring-Finger Slide", "4-Chord Pop Axis"],
                 keySignature: "C", bpm: 84, backingStyle: "acoustic_pop",
                 chords: ["C", "G", "Am", "F", "C", "G", "F", "C"],
-                strumPattern: "folk_du_44", combinedStrumPattern: "half_44",
+                strumPattern: "eighth_du_44", combinedStrumPattern: "half_44",
                 p1Title: "Four-Chord Anthem Lead", p1Subtitle: "Memorable pop-folk melody across C, G, Am, and F",
-                p2Title: "C–G–Am–F Axis Builder", p2Subtitle: "Clean C → G transitions with zero pause on beat 1",
-                p3Title: "Pacific Coast Anthem", p3Subtitle: "Unite the singing pop melody with the 4-chord axis",
+                p2Title: "C–G–Am–F 8th Down-Up Axis", p2Subtitle: "Fluid 8th-note D–U–D–U–D–U–D–U strumming through C, G, Am, and F",
+                p3Title: "Pacific Coast Anthem", p3Subtitle: "Unite the singing pop melody with steady C–G–Am–F chord strums",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
                     [[0, 1, 64], [1, 1, 67], [2, 1, 72], [3, 1, 71]],
                     [[0, 1, 71], [1, 1, 67], [2, 2, 62]],
@@ -700,16 +938,16 @@ const RAW_UKULELE_CURRICULUM = [
                 keySignature: "C", bpm: 88, backingStyle: "acoustic_pop",
                 chords: ["C", "G", "Am", "F", "C", "G", "Am", "C"],
                 strumPattern: "island_44", combinedStrumPattern: "island_44",
-                p1Title: "Syncopated Wave Line", p1Subtitle: "Off-beat melody phrasing matching the Island Strum lilt",
+                p1Title: "Syncopated Wave Line", p1Subtitle: "Beat-anchored melody with lively 8th-note lilt matching the Island groove",
                 p2Title: "Island Strum Mastery", p2Subtitle: "Authentic D–DU–UDU syncopation across C–G–Am–F",
                 p3Title: "Waikiki Afternoon", p3Subtitle: "Full Island Strum groove paired with sunlit top-line melody",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
-                    [[0, 1.5, 67], [1.5, 1, 72], [2.5, 0.5, 72], [3, 1, 67]],
-                    [[0, 1.5, 71], [1.5, 1, 74], [2.5, 0.5, 71], [3, 1, 67]],
-                    [[0, 1.5, 69], [1.5, 1, 72], [2.5, 0.5, 69], [3, 1, 64]],
-                    [[0, 1.5, 65], [1.5, 1, 69], [2.5, 0.5, 65], [3, 1, 64]],
+                    [[0, 1, 67], [1, 0.5, 69], [1.5, 0.5, 72], [2, 1, 72], [3, 1, 67]],
+                    [[0, 1, 71], [1, 0.5, 72], [1.5, 0.5, 74], [2, 1, 71], [3, 1, 67]],
+                    [[0, 1, 69], [1, 0.5, 71], [1.5, 0.5, 72], [2, 1, 69], [3, 1, 64]],
+                    [[0, 1, 65], [1, 0.5, 67], [1.5, 0.5, 69], [2, 1, 65], [3, 1, 64]],
                     [[0, 1, 67], [1, 1, 72], [2, 1, 74], [3, 1, 72]],
-                    [[0, 1.5, 71], [1.5, 1, 67], [2.5, 1.5, 62]],
+                    [[0, 1, 71], [1, 0.5, 69], [1.5, 0.5, 67], [2, 2, 62]],
                     [[0, 1, 69], [1, 1, 72], [2, 1, 71], [3, 1, 69]],
                     [[0, 4, 72]]
                 ]), bpm, bpmM)
@@ -750,10 +988,10 @@ const RAW_UKULELE_CURRICULUM = [
                 p2Title: "G-Major Island Groove", p2Subtitle: "Confident Island Strum across G, D7, Em, and C",
                 p3Title: "Level 3 Capstone: Harbor Song", p3Subtitle: "Complete Level 3 folk chord-melody capstone",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
-                    [[0, 1, 71], [1, 0.5, 74], [1.5, 1, 74], [2.5, 0.5, 71], [3, 1, 67]],
-                    [[0, 1, 69], [1, 0.5, 72], [1.5, 1, 69], [2.5, 1.5, 66]],
-                    [[0, 1, 67], [1, 0.5, 71], [1.5, 1, 76], [2.5, 0.5, 74], [3, 1, 71]],
-                    [[0, 1.5, 72], [1.5, 1, 67], [2.5, 1.5, 64]],
+                    [[0, 1, 71], [1, 0.5, 72], [1.5, 0.5, 74], [2, 1, 71], [3, 1, 67]],
+                    [[0, 1, 69], [1, 0.5, 72], [1.5, 0.5, 69], [2, 2, 66]],
+                    [[0, 1, 67], [1, 0.5, 71], [1.5, 0.5, 76], [2, 1, 74], [3, 1, 71]],
+                    [[0, 1, 72], [1, 0.5, 71], [1.5, 0.5, 67], [2, 2, 64]],
                     [[0, 1, 67], [1, 1, 71], [2, 1, 74], [3, 1, 71]],
                     [[0, 1, 72], [1, 1, 76], [2, 2, 72]],
                     [[0, 1, 74], [1, 1, 71], [2, 1, 69], [3, 1, 66]],
@@ -805,14 +1043,14 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["Em (0432) Diagonal Grip", "G → Em Pivot", "G–Em–C–D Pop Loop"],
                 keySignature: "G", bpm: 90, backingStyle: "acoustic_pop",
                 chords: ["G", "Em", "C", "D", "G", "Em", "C", "D → G"],
-                strumPattern: "island_44", combinedStrumPattern: "pop_sync_44",
+                strumPattern: "folk_pop_44", combinedStrumPattern: "half_44",
                 p1Title: "Staircase Echoes", p1Subtitle: "Modern acoustic-pop hook dancing across G and Em",
-                p2Title: "G–Em–C–D Pop Changes", p2Subtitle: "Zero-hesitation transitions into the Em (0432) staircase",
+                p2Title: "G–Em–C–D Folk-Pop Groove", p2Subtitle: "Crisp D – D U D – D U transitions into the Em (0432) staircase",
                 p3Title: "City Lights in G", p3Subtitle: "Full pop chord-melody over G–Em–C–D",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
-                    [[0, 1.5, 71], [1.5, 1, 74], [2.5, 0.5, 71], [3, 1, 67]],
-                    [[0, 1.5, 71], [1.5, 1, 76], [2.5, 0.5, 74], [3, 1, 71]],
-                    [[0, 1.5, 72], [1.5, 1, 76], [2.5, 0.5, 72], [3, 1, 67]],
+                    [[0, 1, 71], [1, 0.5, 72], [1.5, 0.5, 74], [2, 1, 71], [3, 1, 67]],
+                    [[0, 1, 71], [1, 0.5, 74], [1.5, 0.5, 76], [2, 1, 74], [3, 1, 71]],
+                    [[0, 1, 72], [1, 0.5, 74], [1.5, 0.5, 76], [2, 1, 72], [3, 1, 67]],
                     [[0, 1, 69], [1, 1, 74], [2, 2, 66]],
                     [[0, 1, 67], [1, 1, 71], [2, 1, 74], [3, 1, 76]],
                     [[0, 1, 76], [1, 1, 74], [2, 2, 71]],
@@ -822,46 +1060,46 @@ const RAW_UKULELE_CURRICULUM = [
             }),
             createUkuleleLesson({
                 level: 4, order: 3, xpBase: 105,
-                title: "Syncopated 8th-Note Picking & Dotted Grooves",
-                description: "Anticipate the beat with crisp dotted-quarter + 8th picking and syncopated pop strumming in E Minor.",
+                title: "8th-Note Picking & Driving Pop Grooves",
+                description: "Anchor every pulse while weaving lively 8th-note passing tones and energetic D–DU–D–DU pop strumming in E Minor.",
                 modeFocus: "solo",
-                skills: ["Dotted-Quarter + 8th", "Upbeat Anticipation", "E Minor Phrasing"],
+                skills: ["8th-Note Passing Tones", "Beat-Anchored Pop Groove", "E Minor Phrasing"],
                 keySignature: "Em", bpm: 96, backingStyle: "cinematic_pulse",
                 chords: ["Em", "C", "G", "D", "Em", "C", "Am", "Em"],
-                strumPattern: "pop_sync_44", combinedStrumPattern: "pop_sync_44",
-                p1Title: "Midnight Runner Riff", p1Subtitle: "Syncopated 8th-note lead line in E Minor",
-                p2Title: "Anticipated Pop Groove", p2Subtitle: "Syncopated D – U – U D comping on Em–C–G–D",
-                p3Title: "Neon Horizon", p3Subtitle: "Interlock syncopated Em lead lines with driving strums",
+                strumPattern: "folk_pop_44", combinedStrumPattern: "half_44",
+                p1Title: "Midnight Runner Riff", p1Subtitle: "Beat-anchored 8th-note lead line in E Minor",
+                p2Title: "Driving Pop Groove", p2Subtitle: "Energetic D – DU – D – DU pop comping on Em–C–G–D",
+                p3Title: "Neon Horizon", p3Subtitle: "Interlock E-minor 8th-note lead lines with driving strums",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
-                    [[0, 1.5, 64], [1.5, 0.5, 67], [2, 1, 71], [3, 0.5, 69], [3.5, 0.5, 67]],
-                    [[0, 1.5, 64], [1.5, 0.5, 67], [2, 2, 72]],
-                    [[0, 1.5, 74], [1.5, 0.5, 71], [2, 1, 67], [3, 1, 71]],
-                    [[0, 1.5, 69], [1.5, 0.5, 66], [2, 2, 62]],
-                    [[0, 0.5, 64], [0.5, 0.5, 67], [1, 0.5, 71], [1.5, 1, 76], [2.5, 0.5, 74], [3, 1, 71]],
-                    [[0, 1.5, 72], [1.5, 0.5, 71], [2, 2, 67]],
-                    [[0, 1.5, 69], [1.5, 0.5, 72], [2, 1, 71], [3, 1, 69]],
+                    [[0, 1, 64], [1, 0.5, 66], [1.5, 0.5, 67], [2, 1, 71], [3, 0.5, 69], [3.5, 0.5, 67]],
+                    [[0, 1, 64], [1, 0.5, 67], [1.5, 0.5, 71], [2, 2, 72]],
+                    [[0, 1, 74], [1, 0.5, 72], [1.5, 0.5, 71], [2, 1, 67], [3, 1, 71]],
+                    [[0, 1, 69], [1, 0.5, 67], [1.5, 0.5, 66], [2, 2, 62]],
+                    [[0, 0.5, 64], [0.5, 0.5, 67], [1, 0.5, 71], [1.5, 0.5, 74], [2, 1, 76], [3, 0.5, 74], [3.5, 0.5, 71]],
+                    [[0, 1, 72], [1, 0.5, 71], [1.5, 0.5, 69], [2, 2, 67]],
+                    [[0, 1, 69], [1, 0.5, 71], [1.5, 0.5, 72], [2, 1, 71], [3, 1, 69]],
                     [[0, 4, 64]]
                 ]), bpm, bpmM)
             }),
             createUkuleleLesson({
                 level: 4, order: 4, xpBase: 110,
                 title: "Level 4 Showcase: Minor Pop Anthem",
-                description: "Command Am–F–C–G and Dm–Em color shifts with confident syncopation and crisp right-hand articulation.",
+                description: "Command Am–F–C–G and Dm–Em color shifts with confident beat-anchored momentum and crisp right-hand articulation.",
                 modeFocus: "both",
-                skills: ["Am–F–C–G Pop Axis", "Syncopated Melodic Hooks", "Level 4 Minor Mastery"],
+                skills: ["Am–F–C–G Pop Axis", "8th-Note Melodic Hooks", "Level 4 Minor Mastery"],
                 keySignature: "Am", bpm: 100, backingStyle: "acoustic_pop",
                 chords: ["Am", "F", "C", "G", "Dm", "Am", "Em", "Am"],
-                strumPattern: "island_44", combinedStrumPattern: "pop_sync_44",
+                strumPattern: "island_44", combinedStrumPattern: "half_44",
                 p1Title: "Driftwood Ballad Lead", p1Subtitle: "Expressive minor pop melody across frets 0–5",
-                p2Title: "Dynamic Pop Strumming", p2Subtitle: "Energetic Island Strum across all 6 primary diatonic chords",
+                p2Title: "Island Pop Strumming", p2Subtitle: "Syncopated D – D U – U D U Island Strum across all 6 primary diatonic chords",
                 p3Title: "Level 4 Capstone: Sea Glass", p3Subtitle: "Full minor pop chord-melody performance",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
-                    [[0, 1, 69], [1, 0.5, 72], [1.5, 1, 76], [2.5, 0.5, 72], [3, 1, 69]],
-                    [[0, 1.5, 69], [1.5, 0.5, 65], [2, 2, 72]],
-                    [[0, 1, 72], [1, 0.5, 74], [1.5, 1, 76], [2.5, 0.5, 74], [3, 1, 72]],
-                    [[0, 1.5, 71], [1.5, 0.5, 67], [2, 2, 74]],
-                    [[0, 1, 74], [1, 0.5, 72], [1.5, 1, 69], [2.5, 0.5, 65], [3, 1, 69]],
-                    [[0, 1.5, 72], [1.5, 0.5, 69], [2, 2, 64]],
+                    [[0, 1, 69], [1, 0.5, 72], [1.5, 0.5, 74], [2, 1, 76], [3, 0.5, 72], [3.5, 0.5, 69]],
+                    [[0, 1, 69], [1, 0.5, 67], [1.5, 0.5, 65], [2, 2, 72]],
+                    [[0, 1, 72], [1, 0.5, 74], [1.5, 0.5, 76], [2, 1, 74], [3, 1, 72]],
+                    [[0, 1, 71], [1, 0.5, 69], [1.5, 0.5, 67], [2, 2, 74]],
+                    [[0, 1, 74], [1, 0.5, 72], [1.5, 0.5, 69], [2, 1, 65], [3, 1, 69]],
+                    [[0, 1, 72], [1, 0.5, 71], [1.5, 0.5, 69], [2, 2, 64]],
                     [[0, 1, 67], [1, 1, 71], [2, 1, 74], [3, 1, 71]],
                     [[0, 4, 69]]
                 ]), bpm, bpmM)
@@ -934,6 +1172,7 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["4-Finger PIMA Picking", "Rolling G–C–E–A Arpeggios", "Sustain & Let-Ring Control"],
                 keySignature: "G", bpm: 92, backingStyle: "classical_strings",
                 chords: ["G", "Em", "C", "D", "G", "Em", "Am", "D → G"],
+                soloPlayStyle: "arpeggio",
                 strumPattern: "half_44", combinedStrumPattern: "whole_44",
                 p1Title: "Rolling Glass Arpeggios", p1Subtitle: "8th-note G–C–E–A–E–C–E–A rolling fingerpicking",
                 p2Title: "Warm Chord Cushion", p2Subtitle: "Sustained half-note strums outlining the arpeggio harmony",
@@ -1007,12 +1246,12 @@ const RAW_UKULELE_CURRICULUM = [
                 title: "Movable Neck Shapes: Gm, Cm & Eb",
                 description: "See how familiar open shapes become movable chord families up the neck across Gm (0231), Cm (0333), and Eb (0331).",
                 modeFocus: "chords",
-                skills: ["Gm (0231) & Cm (0333)", "Eb (0331) Movable Shape", "Minor-Key Modulations"],
+                skills: ["Gm (0231) & Cm (0333)", "Reggae Off-Beat Up-Strums", "Minor-Key Modulations"],
                 keySignature: "Dm", bpm: 94, backingStyle: "cinematic_pulse",
                 chords: ["Dm", "Gm", "C", "F", "Bb", "Gm", "A7", "Dm"],
-                strumPattern: "pop_sync_44", combinedStrumPattern: "half_44",
+                strumPattern: "reggae_skank_44", combinedStrumPattern: "half_44",
                 p1Title: "Circle of Fifths Line", p1Subtitle: "Expressive D Minor melody gliding across Bb and C#",
-                p2Title: "Movable Shape Workout", p2Subtitle: "Fluid transitions through Dm, Gm, Bb, F, and A7",
+                p2Title: "Reggae Skank Up-Strums", p2Subtitle: "Crisp syncopated off-beat up-strums (– U – U – U – U) on movable Dm, Gm, Bb, and F shapes",
                 p3Title: "Compass Rose in Dm", p3Subtitle: "Combine melodic lines with movable minor & flat chords",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
                     [[0, 1, 69], [1, 0.5, 70], [1.5, 0.5, 69], [2, 1, 65], [3, 1, 62]],
@@ -1056,7 +1295,7 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["F–Gm–Bb–C7 Fluency", "8th-Note Lead & Riffing", "Level 6 Barre Mastery"],
                 keySignature: "F", bpm: 104, backingStyle: "acoustic_pop",
                 chords: ["F", "Gm", "Bb", "C", "Dm", "Bb", "C7", "F"],
-                strumPattern: "driving_rock_44", combinedStrumPattern: "pop_sync_44",
+                strumPattern: "driving_rock_44", combinedStrumPattern: "folk_pop_44",
                 p1Title: "Breakwater Solo", p1Subtitle: "Driving 8th-note F-Major lead ascending to F5 (fret 8)",
                 p2Title: "Pacific Pop-Rock Strum", p2Subtitle: "Tight 8th-note down-up groove through F, Gm, and Bb",
                 p3Title: "Level 6 Capstone: Golden Gate", p3Subtitle: "Complete Level 6 chord-melody showcase",
@@ -1090,12 +1329,12 @@ const RAW_UKULELE_CURRICULUM = [
                 title: "Lush Major & Minor 7ths (Cmaj7 · Am7 · Dm7)",
                 description: "Discover how effortlessly open-string 7th voicings bloom on ukulele: Cmaj7 (0002), Am7 (0000), Dm7 (2213), and Fmaj7 (2413).",
                 modeFocus: "chords",
-                skills: ["Cmaj7 & Am7 Open Colors", "Dm7 (2213) & Fmaj7", "Jazz Four-to-the-Bar Comp"],
+                skills: ["Cmaj7 & Am7 Open Colors", "Dm7 (2213) & Fmaj7", "Swung Jazz Down-Up Comp"],
                 keySignature: "C", bpm: 88, backingStyle: "jazz_brushes",
                 chords: ["Cmaj7", "Am7", "Dm7", "G7", "Cmaj7", "Fmaj7", "Dm7", "G7 → Cmaj7"],
-                strumPattern: "jazz_four_44", combinedStrumPattern: "half_44",
+                strumPattern: "jazz_swing_44", combinedStrumPattern: "half_44",
                 p1Title: "Velvet 7th Guide-Tones", p1Subtitle: "Silky jazz melody weaving through 3rds and 7ths",
-                p2Title: "Lounge 7th Comping", p2Subtitle: "Warm four-to-the-bar jazz comping on Cmaj7–Am7–Dm7–G7",
+                p2Title: "Lounge 7th Swing Comp", p2Subtitle: "Swung D – D U D – D U jazz comping on Cmaj7–Am7–Dm7–G7",
                 p3Title: "Espresso Café in Cmaj7", p3Subtitle: "Full jazz chord-melody over lush 7th voicings",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
                     [[0, 1, 71], [1, 1, 72], [2, 1, 76], [3, 1, 71]],
@@ -1116,7 +1355,7 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["E7 (1202) & D7 (2223)", "Circle-of-5ths Swing", "Chromatic Approach Tones"],
                 keySignature: "C", bpm: 96, backingStyle: "jazz_brushes",
                 chords: ["Cmaj7", "E7", "A7", "D7", "Dm7", "G7", "C6", "G7 → Cmaj7"],
-                strumPattern: "jazz_four_44", combinedStrumPattern: "jazz_four_44",
+                strumPattern: "jazz_four_44", combinedStrumPattern: "half_44",
                 p1Title: "Tin Pan Alley Line", p1Subtitle: "Chromatic guide-tone melody tracing G# → G → F# → F → E",
                 p2Title: "Ragtime 7th Turnaround", p2Subtitle: "Crisp swing comping through E7, A7, D7, and G7",
                 p3Title: "Honolulu Swing Street", p3Subtitle: "Combine swinging guide-tones with circle-of-5ths chords",
@@ -1166,9 +1405,9 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["Extended Jazz Turnarounds", "7th-Chord Voice Leading", "Level 7 Jazz Mastery"],
                 keySignature: "C", bpm: 92, backingStyle: "jazz_brushes",
                 chords: ["Dm7", "G7", "Cmaj7", "Am7", "Dm7", "G7", "Em7 → A7", "Dm7 → Cmaj7"],
-                strumPattern: "jazz_four_44", combinedStrumPattern: "bossa_44",
+                strumPattern: "jazz_swing_44", combinedStrumPattern: "bossa_44",
                 p1Title: "Velvet Moon Solo", p1Subtitle: "Lyrical jazz line outlining Dm7–G7–Cmaj7–Em7–A7",
-                p2Title: "Jazz Brush Quartet", p2Subtitle: "Polished 4-beat comping across all Level 7 jazz voicings",
+                p2Title: "Jazz Swing Quartet", p2Subtitle: "Polished swung down-up comping across all Level 7 jazz voicings",
                 p3Title: "Level 7 Capstone: Blue Note Terrace", p3Subtitle: "Full jazz chord-melody club showcase",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
                     [[0, 1, 65], [1, 0.5, 69], [1.5, 0.5, 72], [2, 1, 74], [3, 1, 72]],
@@ -1226,9 +1465,9 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["Frets 7–12 Navigation", "12th-Fret A5 Climax", "Compact Upper Fret Spacing"],
                 keySignature: "D", bpm: 96, backingStyle: "cinematic_pulse",
                 chords: ["D", "A", "Bm", "G", "D", "G", "A7", "D"],
-                strumPattern: "pop_sync_44", combinedStrumPattern: "whole_44",
+                strumPattern: "sixteenth_groove_44", combinedStrumPattern: "whole_44",
                 p1Title: "Summit at Fret 12", p1Subtitle: "Soaring D Major solo peaking at A5 (A-string fret 12)",
-                p2Title: "Cinematic D-Major Pulse", p2Subtitle: "Wide resonant chord groove supporting high leads",
+                p2Title: "16th-Note D-Major Groove", p2Subtitle: "Crisp dotted-8th + 16th up-strum acoustic groove supporting high leads",
                 p3Title: "Volcano Ridge", p3Subtitle: "High-neck lead soaring over D–A–Bm–G harmony",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
                     [[0, 1, 74], [1, 1, 76], [2, 1, 78], [3, 1, 81]],
@@ -1273,11 +1512,12 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["Campanella Overlapping Ring", "High-G Re-Entrant Exploits", "Level 8 Fingerstyle"],
                 keySignature: "C", bpm: 92, backingStyle: "classical_strings",
                 chords: ["C", "G", "Am", "Em", "F", "C", "G7", "C"],
+                soloPlayStyle: "arpeggio",
                 strumPattern: "half_44", combinedStrumPattern: "whole_44",
-                p1Title: "Campanella Bell Cascade", p1Subtitle: "Harp-like overlapping scale cascading across all 4 strings",
+                p1Title: "Campanella Bell Cascade", p1Subtitle: "Harp-like overlapping arpeggiated scale cascading across all 4 strings",
                 p2Title: "Resonant Pedal Harmony", p2Subtitle: "Warm half-note chords anchoring the campanella bells",
                 p3Title: "Level 8 Capstone: Glass Harp", p3Subtitle: "Full campanella fingerstyle showcase",
-                buildSoloNotes: (bpm, bpmM) => buildExplicitTabNotes(barMap([
+                buildSoloNotes: (bpm, bpmM, ch) => buildExplicitTabNotes(barMap([
                     // True campanella C major cascade: C(2,0)-D(2,2)-E(1,0)-F(1,1)-G(3,0!)-A(0,0)-B(1,7)-C(0,3)
                     [[0, 0.5, 2, 0], [0.5, 0.5, 2, 2, 2], [1, 0.5, 1, 0], [1.5, 0.5, 1, 1, 1], [2, 0.5, 3, 0], [2.5, 0.5, 0, 0], [3, 1, 0, 3, 3]],
                     [[0, 0.5, 3, 0], [0.5, 0.5, 0, 2, 2], [1, 0.5, 1, 3, 3], [1.5, 0.5, 0, 5, 4], [2, 1, 0, 2, 1], [3, 1, 3, 0]],
@@ -1287,7 +1527,7 @@ const RAW_UKULELE_CURRICULUM = [
                     [[0, 0.5, 2, 0], [0.5, 0.5, 1, 0], [1, 0.5, 3, 0], [1.5, 0.5, 0, 3, 3], [2, 2, 1, 0]],
                     [[0, 0.5, 3, 0], [0.5, 0.5, 1, 1, 1], [1, 0.5, 0, 2, 2], [1.5, 0.5, 2, 2, 1], [2, 1, 3, 0], [3, 1, 1, 1, 1]],
                     [[0, 1, 2, 0], [1, 1, 1, 0], [2, 2, 0, 3, 3]]
-                ]), bpm, bpmM)
+                ]), bpm, bpmM, "melody", { playStyle: "arpeggio", chords: ch })
             })
         ]
     },
@@ -1311,9 +1551,9 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["Top-String Melody Voicing", "Cadd9 · Gmaj7 · Fmaj7", "Thumb-Sweep Chord-Melody"],
                 keySignature: "C", bpm: 88, backingStyle: "warm_pad",
                 chords: ["Cadd9", "Gmaj7", "Am7", "Fmaj7", "C", "G/B", "Dm7", "G7 → Cmaj7"],
-                strumPattern: "half_44", combinedStrumPattern: "half_44",
+                strumPattern: "sixteenth_groove_44", combinedStrumPattern: "half_44",
                 p1Title: "Singing Top-Line Theme", p1Subtitle: "Expressive A-string chord-melody top voice",
-                p2Title: "Color Voicing Palette", p2Subtitle: "Shimmering Cadd9, Gmaj7, Fmaj7, and G/B voicings",
+                p2Title: "Color Voicing 16th Groove", p2Subtitle: "Crisp 16th-note acoustic strumming across Cadd9, Gmaj7, Fmaj7, and G/B",
                 p3Title: "Soloist's Lullaby", p3Subtitle: "True chord-melody weaving top-string lyricism over lush chords",
                 buildSoloNotes: (bpm, bpmM) => buildPitchMelodyNotes(barMap([
                     [[0, 1, 74], [1, 1, 72], [2, 1, 76], [3, 1, 72]],
@@ -1358,7 +1598,7 @@ const RAW_UKULELE_CURRICULUM = [
                 skills: ["Bossa Nova Clave", "Bbmaj7 · Dm7b5 · G7", "Syncopated Jazz Phrasing"],
                 keySignature: "Bb", bpm: 108, backingStyle: "jazz_brushes",
                 chords: ["Bbmaj7", "Gm7", "Cm7", "F7", "Dm7b5", "G7", "Cm7 → F7", "Bbmaj7"],
-                strumPattern: "bossa_44", combinedStrumPattern: "bossa_44",
+                strumPattern: "bossa_44", combinedStrumPattern: "half_44",
                 p1Title: "Ipanema Breeze Lead", p1Subtitle: "Syncopated bossa melody spanning frets 1–10 in Bb Major",
                 p2Title: "Bossa Clave Comping", p2Subtitle: "Silky syncopated bossa strums across extended flat-key jazz chords",
                 p3Title: "Copacabana Sunset", p3Subtitle: "Full bossa-nova jazz chord-melody performance",

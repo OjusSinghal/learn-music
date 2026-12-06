@@ -40,6 +40,13 @@ VOCAL_SAMPLES_DIR = os.path.join(VOCAL_DATASET_DIR, "samples")
 VOCAL_MANIFEST_PATH = os.path.join(VOCAL_DATASET_DIR, "manifest.json")
 VOCAL_PROFILE_PATH = os.path.join(VOCAL_DATASET_DIR, "calibrated_profile.json")
 
+# Dedicated Guitar dataset directories (strictly isolated from Piano, Ukulele & Vocal datasets)
+GUITAR_DATASET_DIR = os.path.join(DATASET_DIR, "guitar")
+GUITAR_SAMPLES_DIR = os.path.join(GUITAR_DATASET_DIR, "samples")
+GUITAR_MANIFEST_PATH = os.path.join(GUITAR_DATASET_DIR, "manifest.json")
+GUITAR_PROFILE_PATH = os.path.join(GUITAR_DATASET_DIR, "calibrated_profile.json")
+CALIBRATE_GUITAR_SCRIPT = os.path.join(BASE_DIR, "scripts", "calibrate_guitar.py")
+
 # Last-completed-session practice recordings (audio WAV + synchronized telemetry JSON per lesson/song)
 SESSION_RECORDINGS_DIR = os.path.join(BASE_DIR, "session_recordings")
 SESSION_INDEX_PATH = os.path.join(SESSION_RECORDINGS_DIR, "index.json")
@@ -48,7 +55,7 @@ SESSION_INDEX_LOCK = threading.Lock()
 
 def _sanitize_session_instrument(raw):
     val = str(raw or "").strip().lower()
-    if val in ("ukulele", "vocal"):
+    if val in ("ukulele", "vocal", "guitar"):
         return val
     return "piano"
 
@@ -318,7 +325,7 @@ class ServerFingeringEngine:
 
     @classmethod
     def ensure_song_fingering(cls, song, force=False):
-        if isinstance(song, dict) and song.get("instrument") in ("ukulele", "vocal"):
+        if isinstance(song, dict) and song.get("instrument") in ("ukulele", "vocal", "guitar"):
             return song
         notes = song.get("notes") if isinstance(song, dict) else None
         if not isinstance(notes, list) or not notes:
@@ -741,6 +748,64 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
 
+    def _serve_file_with_range(self, file_path, content_type="audio/wav"):
+        if not os.path.isfile(file_path):
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": "File not found"}).encode("utf-8"))
+            return
+
+        file_size = os.path.getsize(file_path)
+        range_header = self.headers.get("Range")
+        if range_header and range_header.strip().lower().startswith("bytes="):
+            try:
+                range_spec = range_header.strip()[6:].split(",", 1)[0].strip()
+                start_str, sep, end_str = range_spec.partition("-")
+                if not sep:
+                    raise ValueError("Invalid Range header")
+                if start_str == "" and end_str != "":
+                    suffix = int(end_str)
+                    if suffix <= 0:
+                        raise ValueError("Invalid suffix range")
+                    start = max(0, file_size - suffix)
+                    end = file_size - 1
+                else:
+                    start = int(start_str) if start_str else 0
+                    end = int(end_str) if end_str else (file_size - 1)
+                end = min(end, file_size - 1)
+                if file_size <= 0 or start < 0 or start >= file_size or start > end:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.end_headers()
+                    return
+                length = end - start + 1
+                with open(file_path, "rb") as f:
+                    f.seek(start)
+                    chunk = f.read(length)
+                self.send_response(206)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+                return
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.end_headers()
+                return
+
+        with open(file_path, "rb") as f:
+            data = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/songs":
@@ -975,13 +1040,99 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(json.dumps({"error": "No calibrated vocal profile available"}).encode("utf-8"))
             return
 
+        elif parsed.path == "/api/dataset/guitar/summary":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            manifest = {}
+            if os.path.exists(GUITAR_MANIFEST_PATH):
+                try:
+                    with open(GUITAR_MANIFEST_PATH, "r", encoding="utf-8") as f:
+                        manifest = json.load(f)
+                except Exception:
+                    manifest = {}
+
+            sample_files = (
+                [f for f in os.listdir(GUITAR_SAMPLES_DIR) if f.endswith(".wav")]
+                if os.path.isdir(GUITAR_SAMPLES_DIR)
+                else []
+            )
+            response = {
+                "instrument": "guitar",
+                "total_samples": len(manifest.get("samples", [])),
+                "wav_file_count": len(sample_files),
+                "manifest": manifest,
+                "dataset_dir": GUITAR_DATASET_DIR,
+            }
+            self.wfile.write(json.dumps(response).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/dataset/guitar/zip":
+            try:
+                zip_buffer = io.BytesIO()
+                with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
+                    if os.path.exists(GUITAR_MANIFEST_PATH):
+                        zip_file.write(GUITAR_MANIFEST_PATH, arcname="manifest.json")
+                    if os.path.isdir(GUITAR_SAMPLES_DIR):
+                        for fname in sorted(os.listdir(GUITAR_SAMPLES_DIR)):
+                            if fname.endswith(".wav"):
+                                fpath = os.path.join(GUITAR_SAMPLES_DIR, fname)
+                                zip_file.write(fpath, arcname=os.path.join("samples", fname))
+
+                zip_bytes = zip_buffer.getvalue()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", 'attachment; filename="guitar_acoustic_dataset.zip"')
+                self.send_header("Content-Length", str(len(zip_bytes)))
+                self.end_headers()
+                self.wfile.write(zip_bytes)
+                return
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": f"Failed to generate guitar ZIP: {str(e)}"}).encode("utf-8"))
+                return
+
+        elif parsed.path == "/api/dataset/guitar/profile":
+            if os.path.exists(GUITAR_PROFILE_PATH):
+                try:
+                    with open(GUITAR_PROFILE_PATH, "r", encoding="utf-8") as f:
+                        profile_data = json.load(f)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(profile_data).encode("utf-8"))
+                    return
+                except Exception:
+                    pass
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"error": "No calibrated guitar profile available"}).encode("utf-8"))
+            return
+
+        elif parsed.path.startswith("/audio_dataset/guitar/samples/"):
+            rel = urllib.parse.unquote(parsed.path[len("/audio_dataset/guitar/samples/"):])
+            safe_name = os.path.basename(rel)
+            if not safe_name or rel != safe_name or ".." in safe_name or "/" in rel or "\\" in rel:
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": "Guitar sample not found"}).encode("utf-8"))
+                return
+            wav_path = os.path.join(GUITAR_SAMPLES_DIR, safe_name)
+            mime_type = mimetypes.guess_type(safe_name)[0] or "audio/wav"
+            self._serve_file_with_range(wav_path, mime_type)
+            return
+
         elif parsed.path == "/api/sessions/recordings":
             qs = urllib.parse.parse_qs(parsed.query)
             inst_filter = qs.get("instrument", [None])[0]
             with SESSION_INDEX_LOCK:
                 index_data = _load_session_index()
             recs = list(index_data.get("recordings", []))
-            if inst_filter in ("piano", "ukulele", "vocal"):
+            if inst_filter in ("piano", "ukulele", "vocal", "guitar"):
                 recs = [r for r in recs if r.get("instrument") == inst_filter]
             recs.sort(key=lambda r: r.get("completedAt") or r.get("savedAt") or "", reverse=True)
             self.send_response(200)
@@ -998,7 +1149,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
         elif parsed.path.startswith("/api/sessions/recordings/"):
             rel = parsed.path[len("/api/sessions/recordings/"):].strip("/")
             parts = rel.split("/")
-            if len(parts) == 2 and parts[0] in ("piano", "ukulele", "vocal") and parts[1].endswith(".json"):
+            if len(parts) == 2 and parts[0] in ("piano", "ukulele", "vocal", "guitar") and parts[1].endswith(".json"):
                 inst = _sanitize_session_instrument(parts[0])
                 sid = _sanitize_session_id(parts[1][:-5])
                 meta_path = os.path.join(SESSION_RECORDINGS_DIR, inst, f"{sid}.json")
@@ -1453,6 +1604,158 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     "success": True,
                     "instrument": "vocal",
                     "message": "Vocal dataset reset successfully.",
+                }).encode("utf-8"))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/dataset/guitar/sample":
+            try:
+                os.makedirs(GUITAR_SAMPLES_DIR, exist_ok=True)
+                data = json.loads(post_body.decode("utf-8"))
+                meta = data.get("metadata", {})
+                if not isinstance(meta, dict):
+                    meta = {}
+                audio_b64 = data.get("audioBase64", "")
+
+                step_id = str(meta.get("id") or f"gtr_sample_{int(time.time())}").strip()
+                raw_filename = str(meta.get("filename") or f"{step_id}.wav").strip()
+                filename = os.path.basename(raw_filename)
+                filename = re.sub(r"[^a-zA-Z0-9._-]+", "_", filename).lstrip(".")
+                if not filename:
+                    filename = f"gtr_sample_{int(time.time())}.wav"
+                if not filename.endswith(".wav"):
+                    filename += ".wav"
+
+                wav_path = os.path.join(GUITAR_SAMPLES_DIR, filename)
+                if audio_b64:
+                    cleaned_b64 = audio_b64.split("base64,", 1)[1] if "base64," in audio_b64 else audio_b64
+                    wav_bytes = base64.b64decode(cleaned_b64)
+                    with open(wav_path, "wb") as f:
+                        f.write(wav_bytes)
+                    meta["file_size_bytes"] = len(wav_bytes)
+
+                meta["id"] = step_id
+                meta["filename"] = filename
+                meta["instrument"] = "guitar"
+                meta["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                meta["audio_url"] = f"/audio_dataset/guitar/samples/{filename}"
+
+                manifest = {"instrument": "guitar", "samples": [], "updated_at": meta["saved_at"]}
+                if os.path.exists(GUITAR_MANIFEST_PATH):
+                    try:
+                        with open(GUITAR_MANIFEST_PATH, "r", encoding="utf-8") as f:
+                            manifest = json.load(f)
+                    except Exception:
+                        manifest = {"instrument": "guitar", "samples": [], "updated_at": meta["saved_at"]}
+
+                if "samples" not in manifest or not isinstance(manifest["samples"], list):
+                    manifest["samples"] = []
+
+                existing_idx = next((i for i, s in enumerate(manifest["samples"]) if s.get("id") == step_id), None)
+                if existing_idx is not None:
+                    manifest["samples"][existing_idx] = meta
+                else:
+                    manifest["samples"].append(meta)
+
+                manifest["instrument"] = "guitar"
+                manifest["updated_at"] = meta["saved_at"]
+                with open(GUITAR_MANIFEST_PATH, "w", encoding="utf-8") as f:
+                    json.dump(manifest, f, indent=2)
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "instrument": "guitar",
+                    "filename": filename,
+                    "total_samples": len(manifest["samples"]),
+                    "sample": meta,
+                }).encode("utf-8"))
+            except Exception as e:
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": f"Failed to save guitar sample: {str(e)}"}).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/dataset/guitar/recalibrate":
+            try:
+                wav_files = (
+                    [f for f in os.listdir(GUITAR_SAMPLES_DIR) if f.endswith(".wav")]
+                    if os.path.isdir(GUITAR_SAMPLES_DIR)
+                    else []
+                )
+                if not os.path.exists(GUITAR_MANIFEST_PATH) or len(wav_files) == 0:
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({
+                        "success": False,
+                        "error": "No recorded guitar WAV samples found. Record Room Silence and open-string steps first.",
+                    }).encode("utf-8"))
+                    return
+
+                proc = subprocess.run(
+                    [sys.executable, CALIBRATE_GUITAR_SCRIPT, "--real-wavs"],
+                    cwd=BASE_DIR,
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(proc.stderr or proc.stdout or "Guitar calibration script failed")
+
+                with open(GUITAR_PROFILE_PATH, "r", encoding="utf-8") as f:
+                    profile_data = json.load(f)
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "instrument": "guitar",
+                    "profile": profile_data,
+                }).encode("utf-8"))
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"error": f"Guitar recalibration failed: {str(e)}"}).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/dataset/guitar/reset":
+            try:
+                os.makedirs(GUITAR_SAMPLES_DIR, exist_ok=True)
+                for fname in os.listdir(GUITAR_SAMPLES_DIR):
+                    fpath = os.path.join(GUITAR_SAMPLES_DIR, fname)
+                    if os.path.isfile(fpath):
+                        os.remove(fpath)
+                if os.path.isfile(GUITAR_PROFILE_PATH):
+                    os.remove(GUITAR_PROFILE_PATH)
+
+                with open(GUITAR_MANIFEST_PATH, "w", encoding="utf-8") as f:
+                    json.dump(
+                        {
+                            "instrument": "guitar",
+                            "samples": [],
+                            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        },
+                        f,
+                        indent=2,
+                    )
+
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "instrument": "guitar",
+                    "message": "Guitar dataset reset successfully.",
                 }).encode("utf-8"))
             except Exception as e:
                 self.send_response(500)

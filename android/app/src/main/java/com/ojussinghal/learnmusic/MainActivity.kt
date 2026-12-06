@@ -42,10 +42,10 @@ import java.util.concurrent.Executors
 
 /**
  * MainActivity hosting the Learn Music Conservatory (Piano 61-Key, High-G Ukulele + Precision Tuner,
- * and Hindustani Classical Vocal) inside a hardware-accelerated Chromium WebView backed by an
- * embedded loopback HTTP/1.1 server (`LocalAppServer`), on-device Kotlin acoustic calibrator,
- * native USB/BLE MIDI bridge, runtime microphone permission handling, and native file/camera/share
- * sheet integration.
+ * Steel-String Acoustic Guitar + Precision Tuner, and Hindustani Classical Vocal) inside a
+ * hardware-accelerated Chromium WebView backed by an embedded loopback HTTP/1.1 server
+ * (`LocalAppServer`), on-device Kotlin acoustic calibrator, native USB/BLE MIDI bridge, runtime
+ * microphone permission handling, and native file/camera/share sheet integration.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dataStore: AppDataStore
     private lateinit var localServer: LocalAppServer
     private lateinit var midiBridge: AndroidMidiBridge
+    private lateinit var audioRouteMonitor: AudioRouteMonitor
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
@@ -66,12 +67,15 @@ class MainActivity : AppCompatActivity() {
             pendingWebPermissionRequest = null
             if (req != null) {
                 if (granted) {
+                    if (::audioRouteMonitor.isInitialized) {
+                        audioRouteMonitor.ensureA2dpMediaMode()
+                    }
                     req.grant(req.resources)
                 } else {
                     req.deny()
                     Toast.makeText(
                         this,
-                        "Microphone permission is required for acoustic note detection, Ukulele Tuner & Data Trainer.",
+                        "Microphone permission is required for acoustic note detection, Ukulele/Guitar Tuner & Data Trainer.",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -233,6 +237,23 @@ class MainActivity : AppCompatActivity() {
         )
         midiBridge.start()
 
+        // 4b. Native Audio Route Monitor & Bluetooth A2DP / SCO Guard
+        audioRouteMonitor = AudioRouteMonitor(
+            context = this,
+            onRouteChanged = { route ->
+                val json = route.toJson()
+                runOnUiThread {
+                    if (::webView.isInitialized) {
+                        webView.evaluateJavascript(
+                            "window.__learnMusicOnAudioRouteChange && window.__learnMusicOnAudioRouteChange($json);",
+                            null
+                        )
+                    }
+                }
+            }
+        )
+        audioRouteMonitor.ensureA2dpMediaMode()
+
         // 5. Register JS Bridge (`window.LearnMusicAndroid`)
         val jsBridge = AndroidJsBridge(
             onSetKeepScreenOn = { keepOn ->
@@ -246,7 +267,9 @@ class MainActivity : AppCompatActivity() {
             },
             onDownloadDatasetZip = { instrument -> exportDatasetZip(instrument) },
             onExportManifestJson = { filename, jsonText -> exportManifestJsonFile(filename, jsonText) },
-            onGetConnectedMidiDevices = { midiBridge.getConnectedDevicesJson() }
+            onGetConnectedMidiDevices = { midiBridge.getConnectedDevicesJson() },
+            onGetAudioRoutingInfo = { audioRouteMonitor.currentRouteInfoJson() },
+            onEnsureA2dpMediaMode = { audioRouteMonitor.ensureA2dpMediaModeJson() }
         )
         webView.addJavascriptInterface(jsBridge, "LearnMusicAndroid")
 
@@ -263,6 +286,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (path == "/api/dataset/ukulele/zip") {
                         exportDatasetZip("ukulele")
+                        return true
+                    }
+                    if (path == "/api/dataset/guitar/zip") {
+                        exportDatasetZip("guitar")
                         return true
                     }
                     if (path == "/api/dataset/vocal/zip") {
@@ -283,6 +310,7 @@ class MainActivity : AppCompatActivity() {
         webView.setDownloadListener(DownloadListener { url, _, _, _, _ ->
             when {
                 url.contains("/api/dataset/vocal/zip") -> exportDatasetZip("vocal")
+                url.contains("/api/dataset/guitar/zip") -> exportDatasetZip("guitar")
                 url.contains("/api/dataset/ukulele/zip") -> exportDatasetZip("ukulele")
                 url.contains("/api/dataset/zip") -> exportDatasetZip("piano")
             }
@@ -301,6 +329,9 @@ class MainActivity : AppCompatActivity() {
                         Manifest.permission.RECORD_AUDIO
                     ) == PackageManager.PERMISSION_GRANTED
                     if (hasMic) {
+                        if (::audioRouteMonitor.isInitialized) {
+                            audioRouteMonitor.ensureA2dpMediaMode()
+                        }
                         request.grant(request.resources)
                     } else {
                         pendingWebPermissionRequest?.deny()
@@ -458,6 +489,7 @@ class MainActivity : AppCompatActivity() {
                 val zipBytes = dataStore.buildDatasetZipBytes(instrument)
                 val filename = when (instrument.trim().lowercase()) {
                     "ukulele" -> "ukulele_acoustic_dataset.zip"
+                    "guitar" -> "guitar_acoustic_dataset.zip"
                     "vocal" -> "vocal_acoustic_dataset.zip"
                     else -> "piano_acoustic_dataset.zip"
                 }
@@ -510,6 +542,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        if (::audioRouteMonitor.isInitialized) {
+            audioRouteMonitor.stop()
+        }
         if (::webView.isInitialized) {
             webView.evaluateJavascript(
                 "window.__learnMusicOnAppPause && window.__learnMusicOnAppPause();",
@@ -521,6 +556,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::audioRouteMonitor.isInitialized) {
+            audioRouteMonitor.ensureA2dpMediaMode()
+            audioRouteMonitor.start()
+        }
         if (::webView.isInitialized) {
             webView.onResume()
         }
@@ -532,6 +571,7 @@ class MainActivity : AppCompatActivity() {
         pendingFilePathCallback?.onReceiveValue(null)
         pendingFilePathCallback = null
 
+        if (::audioRouteMonitor.isInitialized) audioRouteMonitor.stop()
         if (::midiBridge.isInitialized) midiBridge.stop()
         if (::localServer.isInitialized) localServer.stop()
         ioExecutor.shutdownNow()

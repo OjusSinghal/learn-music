@@ -154,6 +154,10 @@ class LocalAppServer(
                 writeJson(output, 200, dataStore.getDatasetSummary("ukulele"), headOnly)
                 return
             }
+            path == "/api/dataset/guitar/summary" -> {
+                writeJson(output, 200, dataStore.getDatasetSummary("guitar"), headOnly)
+                return
+            }
             path == "/api/dataset/vocal/summary" -> {
                 writeJson(output, 200, dataStore.getDatasetSummary("vocal"), headOnly)
                 return
@@ -173,6 +177,15 @@ class LocalAppServer(
                     writeJson(output, 200, prof, headOnly)
                 } else {
                     writeJson(output, 404, JSONObject().put("error", "No custom ukulele profile"), headOnly)
+                }
+                return
+            }
+            path == "/api/dataset/guitar/profile" -> {
+                val prof = dataStore.getCustomCalibratedProfile("guitar")
+                if (prof != null) {
+                    writeJson(output, 200, prof, headOnly)
+                } else {
+                    writeJson(output, 404, JSONObject().put("error", "No custom guitar profile"), headOnly)
                 }
                 return
             }
@@ -215,6 +228,21 @@ class LocalAppServer(
                 )
                 return
             }
+            path == "/api/dataset/guitar/zip" -> {
+                val zipBytes = dataStore.buildDatasetZipBytes("guitar")
+                writeResponse(
+                    output,
+                    200,
+                    "OK",
+                    "application/zip",
+                    if (headOnly) ByteArray(0) else zipBytes,
+                    extraHeaders = mapOf(
+                        "Content-Disposition" to "attachment; filename=\"guitar_acoustic_dataset.zip\"",
+                        "Content-Length" to zipBytes.size.toString()
+                    )
+                )
+                return
+            }
             path == "/api/dataset/vocal/zip" -> {
                 val zipBytes = dataStore.buildDatasetZipBytes("vocal")
                 writeResponse(
@@ -237,6 +265,16 @@ class LocalAppServer(
                     serveFileWithRange(wav, "audio/wav", headers, output, headOnly)
                 } else {
                     writeJson(output, 404, JSONObject().put("error", "Ukulele sample not found"), headOnly)
+                }
+                return
+            }
+            path.startsWith("/audio_dataset/guitar/samples/") -> {
+                val fname = path.removePrefix("/audio_dataset/guitar/samples/")
+                val wav = dataStore.getSampleWavFile("guitar", fname)
+                if (wav != null) {
+                    serveFileWithRange(wav, "audio/wav", headers, output, headOnly)
+                } else {
+                    writeJson(output, 404, JSONObject().put("error", "Guitar sample not found"), headOnly)
                 }
                 return
             }
@@ -364,6 +402,22 @@ class LocalAppServer(
                 }
                 "/api/dataset/ukulele/reset" -> {
                     writeJson(output, 200, dataStore.resetDataset("ukulele"))
+                }
+                "/api/dataset/guitar/sample" -> {
+                    val data = JSONObject(body.toString(Charsets.UTF_8))
+                    val meta = data.optJSONObject("metadata") ?: JSONObject()
+                    val b64 = data.optString("audioBase64", "")
+                    writeJson(output, 200, dataStore.saveDatasetSample("guitar", meta, b64))
+                }
+                "/api/dataset/guitar/recalibrate" -> {
+                    try {
+                        writeJson(output, 200, dataStore.recalibrate("guitar"))
+                    } catch (e: IllegalStateException) {
+                        writeJson(output, 400, JSONObject().put("success", false).put("error", e.message))
+                    }
+                }
+                "/api/dataset/guitar/reset" -> {
+                    writeJson(output, 200, dataStore.resetDataset("guitar"))
                 }
                 "/api/dataset/vocal/sample" -> {
                     val data = JSONObject(body.toString(Charsets.UTF_8))
@@ -555,7 +609,7 @@ class LocalAppServer(
 
     companion object {
         private const val MAX_BODY_BYTES = 50 * 1024 * 1024 // 50 MB
-        private val VALID_INSTRUMENTS = setOf("piano", "ukulele", "vocal")
+        private val VALID_INSTRUMENTS = setOf("piano", "ukulele", "guitar", "vocal")
 
         fun guessMimeType(path: String): String {
             val lower = path.lowercase()

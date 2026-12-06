@@ -465,11 +465,12 @@ export function arrangeMelodyNotes(rawNotes, options = {}) {
     }
 
     // Build final normalized ukulele melody note objects
+    const defaultPlayStyle = options.playStyle === "arpeggio" ? "arpeggio" : "melody";
     const result = fitted.map((n, idx) => {
         const c = chosen[idx];
         const strMeta = UKULELE_STRINGS[c.string];
         const fStyle = getUkuleleFingerStyle(c.finger);
-        return {
+        const noteObj = {
             pitch: strMeta.openMidi + c.fret,
             time: round4(n.time),
             duration: round4(Math.max(MIN_DURATION_SEC, n.duration)),
@@ -482,8 +483,13 @@ export function arrangeMelodyNotes(rawNotes, options = {}) {
             lane,
             hand,
             clef,
+            playStyle: n.playStyle || defaultPlayStyle,
             isChordNote: false
         };
+        if (n.chordSymbol) {
+            noteObj.chordSymbol = n.chordSymbol;
+        }
+        return noteObj;
     });
 
     // Guard against simultaneous intra-melody same-string collisions (e.g. double-stops)
@@ -514,122 +520,174 @@ export function arrangeMelodyNotes(rawNotes, options = {}) {
 }
 
 /**
- * Selects an idiomatic ukulele strumming pulse schedule (in beat offsets within 1 measure)
+ * Selects an idiomatic, beat-anchored ukulele strumming pulse schedule (in beat offsets within 1 measure)
  * based on time signature, tempo, and `backingStyle`.
+ * Returns full `strumPattern` metadata (`{ id, name, notation, beats, description, pulses }`).
  */
 function selectStrumPatternForMeter(timeSignature, beatsPerMeasure, bpm, backingStyle) {
     const [tsNum, tsDen] = Array.isArray(timeSignature) && timeSignature.length === 2
         ? timeSignature
         : [beatsPerMeasure || 4, 4];
 
+    const makePattern = (id, name, notation, description, beats) => ({
+        id,
+        name,
+        notation,
+        description,
+        beats: beats.map((b) => ({ beat: b.beat, dur: b.dur, dir: b.dir })),
+        pulses: beats.map((b) => ({ beat: b.beat, durBeats: b.dur, dir: b.dir }))
+    });
+
     // 6/8 compound ballad (e.g. Wise Men Say, beatsPerMeasure = 2 dotted quarters)
     if (tsDen === 8 && tsNum === 6 && beatsPerMeasure === 2) {
-        return {
-            name: "ballad_68",
-            pulses: [
-                { beat: 0, durBeats: 1, dir: "down" },
-                { beat: 1, durBeats: 1, dir: "down" }
+        return makePattern(
+            "ballad_68_lilt",
+            "6/8 Ballad Sway",
+            "D - U D - U",
+            "Compound 6/8 rolling lilt with light up-strums on subdivisions 3 and 6",
+            [
+                { beat: 0, dur: 0.67, dir: "down" },
+                { beat: 0.67, dur: 0.33, dir: "up" },
+                { beat: 1, dur: 0.67, dir: "down" },
+                { beat: 1.67, dur: 0.33, dir: "up" }
             ]
-        };
+        );
     }
 
     // 3/8 classical compound bar (e.g. Für Elise)
     if (tsDen === 8 && tsNum === 3) {
-        return {
-            name: "waltz_38",
-            pulses: [
-                { beat: 0, durBeats: 3, dir: "down" }
+        return makePattern(
+            "waltz_38",
+            "3/8 Classical Pulse",
+            "D - U",
+            "Graceful 3/8 down-strum on beat 1 lifted by a gentle beat-3 up-strum",
+            [
+                { beat: 0, dur: 2, dir: "down" },
+                { beat: 2, dur: 1, dir: "up" }
             ]
-        };
+        );
     }
 
     // 3/4 Waltz / Hymn (e.g. Amazing Grace, Happy Birthday, Minuet in G)
     if (beatsPerMeasure === 3) {
         if (backingStyle === "warm_pad") {
-            return {
-                name: "hymn_waltz",
-                pulses: [
-                    { beat: 0, durBeats: 2, dir: "down" },
-                    { beat: 2, durBeats: 1, dir: "up" }
+            return makePattern(
+                "waltz_gentle_34",
+                "Gentle Hymn Waltz",
+                "D - U",
+                "Open 3/4 ballad sway letting beats 1–2 ring before a light beat-3 up-strum",
+                [
+                    { beat: 0, dur: 2, dir: "down" },
+                    { beat: 2, dur: 1, dir: "up" }
                 ]
-            };
+            );
         }
-        return {
-            name: "waltz_34",
-            pulses: [
-                { beat: 0, durBeats: 1, dir: "down" },
-                { beat: 1, durBeats: 1, dir: "down" },
-                { beat: 2, durBeats: 1, dir: "up" }
+        return makePattern(
+            "waltz_34",
+            "Waltz 3/4",
+            "D D U",
+            "Graceful 3/4 sway: strong beat 1 down, gentle beat 2 down, lifted beat 3 up",
+            [
+                { beat: 0, dur: 1, dir: "down" },
+                { beat: 1, dur: 1, dir: "down" },
+                { beat: 2, dur: 1, dir: "up" }
             ]
-        };
+        );
     }
 
     // 2/4 March / Canon (e.g. Canon in D)
     if (beatsPerMeasure === 2) {
         if (backingStyle === "classical_strings" || backingStyle === "warm_pad") {
-            return {
-                name: "canon_24",
-                pulses: [
-                    { beat: 0, durBeats: 2, dir: "down" }
+            return makePattern(
+                "canon_24",
+                "2/4 Classical Pulse",
+                "D U",
+                "Warm 2/4 down-strum on beat 1 answered by a gentle beat-2 up-strum",
+                [
+                    { beat: 0, dur: 1, dir: "down" },
+                    { beat: 1, dur: 1, dir: "up" }
                 ]
-            };
+            );
         }
-        return {
-            name: "duple_24",
-            pulses: [
-                { beat: 0, durBeats: 1, dir: "down" },
-                { beat: 1, durBeats: 1, dir: "up" }
+        return makePattern(
+            "duple_24",
+            "2/4 Folk Drive",
+            "D - D U",
+            "Crisp 2/4 acoustic march with a lifted up-strum on the '&' of beat 2",
+            [
+                { beat: 0, dur: 1, dir: "down" },
+                { beat: 1, dur: 0.5, dir: "down" },
+                { beat: 1.5, dur: 0.5, dir: "up" }
             ]
-        };
+        );
     }
 
-    // 4/4 Standard Time
+    // 4/4 Standard Time (all beat-anchored for Song Arranger invariant 15b)
     if (backingStyle === "warm_pad" || backingStyle === "classical_strings") {
-        return {
-            name: "half_strum_44",
-            pulses: [
-                { beat: 0, durBeats: 2, dir: "down" },
-                { beat: 2, durBeats: 2, dir: "down" }
+        return makePattern(
+            "ballad_du_44",
+            "Ballad Down-Up",
+            "D - D U",
+            "Sustained half-note down-strum followed by a gentle beat-3 down and beat-4 up-strum",
+            [
+                { beat: 0, dur: 2, dir: "down" },
+                { beat: 2, dur: 1, dir: "down" },
+                { beat: 3, dur: 1, dir: "up" }
             ]
-        };
+        );
     }
     if (backingStyle === "jazz_brushes") {
-        return {
-            name: "jazz_four_44",
-            pulses: [
-                { beat: 0, durBeats: 1, dir: "down" },
-                { beat: 1, durBeats: 1, dir: "down" },
-                { beat: 2, durBeats: 1, dir: "down" },
-                { beat: 3, durBeats: 1, dir: "down" }
+        return makePattern(
+            "jazz_swing_44",
+            "Jazz Swing Comp",
+            "D - D U D - D U",
+            "Laid-back swung jazz comping with light triplet up-strums into beats 3 and 1",
+            [
+                { beat: 0, dur: 1, dir: "down" },
+                { beat: 1, dur: 0.67, dir: "down" },
+                { beat: 1.67, dur: 0.33, dir: "up" },
+                { beat: 2, dur: 1, dir: "down" },
+                { beat: 3, dur: 0.67, dir: "down" },
+                { beat: 3.67, dur: 0.33, dir: "up" }
             ]
-        };
+        );
     }
     if (bpm <= 108) {
-        return {
-            name: "pop_groove_44",
-            pulses: [
-                { beat: 0, durBeats: 1, dir: "down" },
-                { beat: 1, durBeats: 1, dir: "down" },
-                { beat: 2, durBeats: 1, dir: "down" },
-                { beat: 3, durBeats: 0.5, dir: "down" },
-                { beat: 3.5, durBeats: 0.5, dir: "up" }
+        return makePattern(
+            "folk_pop_44",
+            "Folk-Pop Groove",
+            "D - D U D - D U",
+            "Driving folk-pop bounce with up-strums on the '&' of beats 2 and 4",
+            [
+                { beat: 0, dur: 1, dir: "down" },
+                { beat: 1, dur: 0.5, dir: "down" },
+                { beat: 1.5, dur: 0.5, dir: "up" },
+                { beat: 2, dur: 1, dir: "down" },
+                { beat: 3, dur: 0.5, dir: "down" },
+                { beat: 3.5, dur: 0.5, dir: "up" }
             ]
-        };
+        );
     }
-    return {
-        name: "quarter_strum_44",
-        pulses: [
-            { beat: 0, durBeats: 1, dir: "down" },
-            { beat: 1, durBeats: 1, dir: "down" },
-            { beat: 2, durBeats: 1, dir: "down" },
-            { beat: 3, durBeats: 1, dir: "down" }
+    return makePattern(
+        "folk_du_44",
+        "Folk Down-Up",
+        "D - D - D - D U",
+        "Steady down-strums with a crisp up-strum pickup on the '&' of beat 4",
+        [
+            { beat: 0, dur: 1, dir: "down" },
+            { beat: 1, dur: 1, dir: "down" },
+            { beat: 2, dur: 1, dir: "down" },
+            { beat: 3, dur: 0.5, dir: "down" },
+            { beat: 3.5, dur: 0.5, dir: "up" }
         ]
-    };
+    );
 }
 
 /**
  * Generates the 4-string Ukulele Chords accompaniment track (`lane: "chords"`, `hand: "left"`)
  * for any Piano Song, using explicit `song.chords` or automatic `inferChordsFromNotes(song)`.
+ * Emits rich down/up strum events (`playStyle: "strum"`) by default, or distinct per-string
+ * arpeggio figures (`playStyle: "arpeggio"`) when `options.chordPlayStyle === "arpeggio"`.
  */
 function generateChordTrack(pianoSong, melodyNotes, options = {}) {
     const bpm = pianoSong.bpm || 100;
@@ -680,7 +738,17 @@ function generateChordTrack(pianoSong, melodyNotes, options = {}) {
         }
     }
 
+    const isArpeggioMode = options.chordPlayStyle === "arpeggio" || options.arpeggio === true;
     const pattern = selectStrumPatternForMeter(timeSignature, beatsPerMeasure, bpm, backingStyle);
+    const strumPatternMeta = isArpeggioMode
+        ? null
+        : {
+            id: pattern.id,
+            name: pattern.name,
+            notation: pattern.notation,
+            beats: pattern.beats.map((b) => ({ ...b })),
+            description: pattern.description
+        };
     const chordNotes = [];
 
     for (let m = 0; m < numMeasures; m++) {
@@ -694,6 +762,56 @@ function generateChordTrack(pianoSong, melodyNotes, options = {}) {
         if (segments.length === 0) continue;
 
         const mStart = m * measureSec;
+
+        if (isArpeggioMode) {
+            // Distinct per-string plucked arpeggio figures (`playStyle: "arpeggio"`, never collapsed into a strum brick)
+            const stepBeats = beatsPerMeasure <= 2 ? 0.5 : (beatsPerMeasure === 3 ? 0.5 : 0.5);
+            const stringSeq = beatsPerMeasure === 3
+                ? [3, 2, 1, 0, 1, 2]
+                : (beatsPerMeasure <= 2 ? [3, 2, 1, 0] : [3, 2, 1, 0, 1, 2, 1, 0]);
+            for (let k = 0; k < stringSeq.length; k++) {
+                const beatOffset = k * stepBeats;
+                if (beatOffset >= beatsPerMeasure - 1e-4) break;
+                const pluckTime = mStart + beatOffset * beatSec;
+                if (m === numMeasures - 1 && pluckTime > maxSongEnd - 0.08 && k > 0) break;
+
+                const frac = beatOffset / beatsPerMeasure;
+                let seg = segments[0];
+                for (let s = 0; s < segments.length; s++) {
+                    if (frac >= segments[s].startFraction - 1e-4 && frac < segments[s].endFraction - 1e-4) {
+                        seg = segments[s];
+                        break;
+                    }
+                }
+                const sIdx = stringSeq[k];
+                const fret = seg.shape.fretsTab[sIdx];
+                if (fret === null || fret === undefined || fret < 0 || fret > UKULELE_MAX_FRET) continue;
+                const strMeta = UKULELE_STRINGS[sIdx];
+                const finger = fret === 0 ? 0 : Math.max(1, Math.min(4, seg.shape.fingersTab[sIdx] || 1));
+                const fStyle = getUkuleleFingerStyle(finger);
+                const clippedDur = Math.max(MIN_DURATION_SEC, stepBeats * beatSec - ARTICULATION_GAP_SEC);
+
+                chordNotes.push({
+                    pitch: strMeta.openMidi + fret,
+                    time: round4(pluckTime),
+                    duration: round4(clippedDur),
+                    string: sIdx,
+                    stringName: strMeta.name,
+                    fret,
+                    finger,
+                    fingerLabel: fStyle.diagramLabel,
+                    fingerColor: fStyle.primary,
+                    lane: "chords",
+                    hand: "left",
+                    clef: "bass",
+                    chordSymbol: seg.symbol,
+                    playStyle: "arpeggio",
+                    isChordNote: false
+                });
+            }
+            continue;
+        }
+
         const pulses = pattern.pulses;
 
         for (let pIdx = 0; pIdx < pulses.length; pIdx++) {
@@ -718,16 +836,23 @@ function generateChordTrack(pianoSong, melodyNotes, options = {}) {
             const rawDur = pulse.durBeats * beatSec;
             const clippedDur = Math.max(MIN_DURATION_SEC, rawDur - ARTICULATION_GAP_SEC);
             const chordGroupId = `m${m}_p${pIdx}_${seg.symbol}`;
+            const dir = pulse.dir === "up" ? "up" : "down";
 
             const strumNotes = chordToTabNotes(seg.shape, strumTime, clippedDur, {
-                strumDir: pulse.dir,
+                strumDir: dir,
+                strumDirection: dir,
+                playStyle: "strum",
                 lane: "chords",
                 hand: "left",
                 chordSymbol: seg.symbol,
                 chordGroupId
             });
             for (let k = 0; k < strumNotes.length; k++) {
-                chordNotes.push(strumNotes[k]);
+                const sn = strumNotes[k];
+                sn.playStyle = "strum";
+                sn.strumDirection = dir;
+                sn.strumDir = dir;
+                chordNotes.push(sn);
             }
         }
     }
@@ -735,18 +860,54 @@ function generateChordTrack(pianoSong, melodyNotes, options = {}) {
     return {
         chordNotes,
         chords: normalizedChords,
-        strumPattern: pattern.name
+        strumPattern: strumPatternMeta ? strumPatternMeta.id : "arpeggio",
+        strumPatternMeta
     };
 }
 
 /**
  * Eliminates any simultaneous same-string different-fret collisions (`|dt| <= 55ms`)
  * between Melody (`right`) and Chords (`left`) tracks so full Chord-Melody play is 100% playable.
+ *
+ * Options:
+ *   - `omitMelodyOnStrumBeat` (default `false`): when `true`, any melody/arpeggio note falling
+ *     simultaneously (`|dt| <= 55ms`) with a multi-string chord strum (`playStyle === "strum"`,
+ *     `>= 2` strings) is omitted so ONLY the complete, intact chord strum plays on that beat
+ *     (never omits on single-note arpeggio plucks).
+ *   - `clampStrumDurations` (default `false`): when `true`, clamps each multi-string chord
+ *     strum's duration so it stops cleanly (`ARTICULATION_GAP_SEC`) before the earliest
+ *     subsequent note played instead of extending behind later plucked notes.
  */
-export function resolveSimultaneousCollisions(melodyNotes, chordNotes) {
-    const mel = melodyNotes.map((n) => ({ ...n }));
+export function resolveSimultaneousCollisions(melodyNotes, chordNotes, options = {}) {
+    const omitMelodyOnStrumBeat = Boolean(options && options.omitMelodyOnStrumBeat);
+    const clampStrumDurations = Boolean(options && options.clampStrumDurations);
+
+    let mel = melodyNotes.map((n) => ({ ...n }));
     const chd = chordNotes.map((n) => ({ ...n }));
     const droppedChordIndices = new Set();
+
+    if (omitMelodyOnStrumBeat && mel.length > 0 && chd.length > 0) {
+        const strumGroupTimes = new Map();
+        const strumGroupCounts = new Map();
+        for (let j = 0; j < chd.length; j++) {
+            const c = chd[j];
+            if (c.playStyle !== "strum") continue;
+            const gid = c.chordGroupId ? String(c.chordGroupId) : `t_${Math.round(c.time * 1000)}`;
+            strumGroupCounts.set(gid, (strumGroupCounts.get(gid) || 0) + 1);
+            if (!strumGroupTimes.has(gid)) {
+                strumGroupTimes.set(gid, c.time);
+            }
+        }
+        const strumTimes = [];
+        for (const [gid, count] of strumGroupCounts.entries()) {
+            if (count >= 2) {
+                strumTimes.push(strumGroupTimes.get(gid));
+            }
+        }
+        if (strumTimes.length > 0) {
+            mel = mel.filter((m) => !strumTimes.some((st) => Math.abs(st - m.time) <= CHORD_CLUSTER_SEC));
+        }
+    }
 
     for (let i = 0; i < mel.length; i++) {
         const m = mel[i];
@@ -825,10 +986,30 @@ export function resolveSimultaneousCollisions(melodyNotes, chordNotes) {
 
     const filteredChords = chd.filter((_, idx) => !droppedChordIndices.has(idx));
 
+    // Guarantee every surviving `playStyle === "strum"` group retains >= 2 strings
+    const strumGroupCounts = new Map();
+    for (let i = 0; i < filteredChords.length; i++) {
+        const c = filteredChords[i];
+        if (c.playStyle === "strum" && c.chordGroupId) {
+            strumGroupCounts.set(c.chordGroupId, (strumGroupCounts.get(c.chordGroupId) || 0) + 1);
+        }
+    }
+    for (let i = 0; i < filteredChords.length; i++) {
+        const c = filteredChords[i];
+        if (c.playStyle === "strum" && c.chordGroupId && (strumGroupCounts.get(c.chordGroupId) || 0) < 2) {
+            c.playStyle = "arpeggio";
+            c.isChordNote = false;
+            delete c.chordGroupId;
+            delete c.strumDirection;
+            delete c.strumDir;
+        }
+    }
+
     // Recompute `isUnisonDouble` per chordGroupId after any omitted strings
     const seenByGroup = new Map();
     for (let i = 0; i < filteredChords.length; i++) {
         const c = filteredChords[i];
+        if (c.playStyle === "arpeggio" && !c.chordGroupId) continue;
         const gid = c.chordGroupId || `t_${Math.round(c.time * 1000)}`;
         if (!seenByGroup.has(gid)) seenByGroup.set(gid, new Set());
         const set = seenByGroup.get(gid);
@@ -841,6 +1022,26 @@ export function resolveSimultaneousCollisions(melodyNotes, chordNotes) {
         if (a.lane !== b.lane) return a.lane === "melody" ? -1 : 1;
         return b.string - a.string;
     });
+
+    if (clampStrumDurations && combined.length > 1) {
+        for (let i = 0; i < combined.length; i++) {
+            const n = combined[i];
+            if (n.playStyle !== "strum") continue;
+            let nextTime = null;
+            for (let k = i + 1; k < combined.length; k++) {
+                if (combined[k].time > n.time + CHORD_CLUSTER_SEC) {
+                    nextTime = combined[k].time;
+                    break;
+                }
+            }
+            if (nextTime !== null) {
+                const maxDur = Math.max(MIN_DURATION_SEC, round4(nextTime - n.time - ARTICULATION_GAP_SEC));
+                if (n.duration > maxDur) {
+                    n.duration = maxDur;
+                }
+            }
+        }
+    }
 
     return {
         melodyNotes: mel,
@@ -870,9 +1071,13 @@ export function verifyUkuleleSong(ukuSong) {
     );
     let melodyNotes = 0;
     let chordNotes = 0;
+    let strumNotes = 0;
+    let arpeggioNotes = 0;
+    let melodyStyleNotes = 0;
     let minFret = Infinity;
     let maxFret = -Infinity;
     const uniqueChords = new Set();
+    const strumGroupMeta = new Map();
 
     for (let i = 0; i < ukuSong.notes.length; i++) {
         const n = ukuSong.notes[i];
@@ -911,12 +1116,57 @@ export function verifyUkuleleSong(ukuSong) {
         if (typeof n.duration !== "number" || n.duration < 0.1) {
             errors.push(`Note[${i}] invalid duration: ${n.duration}`);
         }
+        if (n.playStyle !== undefined) {
+            if (n.playStyle !== "strum" && n.playStyle !== "arpeggio" && n.playStyle !== "melody") {
+                errors.push(`Note[${i}] invalid playStyle: ${n.playStyle}`);
+            } else if (n.playStyle === "strum") {
+                strumNotes++;
+                if (n.strumDirection !== "down" && n.strumDirection !== "up") {
+                    errors.push(`Note[${i}] strum note missing valid strumDirection: ${n.strumDirection}`);
+                }
+                if (n.strumDir !== n.strumDirection) {
+                    errors.push(`Note[${i}] strumDir (${n.strumDir}) does not mirror strumDirection (${n.strumDirection})`);
+                }
+                if (!n.chordGroupId || !n.chordSymbol) {
+                    errors.push(`Note[${i}] strum note missing chordGroupId or chordSymbol`);
+                } else {
+                    const prev = strumGroupMeta.get(n.chordGroupId);
+                    if (!prev) {
+                        strumGroupMeta.set(n.chordGroupId, {
+                            count: 1,
+                            time: n.time,
+                            dir: n.strumDirection,
+                            symbol: n.chordSymbol
+                        });
+                    } else {
+                        prev.count++;
+                        if (Math.abs(prev.time - n.time) > 1e-4 || prev.dir !== n.strumDirection || prev.symbol !== n.chordSymbol) {
+                            errors.push(`Note[${i}] inconsistent strum group ${n.chordGroupId}`);
+                        }
+                    }
+                }
+            } else if (n.playStyle === "arpeggio") {
+                arpeggioNotes++;
+            } else {
+                melodyStyleNotes++;
+            }
+        }
 
         if (n.lane === "melody") melodyNotes++;
         if (n.lane === "chords") chordNotes++;
         if (n.fret < minFret) minFret = n.fret;
         if (n.fret > maxFret) maxFret = n.fret;
         if (n.chordSymbol) uniqueChords.add(n.chordSymbol);
+    }
+
+    let downStrums = 0;
+    let upStrums = 0;
+    for (const [gid, meta] of strumGroupMeta.entries()) {
+        if (meta.count < 2) {
+            errors.push(`Strum group ${gid} has only ${meta.count} string(s); expected >= 2`);
+        }
+        if (meta.dir === "up") upStrums++;
+        else downStrums++;
     }
 
     // Check simultaneous same-string different-fret collisions across all notes
@@ -942,6 +1192,12 @@ export function verifyUkuleleSong(ukuSong) {
             totalNotes: ukuSong.notes.length,
             melodyNotes,
             chordNotes,
+            strumNotes,
+            arpeggioNotes,
+            melodyStyleNotes,
+            strumGroups: strumGroupMeta.size,
+            downStrums,
+            upStrums,
             collisions,
             minFret: Number.isFinite(minFret) ? minFret : 0,
             maxFret: Number.isFinite(maxFret) ? maxFret : 0,
@@ -963,12 +1219,32 @@ export function arrangeSongForUkulele(pianoSong, options = {}) {
     if (pianoSong.instrument === "ukulele" && !options.forceRearrange) {
         const clone = JSON.parse(JSON.stringify(pianoSong));
         if (Array.isArray(clone.notes)) {
+            const legacyGroupSizes = new Map();
+            for (const n of clone.notes) {
+                if (!n.playStyle && (n.isChordNote || n.lane === "chords")) {
+                    const key = n.chordGroupId || `t_${Math.round((Number(n.time) || 0) * 1000)}`;
+                    legacyGroupSizes.set(key, (legacyGroupSizes.get(key) || 0) + 1);
+                }
+            }
             for (const n of clone.notes) {
                 const fStyle = getUkuleleFingerStyle(n.finger);
                 n.fingerLabel = fStyle.diagramLabel;
                 n.fingerColor = fStyle.primary;
                 if (!n.stringName && Number.isInteger(n.string) && UKULELE_STRINGS[n.string]) {
                     n.stringName = UKULELE_STRINGS[n.string].name;
+                }
+                if (!n.playStyle) {
+                    if (n.isChordNote || n.lane === "chords") {
+                        const key = n.chordGroupId || `t_${Math.round((Number(n.time) || 0) * 1000)}`;
+                        n.playStyle = (legacyGroupSizes.get(key) || 0) >= 2 ? "strum" : "arpeggio";
+                    } else {
+                        n.playStyle = "melody";
+                    }
+                }
+                if (n.playStyle === "strum") {
+                    const dir = n.strumDirection === "up" || n.strumDir === "up" ? "up" : "down";
+                    n.strumDirection = dir;
+                    n.strumDir = dir;
                 }
             }
         }
@@ -994,7 +1270,7 @@ export function arrangeSongForUkulele(pianoSong, options = {}) {
     });
 
     // 2. Chords Track (Explicit chords or automatic harmonic inference)
-    const { chordNotes, chords, strumPattern } = generateChordTrack(pianoSong, melodyNotes, {
+    const { chordNotes, chords, strumPattern, strumPatternMeta } = generateChordTrack(pianoSong, melodyNotes, {
         ...options,
         backingStyle
     });
@@ -1028,11 +1304,16 @@ export function arrangeSongForUkulele(pianoSong, options = {}) {
         timeSignature,
         keySignature,
         backingStyle,
+        strumPattern: strumPatternMeta,
         chords: finalChords,
         notes: resolved.notes,
+        arrangement: {
+            strumPattern
+        },
         arrangerMeta: {
             octaveShift,
             strumPattern,
+            strumPatternMeta,
             melodyCount: resolved.melodyNotes.length,
             chordCount: resolved.chordNotes.length,
             uniqueChords: Array.from(new Set(resolved.chordNotes.map((n) => n.chordSymbol).filter(Boolean)))
@@ -1053,8 +1334,8 @@ export class UkuleleArranger {
         return generateChordTrack(pianoSong, melodyNotes, options);
     }
 
-    static resolveSimultaneousCollisions(melodyNotes, chordNotes) {
-        return resolveSimultaneousCollisions(melodyNotes, chordNotes);
+    static resolveSimultaneousCollisions(melodyNotes, chordNotes, options = {}) {
+        return resolveSimultaneousCollisions(melodyNotes, chordNotes, options);
     }
 
     static verifyUkuleleSong(ukuSong) {

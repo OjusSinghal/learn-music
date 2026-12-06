@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="dark">
-    <title>Learn Music — Piano, Ukulele &amp; Hindustani Vocal Conservatory</title>
+    <title>Learn Music — Piano, Ukulele, Guitar &amp; Hindustani Vocal Conservatory</title>
     <link rel="stylesheet" href="style.css">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23E2E8F0%22 stroke-width=%221.6%22><rect x=%222%22 y=%224%22 width=%2220%22 height=%2216%22 rx=%223%22/><path d=%22M8 4v10M12 4v16M16 4v10M6 14h4M14 14h4%22/></svg>">
 </head>
@@ -36,10 +36,11 @@
                 <button id="navBtnStudio" type="button" class="view-nav-pill" data-view="studio">Studio</button>
             </nav>
 
-            <!-- Instrument Mode Switcher: Piano | Ukulele | Vocal -->
+            <!-- Instrument Mode Switcher: Piano | Ukulele | Guitar | Vocal -->
             <div id="instrumentSwitcher" class="instrument-switcher" role="group" aria-label="Instrument">
                 <button id="btnInstrumentPiano" type="button" class="inst-switch-btn active" data-instrument="piano" aria-pressed="true" title="61-Key Piano Conservatory (C2–C7)">Piano</button>
                 <button id="btnInstrumentUkulele" type="button" class="inst-switch-btn" data-instrument="ukulele" aria-pressed="false" title="4-String High-G Ukulele Conservatory (G-C-E-A)">Ukulele</button>
+                <button id="btnInstrumentGuitar" type="button" class="inst-switch-btn" data-instrument="guitar" aria-pressed="false" title="6-String Steel-String Acoustic Guitar Conservatory (E-A-D-G-B-E)">Guitar</button>
                 <button id="btnInstrumentVocal" type="button" class="inst-switch-btn" data-instrument="vocal" aria-pressed="false" title="Hindustani Classical Vocal Conservatory (Swaras, Ragas &amp; Taal)">Vocal</button>
             </div>
         </div>
@@ -192,13 +193,13 @@
                     <span>Import Sheet / MIDI / MusicXML</span>
                 </button>
 
-                <button id="btnHomeOpenTuner" type="button" class="utility-pill utility-pill-tuner" style="display: none;" title="Open Interactive Ukulele Tuner (G·C·E·A, Low-G, D-Tuning, Baritone &amp; Chromatic)">
+                <button id="btnHomeOpenTuner" type="button" class="utility-pill utility-pill-tuner" style="display: none;" title="Open Interactive Instrument Tuner">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M9 3v7a3 3 0 0 0 6 0V3"></path>
                         <line x1="12" y1="13" x2="12" y2="21"></line>
                         <circle cx="12" cy="21" r="1"></circle>
                     </svg>
-                    <span>Ukulele Tuner</span>
+                    <span id="homeTunerLabel">Ukulele Tuner</span>
                     <span id="homeTunerBadge" class="utility-badge">G·C·E·A</span>
                 </button>
 
@@ -353,6 +354,13 @@
                     <span>Import</span>
                 </button>
 
+                <!-- Subtle Strumming Pattern / Arpeggio Cue Pill (Shown ONLY on Ukulele & Guitar when applicable) -->
+                <div id="studioStrumPatternPill" class="studio-strum-pattern-pill" style="display: none;" title="Active strumming pattern — pause and hover or tap any chord brick for fingering help">
+                    <span id="studioStrumPatternName" class="strum-pattern-name">Island Strum</span>
+                    <span class="strum-pattern-sep" aria-hidden="true">·</span>
+                    <span id="studioStrumPatternNotation" class="strum-pattern-notation">D - D U - U D U</span>
+                </div>
+
                 <!-- Vocal Voice Preset, Tonic Sa & Intonation Controls (Shown ONLY in Vocal Mode) -->
                 <div id="vocalControlWrap" class="vocal-control-wrap" style="display: none;" role="group" aria-label="Vocal Voice and Tonic Sa Controls">
                     <div class="vocal-voice-group" role="group" aria-label="Voice Preset">
@@ -374,6 +382,17 @@
                     </svg>
                     <span>Tuner</span>
                     <span id="studioTunerBadge" class="trainer-progress-pill tuner-preset-pill">G·C·E·A</span>
+                </button>
+
+                <!-- Interactive Acoustic Guitar Tuner Button (Shown ONLY in Guitar Mode) -->
+                <button id="btnOpenGuitarTuner" type="button" class="btn-trainer-header btn-tuner-header btn-guitar-tuner-header" style="display: none;" title="Open Interactive Acoustic Guitar Tuner (Standard, Drop D, Eb, DADGAD, Open G, Open D &amp; Chromatic · Shortcut: Shift+T)">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M9 3v7a3 3 0 0 0 6 0V3"></path>
+                        <line x1="12" y1="13" x2="12" y2="21"></line>
+                        <circle cx="12" cy="21" r="1"></circle>
+                    </svg>
+                    <span>Tuner</span>
+                    <span id="studioGuitarTunerBadge" class="trainer-progress-pill tuner-preset-pill">E·A·D·G·B·E</span>
                 </button>
 
                 <!-- Acoustic Data Collection & Sound Calibration Trainer Button -->
@@ -441,10 +460,11 @@
             <canvas id="yousicianCanvas"></canvas>
         </main>
 
-        <!-- Interactive On-Screen Instrument Dock (61-Key Piano Keyboard / 4-String Ukulele Fretboard / 3-Saptak Vocal Swara Board) -->
+        <!-- Interactive On-Screen Instrument Dock (61-Key Piano / 4-String Ukulele / 6-String Guitar / 3-Saptak Vocal Swara Board) -->
         <section class="keyboard-section">
             <div id="pianoKeyboard"></div>
             <div id="ukuleleFretboard" class="ukulele-fretboard-host" style="display: none;"></div>
+            <div id="guitarFretboard" class="guitar-fretboard-host" style="display: none;"></div>
             <div id="vocalSwaraBoard" class="vocal-swara-board-host" style="display: none;"></div>
         </section>
 
@@ -539,6 +559,16 @@
                             <path d="M7 21h10L14.5 4h-5L7 21z"></path>
                             <line x1="12" y1="16" x2="18.5" y2="7.5"></line>
                         </svg>
+                    </button>
+
+                    <!-- Compact Audio Sync & Bluetooth Latency Calibration Pill -->
+                    <button id="btnOpenAudioSync" type="button" class="btn-audio-sync" title="Audio Sync &amp; Bluetooth Earbuds Latency Calibration" aria-haspopup="dialog" aria-controls="audioSyncModal">
+                        <span id="audioSyncDot" class="audio-sync-dot" aria-hidden="true"></span>
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M2 12h3l2-5 4 10 3-7 2 2h6"></path>
+                        </svg>
+                        <span class="audio-sync-label">Sync</span>
+                        <span id="audioSyncBadge" class="audio-sync-badge">0ms</span>
                     </button>
 
                     <div class="volume-wrap" title="Piano Synthesizer Volume">
@@ -784,6 +814,321 @@ Bass: B2:0.5, G2:0.5, B2:0.5, D3:1 | A2:1.5, B2:0.5 | B2:1, G2:0.5, B2:0.5 | D3:
                     <div class="spinner"></div>
                     <span id="modalStatusText">Processing score...</span>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Paused Interactive Chord How-To Popover (Ukulele & Acoustic Guitar Strum Bricks) -->
+    <aside id="chordHelpPopover" class="chord-help-popover" role="dialog" aria-modal="false" aria-labelledby="chordHelpSymbol" style="display: none;">
+        <div class="chord-help-header">
+            <div class="chord-help-title-block">
+                <div class="chord-help-title-line">
+                    <span id="chordHelpSymbol" class="chord-help-symbol">C</span>
+                    <span id="chordHelpQuality" class="chord-help-quality">Major</span>
+                </div>
+                <div class="chord-help-badges">
+                    <span id="chordHelpStrumPill" class="chord-help-strum-pill is-down">↓ Down Strum</span>
+                    <span id="chordHelpPinBadge" class="chord-help-pin-badge" style="display: none;">Pinned</span>
+                </div>
+            </div>
+            <button id="btnCloseChordHelp" type="button" class="chord-help-close" title="Close Chord Guide (Esc)" aria-label="Close Chord Guide">✕</button>
+        </div>
+
+        <div id="chordHelpPatternRow" class="chord-help-pattern-row" style="display: none;">
+            <span id="chordHelpPatternName" class="chord-help-pattern-name">Island Strum</span>
+            <span id="chordHelpPatternNotation" class="chord-help-pattern-notation">D - D U - U D U</span>
+        </div>
+
+        <div class="chord-help-body">
+            <div id="chordHelpDiagramWrap" class="chord-help-diagram-wrap" aria-label="Interactive Chord Fingering Diagram">
+                <!-- Crisp inline SVG chord diagram rendered dynamically -->
+            </div>
+
+            <div class="chord-help-instructions">
+                <div id="chordHelpSweepText" class="chord-help-sweep-box">
+                    ↓ Sweep bass → treble across all 4 strings
+                </div>
+                <ol id="chordHelpFingerSteps" class="chord-help-steps-list">
+                    <!-- Finger-colored step-by-step placements -->
+                </ol>
+                <div id="chordHelpStringsSummary" class="chord-help-strings-summary"></div>
+                <p id="chordHelpTip" class="chord-help-tip" style="display: none;"></p>
+            </div>
+        </div>
+
+        <div class="chord-help-footer">
+            <button id="btnAuditionChordStrum" type="button" class="btn-audition-chord">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                </svg>
+                <span id="chordHelpAuditionLabel">Hear Down Strum</span>
+            </button>
+            <span id="chordHelpFooterHint" class="chord-help-footer-hint">Click brick to pin · Esc</span>
+        </div>
+    </aside>
+
+    <!-- Audio & Bluetooth Latency Sync Modal -->
+    <div id="audioSyncModal" class="modal-overlay audio-sync-overlay" role="dialog" aria-modal="true" aria-labelledby="audioSyncTitle" style="display: none;">
+        <div class="audio-sync-card">
+            <div class="audio-sync-header">
+                <div class="audio-sync-title-group">
+                    <span class="audio-sync-icon" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M2 12h3l2-5 4 10 3-7 2 2h6"></path>
+                        </svg>
+                    </span>
+                    <div class="audio-sync-title-text">
+                        <div class="audio-sync-title-row">
+                            <h2 id="audioSyncTitle" class="audio-sync-title">Audio &amp; Bluetooth Sync</h2>
+                            <span id="audioSyncHeaderBadge" class="audio-sync-header-badge">0 ms · Speakers / Wired</span>
+                        </div>
+                        <span class="audio-sync-subtitle">Align the bouncing ball, stereo backing track, and acoustic mic scoring</span>
+                    </div>
+                </div>
+                <button id="btnCloseAudioSync" type="button" class="btn-close-modal" title="Close Audio Sync (Esc)" aria-label="Close Audio Sync">✕</button>
+            </div>
+
+            <!-- Output Route & Microphone Input Bar -->
+            <div class="audio-sync-route-bar">
+                <div class="audio-sync-route-item">
+                    <span class="audio-sync-field-label">Output</span>
+                    <span id="audioSyncOutputBadge" class="audio-sync-output-badge">
+                        <span class="route-dot" aria-hidden="true"></span>
+                        <span id="audioSyncOutputLabel">Speakers / Wired</span>
+                    </span>
+                </div>
+
+                <div class="audio-sync-mic-picker-wrap">
+                    <label for="audioSyncMicSelect" class="audio-sync-field-label">Mic Input</label>
+                    <select id="audioSyncMicSelect" class="audio-sync-mic-select" aria-label="Select Microphone Input Device">
+                        <option value="">Built-In / Auto Mic (Recommended)</option>
+                    </select>
+                    <button id="btnAudioSyncRefreshMics" type="button" class="audio-sync-icon-btn" title="Refresh Audio Devices" aria-label="Refresh Audio Devices">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="23 4 23 10 17 10"></polyline>
+                            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Calm Ochre Bluetooth HFP/SCO Warning Pill -->
+            <div id="audioSyncScoWarning" class="audio-sync-sco-warning" role="status" style="display: none;">
+                <span class="sco-warn-dot" aria-hidden="true"></span>
+                <span id="audioSyncScoWarningText" class="sco-warn-text">Bluetooth headset microphone detected (8–16 kHz HFP/SCO). Select your Built-In Microphone above to keep 48 kHz A2DP stereo earbuds and crisp acoustic note detection.</span>
+            </div>
+
+            <!-- Quick Presets -->
+            <div class="audio-sync-presets" role="group" aria-label="Audio Latency Presets">
+                <button id="btnSyncPresetSpeakers" type="button" class="audio-sync-preset-btn active" data-preset="speakers_wired" aria-pressed="true">
+                    <span class="preset-name">Speakers / Wired</span>
+                    <span class="preset-meta">0 ms</span>
+                </button>
+                <button id="btnSyncPresetBluetooth" type="button" class="audio-sync-preset-btn" data-preset="bluetooth_earbuds" aria-pressed="false">
+                    <span class="preset-name">Bluetooth Earbuds</span>
+                    <span class="preset-meta">~160 ms</span>
+                </button>
+                <button id="btnSyncPresetCalibrated" type="button" class="audio-sync-preset-btn" data-preset="calibrated" aria-pressed="false">
+                    <span class="preset-name">Calibrated / Custom</span>
+                    <span id="audioSyncCalibratedMeta" class="preset-meta">Custom</span>
+                </button>
+            </div>
+
+            <!-- Main Two-Column Body -->
+            <div class="audio-sync-body">
+                <!-- Left Column: Acoustic Loopback & 8-Beat Tap Fallback -->
+                <div class="audio-sync-cal-panel">
+                    <div class="audio-sync-mode-tabs" role="tablist" aria-label="Calibration Method">
+                        <button id="btnSyncTabLoopback" type="button" class="audio-sync-tab-btn active" role="tab" aria-selected="true" data-sync-tab="loopback">Acoustic Loopback</button>
+                        <button id="btnSyncTabTap" type="button" class="audio-sync-tab-btn" role="tab" aria-selected="false" data-sync-tab="tap">8-Beat Tap Fallback</button>
+                    </div>
+
+                    <!-- Pane 1: Acoustic Loopback Calibrator -->
+                    <div id="syncPaneLoopback" class="audio-sync-pane active" role="tabpanel" aria-labelledby="btnSyncTabLoopback">
+                        <ol class="audio-sync-steps">
+                            <li><span class="step-num">1</span><span>Keep <strong>Built-In Mic</strong> selected above (avoids Bluetooth SCO audio collapse).</span></li>
+                            <li><span class="step-num">2</span><span>Hold one earbud <strong>1–3 cm</strong> from your laptop or phone microphone.</span></li>
+                            <li><span class="step-num">3</span><span>Tap <strong>Measure</strong> and hold still (~4 s) while short calibration chirps play.</span></li>
+                        </ol>
+
+                        <div class="audio-sync-meter-box">
+                            <div class="audio-sync-meter-row">
+                                <span class="audio-sync-meter-label">Mic Level</span>
+                                <div class="audio-sync-vu-track">
+                                    <div id="audioSyncLevelBar" class="audio-sync-vu-fill"></div>
+                                </div>
+                                <span id="audioSyncLevelDb" class="audio-sync-meter-val">-- dB</span>
+                            </div>
+
+                            <div id="audioSyncProgressWrap" class="audio-sync-progress-wrap">
+                                <div class="audio-sync-progress-head">
+                                    <span id="audioSyncProgressLabel" class="audio-sync-progress-label">Ready · 7 pulses</span>
+                                    <span id="audioSyncProgressPct" class="audio-sync-progress-pct">0%</span>
+                                </div>
+                                <div class="audio-sync-progress-track">
+                                    <div id="audioSyncProgressFill" class="audio-sync-progress-fill" style="width: 0%;"></div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div id="audioSyncCalStatus" class="audio-sync-status-line" aria-live="polite">
+                            Ready to measure hardware round-trip and earbud output lag.
+                        </div>
+
+                        <div class="audio-sync-cal-actions">
+                            <button id="btnAudioSyncMeasure" type="button" class="btn-sync-primary">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <circle cx="12" cy="12" r="9"></circle>
+                                    <polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"></polygon>
+                                </svg>
+                                <span>Measure</span>
+                            </button>
+                            <button id="btnAudioSyncStopMeasure" type="button" class="btn-sync-secondary" style="display: none;">Stop</button>
+                        </div>
+
+                        <!-- Loopback Measurement Result Summary -->
+                        <div id="audioSyncResultCard" class="audio-sync-result-card" style="display: none;">
+                            <div class="audio-sync-result-grid">
+                                <div class="sync-metric">
+                                    <span class="sync-metric-label">Round-Trip</span>
+                                    <span id="audioSyncResRoundTrip" class="sync-metric-val">-- ms</span>
+                                </div>
+                                <div class="sync-metric">
+                                    <span class="sync-metric-label">Ball-vs-Beat</span>
+                                    <span id="audioSyncResAvOffset" class="sync-metric-val val-sage">-- ms</span>
+                                </div>
+                                <div class="sync-metric">
+                                    <span class="sync-metric-label">Jitter</span>
+                                    <span id="audioSyncResJitter" class="sync-metric-val">-- ms</span>
+                                </div>
+                                <div class="sync-metric">
+                                    <span class="sync-metric-label">Confidence</span>
+                                    <span id="audioSyncResConfidence" class="sync-confidence-badge">--</span>
+                                </div>
+                            </div>
+                            <div class="audio-sync-result-footer">
+                                <span id="audioSyncResPulses" class="audio-sync-res-pulses">0/7 pulses matched</span>
+                                <button id="btnAudioSyncApplyResult" type="button" class="btn-sync-apply">Apply</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Pane 2: 8-Beat Tap-to-Beat Mic-Free Fallback -->
+                    <div id="syncPaneTap" class="audio-sync-pane" role="tabpanel" aria-labelledby="btnSyncTabTap">
+                        <p class="audio-sync-tap-desc">
+                            Prefer calibrating without a microphone? Start the steady pulse, listen in your earbuds, and tap the pad (or press <kbd>Space</kbd>) right on each beat for 8 beats.
+                        </p>
+
+                        <button id="btnAudioSyncTapPad" type="button" class="audio-sync-tap-pad" disabled>
+                            <span class="tap-pad-ring" aria-hidden="true"></span>
+                            <span id="audioSyncTapPadTitle" class="tap-pad-title">Tap on the Beat</span>
+                            <span id="audioSyncTapCount" class="tap-pad-sub">Press Start below · 0 / 8 beats</span>
+                        </button>
+
+                        <div class="audio-sync-cal-actions">
+                            <button id="btnAudioSyncTapStart" type="button" class="btn-sync-primary">Start 8-Beat Test</button>
+                            <button id="btnAudioSyncTapStop" type="button" class="btn-sync-secondary" style="display: none;">Stop</button>
+                        </div>
+
+                        <div id="audioSyncTapStatus" class="audio-sync-status-line" aria-live="polite">
+                            First 2 taps warm up your rhythm; beats 3–8 compute your exact visual offset.
+                        </div>
+
+                        <div id="audioSyncTapResult" class="audio-sync-result-card" style="display: none;">
+                            <div class="audio-sync-result-grid tap-result-grid">
+                                <div class="sync-metric">
+                                    <span class="sync-metric-label">Ball-vs-Beat</span>
+                                    <span id="audioSyncTapOffsetVal" class="sync-metric-val val-sage">-- ms</span>
+                                </div>
+                                <div class="sync-metric">
+                                    <span class="sync-metric-label">Jitter</span>
+                                    <span id="audioSyncTapJitterVal" class="sync-metric-val">-- ms</span>
+                                </div>
+                                <div class="sync-metric">
+                                    <span class="sync-metric-label">Confidence</span>
+                                    <span id="audioSyncTapConfidence" class="sync-confidence-badge">--</span>
+                                </div>
+                            </div>
+                            <div class="audio-sync-result-footer">
+                                <span id="audioSyncTapSamples" class="audio-sync-res-pulses">6 beats measured</span>
+                                <button id="btnAudioSyncApplyTap" type="button" class="btn-sync-apply">Apply</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right Column: Live 60 FPS Ball-vs-Beat Preview + Manual Fine-Tune -->
+                <div class="audio-sync-preview-panel">
+                    <div class="audio-sync-preview-head">
+                        <div class="preview-head-left">
+                            <span class="preview-title">Live Ball-vs-Beat Preview</span>
+                            <span class="preview-bpm-pill">100 BPM</span>
+                        </div>
+                        <button id="btnAudioSyncTestBeat" type="button" class="btn-sync-test-beat" aria-pressed="false" title="Toggle gentle test beat to visually align the bouncing ball with the click in your earbuds">
+                            <span class="test-beat-dot" aria-hidden="true"></span>
+                            <span id="audioSyncTestBeatLabel">Test Beat OFF</span>
+                        </button>
+                    </div>
+
+                    <div class="audio-sync-canvas-wrap">
+                        <canvas id="audioSyncPreviewCanvas" class="audio-sync-preview-canvas"></canvas>
+                    </div>
+
+                    <p class="audio-sync-preview-hint">
+                        Turn <strong>Test Beat ON</strong> and adjust the slider until the bouncing ball touches the glowing bar at the exact instant you hear each click.
+                    </p>
+
+                    <!-- Primary Slider: Ball-vs-Beat Offset (0..450 ms) -->
+                    <div class="audio-sync-slider-block">
+                        <div class="sync-slider-header">
+                            <label for="audioSyncAvSlider" class="sync-slider-label">Ball-vs-Beat Offset</label>
+                            <div class="sync-slider-controls">
+                                <button id="btnAudioSyncAvMinus" type="button" class="btn-sync-nudge" title="Decrease offset by 5 ms">−5</button>
+                                <span id="audioSyncAvValue" class="sync-slider-readout">0 ms</span>
+                                <button id="btnAudioSyncAvPlus" type="button" class="btn-sync-nudge" title="Increase offset by 5 ms">+5</button>
+                            </div>
+                        </div>
+                        <input id="audioSyncAvSlider" type="range" min="0" max="450" step="1" value="0" class="audio-sync-range" aria-label="Ball-vs-Beat Visual Offset in milliseconds">
+                        <div class="sync-slider-scale">
+                            <span>0 ms (Wired)</span>
+                            <span>160 ms (BT)</span>
+                            <span>300 ms</span>
+                            <span>450 ms</span>
+                        </div>
+                    </div>
+
+                    <!-- Secondary / Collapsible Mic Scoring Round-Trip Fine-Tune -->
+                    <details id="audioSyncAdvancedDetails" class="audio-sync-advanced">
+                        <summary class="audio-sync-advanced-summary">
+                            <span>Advanced · Mic Scoring Round-Trip</span>
+                            <span id="audioSyncRtSummaryVal" class="advanced-summary-val">0 ms</span>
+                        </summary>
+                        <div class="audio-sync-advanced-body">
+                            <div class="sync-slider-header">
+                                <label for="audioSyncRtSlider" class="sync-slider-label">Mic Scoring Round-Trip</label>
+                                <span id="audioSyncRtValue" class="sync-slider-readout">0 ms</span>
+                            </div>
+                            <input id="audioSyncRtSlider" type="range" min="0" max="600" step="1" value="0" class="audio-sync-range" aria-label="Microphone Scoring Round-Trip Latency in milliseconds">
+                            <div class="sync-slider-scale">
+                                <span>0 ms</span>
+                                <span>200 ms</span>
+                                <span>400 ms</span>
+                                <span>600 ms</span>
+                            </div>
+                            <div class="audio-sync-advanced-meta">
+                                <span id="audioSyncDspInfo">DSP window offset: 0 ms (42 ms when calibrated)</span>
+                                <button id="btnAudioSyncReset" type="button" class="btn-sync-reset">Reset 0 ms</button>
+                            </div>
+                        </div>
+                    </details>
+                </div>
+            </div>
+
+            <div class="audio-sync-footer">
+                <span id="audioSyncAutoSwitchNote" class="audio-sync-footer-note">Saved per output route · Disconnecting earbuds auto-reverts to 0 ms.</span>
+                <button id="btnAudioSyncDone" type="button" class="btn-sync-done">Done</button>
             </div>
         </div>
     </div>

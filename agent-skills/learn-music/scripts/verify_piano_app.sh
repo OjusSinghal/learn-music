@@ -37,7 +37,7 @@ run_js_module() {
 }
 
 echo "=== [1/6] Compiling Python files & Auditing Static Aesthetic / DOM / Docs Invariants ==="
-python3 -m py_compile "$APP_DIR/server.py" "$APP_DIR/scripts/calibrate_and_benchmark.py" "$APP_DIR/scripts/calibrate_ukulele.py" "$APP_DIR/scripts/calibrate_vocal.py" "$APP_DIR/scripts/analyze_session.py"
+python3 -m py_compile "$APP_DIR/server.py" "$APP_DIR/scripts/calibrate_and_benchmark.py" "$APP_DIR/scripts/calibrate_ukulele.py" "$APP_DIR/scripts/calibrate_guitar.py" "$APP_DIR/scripts/calibrate_vocal.py" "$APP_DIR/scripts/analyze_session.py"
 for sh in "$APP_DIR/scripts/macos/launch.sh" "$APP_DIR/scripts/macos/build_app.sh"; do
   [ -x "$sh" ] || { echo "FAIL: $sh missing or not executable" >&2; exit 1; }
   bash -n "$sh"
@@ -45,6 +45,9 @@ done
 [ -f "$APP_DIR/scripts/macos/AppIcon.png" ] || { echo "FAIL: scripts/macos/AppIcon.png missing" >&2; exit 1; }
 grep -q "UKULELE_PLAYER_VIEW_STRINGS.forEach" "$APP_DIR/js/trainer/trainer.js" || { echo "FAIL: Ukulele trainer diagram must render player's view (G top = chin side)" >&2; exit 1; }
 grep -q "closest to your chin (top row of the diagram)" "$APP_DIR/js/trainer/ukulele_curriculum.js" || { echo "FAIL: Ukulele step 2 G4 instruction must reference the top (chin-side) row" >&2; exit 1; }
+grep -q "renderMiniGuitarDiagram" "$APP_DIR/js/trainer/trainer.js" || { echo "FAIL: Guitar trainer diagram helper renderMiniGuitarDiagram missing in js/trainer/trainer.js" >&2; exit 1; }
+grep -q "GUITAR_PLAYER_VIEW_STRINGS" "$APP_DIR/js/trainer/trainer.js" || { echo "FAIL: Guitar trainer diagram must render player's view (Low E2 top = chin side)" >&2; exit 1; }
+grep -q "top row / chin side" "$APP_DIR/js/trainer/guitar_curriculum.js" || { echo "FAIL: Guitar step 2 E2 instruction must reference the top (chin-side) row" >&2; exit 1; }
 
 python3 - "$APP_DIR" << 'PYEOF'
 import re
@@ -53,7 +56,7 @@ from pathlib import Path
 
 app_dir = Path(sys.argv[1])
 
-# 1. Verify Piano & Ukulele research/curriculum docs exist and are complete
+# 1. Verify Piano, Ukulele, Guitar & Vocal research/curriculum docs exist and are complete
 research_doc = app_dir / "docs" / "CURRICULUM_RESEARCH.md"
 if not research_doc.exists():
     raise RuntimeError("Missing /Users/ojus/official/piano-app/docs/CURRICULUM_RESEARCH.md")
@@ -68,6 +71,14 @@ if not uku_acoustic_doc.exists() or len(uku_acoustic_doc.read_text(encoding="utf
 uku_curr_doc = app_dir / "docs" / "UKULELE_CURRICULUM.md"
 if not uku_curr_doc.exists() or len(uku_curr_doc.read_text(encoding="utf-8")) < 1500:
     raise RuntimeError("Missing or incomplete docs/UKULELE_CURRICULUM.md")
+
+gtr_acoustic_doc = app_dir / "docs" / "GUITAR_ACOUSTIC_RESEARCH.md"
+if not gtr_acoustic_doc.exists() or len(gtr_acoustic_doc.read_text(encoding="utf-8")) < 4000:
+    raise RuntimeError("Missing or incomplete docs/GUITAR_ACOUSTIC_RESEARCH.md")
+
+gtr_curr_doc = app_dir / "docs" / "GUITAR_CURRICULUM.md"
+if not gtr_curr_doc.exists() or len(gtr_curr_doc.read_text(encoding="utf-8")) < 4000:
+    raise RuntimeError("Missing or incomplete docs/GUITAR_CURRICULUM.md")
 
 vocal_acoustic_doc = app_dir / "docs" / "VOCAL_ACOUSTIC_RESEARCH.md"
 if not vocal_acoustic_doc.exists() or len(vocal_acoustic_doc.read_text(encoding="utf-8")) < 4000:
@@ -114,8 +125,8 @@ app_ids = set(re.findall(r'getElementById\(\s*"([^"]+)"\s*\)', app_js_text))
 missing_ids = sorted(app_ids - html_ids)
 if missing_ids:
     raise RuntimeError(f"js/app.js references missing DOM IDs in index.html: {missing_ids}")
-if len(app_ids) < 177:
-    raise RuntimeError(f"Expected at least 177 getElementById bindings in js/app.js, found {len(app_ids)}")
+if len(app_ids) < 206:
+    raise RuntimeError(f"Expected at least 206 getElementById bindings in js/app.js, found {len(app_ids)}")
 
 VOID_TAGS = {
     "area", "base", "br", "col", "embed", "hr", "img",
@@ -161,11 +172,11 @@ layout_parser = LayoutAuditParser()
 layout_parser.feed(html_text)
 
 # (a) Global .app-header must contain ONLY brand/nav + instrument switcher + gamification pill (never Studio controls)
-for global_id in ("btnBrandHome", "navBtnHome", "navBtnLearn", "navBtnSongs", "navBtnStudio", "instrumentSwitcher", "btnInstrumentPiano", "btnInstrumentUkulele", "btnInstrumentVocal", "headerGamificationPill"):
+for global_id in ("btnBrandHome", "navBtnHome", "navBtnLearn", "navBtnSongs", "navBtnStudio", "instrumentSwitcher", "btnInstrumentPiano", "btnInstrumentUkulele", "btnInstrumentGuitar", "btnInstrumentVocal", "headerGamificationPill"):
     if "app-header" not in layout_parser.id_ancestors.get(global_id, (set(), set()))[1]:
         raise RuntimeError(f"Expected #{global_id} inside global .app-header")
 
-for kb_host_id in ("pianoKeyboard", "ukuleleFretboard", "vocalSwaraBoard"):
+for kb_host_id in ("pianoKeyboard", "ukuleleFretboard", "guitarFretboard", "vocalSwaraBoard"):
     if "keyboard-section" not in layout_parser.id_ancestors.get(kb_host_id, (set(), set()))[1]:
         raise RuntimeError(f"Expected #{kb_host_id} inside #viewStudio .keyboard-section")
 
@@ -179,6 +190,9 @@ for studio_bar_id in (
     "studioHeaderControls",
     "studioCurriculumBar",
     "btnStudioFreeMode",
+    "studioStrumPatternPill",
+    "studioStrumPatternName",
+    "studioStrumPatternNotation",
     "studioSongSelectWrap",
     "btnOpenImport",
     "vocalControlWrap",
@@ -188,6 +202,8 @@ for studio_bar_id in (
     "btnVocalTuningToggle",
     "btnOpenUkuleleTuner",
     "studioTunerBadge",
+    "btnOpenGuitarTuner",
+    "studioGuitarTunerBadge",
     "btnOpenTrainer",
     "btnMicToggle",
     "tunerDisplay",
@@ -201,6 +217,21 @@ for studio_bar_id in (
     if "viewStudio" not in anc_ids or "studio-toolbar" not in anc_cls:
         raise RuntimeError(f"Expected #{studio_bar_id} inside #viewStudio > .studio-toolbar")
 
+for popover_id in (
+    "chordHelpPopover",
+    "chordHelpSymbol",
+    "chordHelpStrumPill",
+    "chordHelpDiagramWrap",
+    "chordHelpFingerSteps",
+    "btnAuditionChordStrum",
+    "btnCloseChordHelp",
+):
+    if popover_id not in html_ids:
+        raise RuntimeError(f"Missing required Chord How-To Popover element #{popover_id} in index.html")
+    anc_ids, anc_cls = layout_parser.id_ancestors.get(popover_id, (set(), set()))
+    if "app-header" in anc_cls:
+        raise RuntimeError(f"Popover element #{popover_id} must NOT sit inside global .app-header")
+
 # (b) 2-Row footer.control-dock (.dock-scrubber-row + .dock-main-row)
 for dock_row_cls in ("dock-scrubber-row", "dock-main-row"):
     entries = layout_parser.class_ancestors.get(dock_row_cls, [])
@@ -211,16 +242,69 @@ for scrub_id in ("timeCurrent", "timelineSlider", "timeTotal"):
     if "dock-scrubber-row" not in layout_parser.id_ancestors.get(scrub_id, (set(), set()))[1]:
         raise RuntimeError(f"Expected #{scrub_id} inside .dock-scrubber-row")
 
-for main_dock_id in ("btnPlayPause", "btnModeFlow", "btnHandLeft", "tempoSlider", "btnPlayAlongToggle", "btnBackingToggle", "backingVolumeSlider", "volumeSlider"):
+for main_dock_id in ("btnPlayPause", "btnModeFlow", "btnHandLeft", "tempoSlider", "btnPlayAlongToggle", "btnBackingToggle", "backingVolumeSlider", "btnOpenAudioSync", "volumeSlider"):
     if "dock-main-row" not in layout_parser.id_ancestors.get(main_dock_id, (set(), set()))[1]:
         raise RuntimeError(f"Expected #{main_dock_id} inside .dock-main-row")
 
+for sync_modal_id in (
+    "audioSyncModal",
+    "audioSyncOutputBadge",
+    "audioSyncMicSelect",
+    "audioSyncScoWarning",
+    "btnSyncPresetSpeakers",
+    "btnSyncPresetBluetooth",
+    "btnSyncPresetCalibrated",
+    "btnAudioSyncMeasure",
+    "btnAudioSyncTapPad",
+    "btnAudioSyncTestBeat",
+    "audioSyncPreviewCanvas",
+    "audioSyncAvSlider",
+    "audioSyncRtSlider",
+):
+    if sync_modal_id not in html_ids:
+        raise RuntimeError(f"Missing required Audio Sync Modal element #{sync_modal_id} in index.html")
+    anc_ids, anc_cls = layout_parser.id_ancestors.get(sync_modal_id, (set(), set()))
+    if "app-header" in anc_cls or "studio-toolbar" in anc_cls:
+        raise RuntimeError(f"Audio Sync element #{sync_modal_id} must NOT sit inside .app-header or .studio-toolbar")
+
 # (c) Key CSS & JS layout invariants
-for required_css in (".studio-toolbar", ".dock-scrubber-row", ".dock-main-row", "repeat(9, minmax(0, 1fr))", 'body[data-instrument="vocal"]', ".vocal-control-wrap", ".vocal-swara-board-host", ".uku-tuner-card", ".uku-headstock-stage"):
+for required_css in (
+    ".studio-toolbar",
+    ".dock-scrubber-row",
+    ".dock-main-row",
+    "repeat(9, minmax(0, 1fr))",
+    'body[data-instrument="guitar"]',
+    ".guitar-fretboard-host",
+    ".gtr-fretboard",
+    ".gtr-trainer-diagram",
+    ".gtr-tuner-",
+    'body[data-instrument="vocal"]',
+    ".vocal-control-wrap",
+    ".vocal-swara-board-host",
+    ".uku-tuner-card",
+    ".uku-headstock-stage",
+    "--feedback-perfect:",
+    "--feedback-good:",
+    "--feedback-timing:",
+    "--feedback-missed:",
+    ".hit-perfect",
+    ".hit-good",
+    ".hit-early",
+    ".hit-late",
+    ".hit-missed",
+    ".studio-strum-pattern-pill",
+    ".chord-help-popover",
+    ".strum-brick-hover",
+    ".meta-strum-pill",
+    ".meta-arpeggio-pill",
+    ".btn-audio-sync",
+    ".audio-sync-card",
+    ".audio-sync-sco-warning",
+):
     if required_css not in css_text:
         raise RuntimeError(f"Missing required layout rule '{required_css}' in style.css")
 
-for required_js in ("updateStudioCurriculumBar", "_handleStudioResize", "clearToasts", "openUkuleleTuner"):
+for required_js in ("updateStudioCurriculumBar", "updateStudioStrumPatternIndicator", "bindChordHelpEvents", "closeChordHelpPopover", "_handleStudioResize", "clearToasts", "openUkuleleTuner", "openGuitarTuner", "openActiveInstrumentTuner", "openAudioSyncModal", "handleAudioRouteChange"):
     if required_js not in app_js_text:
         raise RuntimeError(f"Missing required UI lifecycle method '{required_js}' in js/app.js")
 
@@ -263,7 +347,20 @@ required = [
     str(app_dir / "js" / "audio" / "ukulele_detector.js"),
     str(app_dir / "js" / "audio" / "ukulele_profile.js"),
     str(app_dir / "js" / "audio" / "session_recorder.js"),
+    str(app_dir / "js" / "audio" / "latency_calibrator.js"),
+    str(app_dir / "js" / "audio" / "latency_modal.js"),
     str(app_dir / "js" / "trainer" / "ukulele_curriculum.js"),
+    str(app_dir / "js" / "guitar" / "chords.js"),
+    str(app_dir / "js" / "guitar" / "arranger.js"),
+    str(app_dir / "js" / "guitar" / "curriculum.js"),
+    str(app_dir / "js" / "guitar" / "renderer.js"),
+    str(app_dir / "js" / "guitar" / "fretboard.js"),
+    str(app_dir / "js" / "guitar" / "tuner_dsp.js"),
+    str(app_dir / "js" / "guitar" / "tuner.js"),
+    str(app_dir / "js" / "audio" / "guitar_profile.js"),
+    str(app_dir / "js" / "audio" / "guitar_detector.js"),
+    str(app_dir / "js" / "audio" / "guitar_synth.js"),
+    str(app_dir / "js" / "trainer" / "guitar_curriculum.js"),
     str(app_dir / "js" / "vocal" / "swaras.js"),
     str(app_dir / "js" / "vocal" / "arranger.js"),
     str(app_dir / "js" / "vocal" / "curriculum.js"),
@@ -278,8 +375,8 @@ required = [
 for req in required:
     if req not in js_files:
         raise RuntimeError(f"Missing required ES module: {req}")
-if len(js_files) < 49:
-    raise RuntimeError(f"Expected at least 49 ES modules under js/, found {len(js_files)}")
+if len(js_files) < 62:
+    raise RuntimeError(f"Expected at least 62 ES modules under js/, found {len(js_files)}")
 
 out_json.write_text("export const ALL_JS_MODULES = " + json.dumps(js_files) + ";\n", encoding="utf-8")
 PYEOF
@@ -360,7 +457,7 @@ if (
     throw new Error(`Free/Song Studio sub-bar restore failed: ${JSON.stringify(mockApp.dom)}`);
 }
 
-// Verify Ukulele & Vocal curriculum sub-bar mutual exclusion + #vocalControlWrap visibility
+// Verify Ukulele, Guitar & Vocal curriculum sub-bar mutual exclusion + #vocalControlWrap / tuner button visibility
 const mockMultiApp = {
     activeInstrument: "ukulele",
     activeCurriculumPartId: "uku_l9_4_p3",
@@ -371,6 +468,7 @@ const mockMultiApp = {
         btnOpenImport: { style: {} },
         vocalControlWrap: { style: {} },
         btnOpenUkuleleTuner: { style: {} },
+        btnOpenGuitarTuner: { style: {} },
         studioContextLabel: { textContent: "", title: "" },
         btnStudioNextPart: { disabled: false, title: "" }
     }
@@ -381,9 +479,39 @@ if (
     mockMultiApp.dom.studioSongSelectWrap.style.display !== "none" ||
     mockMultiApp.dom.vocalControlWrap.style.display !== "none" ||
     mockMultiApp.dom.btnOpenUkuleleTuner.style.display !== "inline-flex" ||
+    mockMultiApp.dom.btnOpenGuitarTuner.style.display !== "none" ||
     mockMultiApp.dom.btnStudioNextPart.disabled !== true
 ) {
     throw new Error(`Ukulele Studio sub-bar mutual exclusion failed: ${JSON.stringify(mockMultiApp.dom)}`);
+}
+
+mockMultiApp.activeInstrument = "guitar";
+mockMultiApp.activeCurriculumPartId = "gtr_l9_4_p3";
+PianoApp.prototype.updateStudioCurriculumBar.call(mockMultiApp);
+if (
+    mockMultiApp.dom.studioCurriculumBar.style.display !== "inline-flex" ||
+    mockMultiApp.dom.studioSongSelectWrap.style.display !== "none" ||
+    mockMultiApp.dom.btnOpenImport.style.display !== "none" ||
+    mockMultiApp.dom.vocalControlWrap.style.display !== "none" ||
+    mockMultiApp.dom.btnOpenUkuleleTuner.style.display !== "none" ||
+    mockMultiApp.dom.btnOpenGuitarTuner.style.display !== "inline-flex" ||
+    !mockMultiApp.dom.studioContextLabel.textContent.startsWith("Lv 9 · Lesson 4 · Part 3/3") ||
+    mockMultiApp.dom.btnStudioNextPart.disabled !== true
+) {
+    throw new Error(`Guitar Curriculum Studio sub-bar mutual exclusion failed: ${JSON.stringify(mockMultiApp.dom)}`);
+}
+
+mockMultiApp.activeCurriculumPartId = null;
+PianoApp.prototype.updateStudioCurriculumBar.call(mockMultiApp);
+if (
+    mockMultiApp.dom.studioCurriculumBar.style.display !== "none" ||
+    mockMultiApp.dom.studioSongSelectWrap.style.display !== "flex" ||
+    mockMultiApp.dom.btnOpenImport.style.display !== "inline-flex" ||
+    mockMultiApp.dom.vocalControlWrap.style.display !== "none" ||
+    mockMultiApp.dom.btnOpenUkuleleTuner.style.display !== "none" ||
+    mockMultiApp.dom.btnOpenGuitarTuner.style.display !== "inline-flex"
+) {
+    throw new Error(`Guitar Free/Song Studio sub-bar restore failed: ${JSON.stringify(mockMultiApp.dom)}`);
 }
 
 mockMultiApp.activeInstrument = "vocal";
@@ -395,6 +523,7 @@ if (
     mockMultiApp.dom.btnOpenImport.style.display !== "none" ||
     mockMultiApp.dom.vocalControlWrap.style.display !== "inline-flex" ||
     mockMultiApp.dom.btnOpenUkuleleTuner.style.display !== "none" ||
+    mockMultiApp.dom.btnOpenGuitarTuner.style.display !== "none" ||
     !mockMultiApp.dom.studioContextLabel.textContent.startsWith("Lv 9 · Lesson 4 · Part 3/3") ||
     mockMultiApp.dom.btnStudioNextPart.disabled !== true
 ) {
@@ -407,12 +536,13 @@ if (
     mockMultiApp.dom.studioCurriculumBar.style.display !== "none" ||
     mockMultiApp.dom.studioSongSelectWrap.style.display !== "flex" ||
     mockMultiApp.dom.btnOpenImport.style.display !== "inline-flex" ||
-    mockMultiApp.dom.vocalControlWrap.style.display !== "inline-flex"
+    mockMultiApp.dom.vocalControlWrap.style.display !== "inline-flex" ||
+    mockMultiApp.dom.btnOpenGuitarTuner.style.display !== "none"
 ) {
     throw new Error(`Vocal Free/Song Studio sub-bar restore failed: ${JSON.stringify(mockMultiApp.dom)}`);
 }
 
-print(`Loaded all ${ALL_JS_MODULES.length} ES modules & verified Piano/Ukulele/Vocal Studio sub-bar mutual exclusion cleanly.`);
+print(`Loaded all ${ALL_JS_MODULES.length} ES modules & verified Piano/Ukulele/Guitar/Vocal Studio sub-bar mutual exclusion cleanly.`);
 EOF
 if [[ -x "$JSC" ]]; then
     sed -i '' 's/"file:\/\/" + //g' "$TMP_DIR/check_modules.mjs" 2>/dev/null || sed -i 's/"file:\/\/" + //g' "$TMP_DIR/check_modules.mjs"
@@ -536,9 +666,10 @@ import { CalibratedPolyphonicDetector } from "${IMPORT_PREFIX}/js/audio/polyphon
 import { PianoMicrophone } from "${IMPORT_PREFIX}/js/audio/mic.js";
 import { BackingTrackEngine, VALID_BACKING_STYLES } from "${IMPORT_PREFIX}/js/audio/backing_track.js";
 import { PianoSynthesizer } from "${IMPORT_PREFIX}/js/audio/synth.js";
-import { NoteEvaluator } from "${IMPORT_PREFIX}/js/engine/evaluator.js";
+import { NoteEvaluator, FEEDBACK_COLORS } from "${IMPORT_PREFIX}/js/engine/evaluator.js";
 import { FINGER_PALETTE, PianoFingeringEngine } from "${IMPORT_PREFIX}/js/engine/fingering.js";
 import { GameEngine } from "${IMPORT_PREFIX}/js/engine/game.js";
+import { PianoKeyboard } from "${IMPORT_PREFIX}/js/engine/keyboard.js";
 import { YousicianRenderer } from "${IMPORT_PREFIX}/js/engine/renderer.js";
 import { SONG_LIBRARY } from "${IMPORT_PREFIX}/js/songs/library.js";
 import { MidiFileParser } from "${IMPORT_PREFIX}/js/parser/midi.js";
@@ -558,12 +689,15 @@ import {
     PIANIST_RANKS,
     UKULELE_RANKS,
     UKULELE_ACHIEVEMENT_DEFINITIONS,
+    GUITAR_STORAGE_KEY,
+    GUITAR_RANKS,
+    GUITAR_ACHIEVEMENT_DEFINITIONS,
     VOCAL_STORAGE_KEY,
     VOCAL_RANKS,
     VOCAL_ACHIEVEMENT_DEFINITIONS
 } from "${IMPORT_PREFIX}/js/gamification/progress.js";
 import { UkuleleArranger, verifyUkuleleSong } from "${IMPORT_PREFIX}/js/ukulele/arranger.js";
-import { UKULELE_STRINGS, chordToTabNotes } from "${IMPORT_PREFIX}/js/ukulele/chords.js";
+import { UKULELE_STRINGS, chordToTabNotes, getUkuleleChordGuide, describeUkuleleChordHowTo } from "${IMPORT_PREFIX}/js/ukulele/chords.js";
 import {
     UKULELE_CURRICULUM,
     getUkuleleCurriculumLevels,
@@ -574,14 +708,75 @@ import {
     getAllUkuleleCurriculumParts,
     getUkuleleCurriculumSongById
 } from "${IMPORT_PREFIX}/js/ukulele/curriculum.js";
-import { UkuleleTabRenderer } from "${IMPORT_PREFIX}/js/ukulele/renderer.js";
+import { UkuleleTabRenderer, FEEDBACK_TIER_PALETTE as UKU_FEEDBACK_PALETTE } from "${IMPORT_PREFIX}/js/ukulele/renderer.js";
 import { UkuleleFretboard } from "${IMPORT_PREFIX}/js/ukulele/fretboard.js";
 import { UkuleleTunerEngine, UKULELE_TUNING_PRESETS, tunerMidiToFreq } from "${IMPORT_PREFIX}/js/ukulele/tuner_dsp.js";
 import { UkuleleTunerModal } from "${IMPORT_PREFIX}/js/ukulele/tuner.js";
 import { UkuleleSynthesizer } from "${IMPORT_PREFIX}/js/audio/ukulele_synth.js";
 import { UkulelePolyphonicDetector, identifyUkuleleChord } from "${IMPORT_PREFIX}/js/audio/ukulele_detector.js";
 import { PracticeSessionRecorder, sanitizeSessionId } from "${IMPORT_PREFIX}/js/audio/session_recorder.js";
+import { PianoCaptureWorkletProcessor } from "${IMPORT_PREFIX}/js/audio/piano_worklet.js";
+import {
+    LATENCY_STORAGE_KEY,
+    DEFAULT_PLATFORM_BASELINES,
+    LATENCY_PRESETS,
+    computeLatencySplit,
+    generateCalibrationChirp,
+    correlatePulseLagMs,
+    analyzeLoopbackResults,
+    AudioLatencyStore,
+    AcousticLoopbackCalibrator,
+    TapBeatCalibrator
+} from "${IMPORT_PREFIX}/js/audio/latency_calibrator.js";
+import { AudioSyncModal } from "${IMPORT_PREFIX}/js/audio/latency_modal.js";
 import { UKULELE_TRAINING_CURRICULUM } from "${IMPORT_PREFIX}/js/trainer/ukulele_curriculum.js";
+import {
+    GUITAR_MAX_FRET,
+    GUITAR_MIN_MIDI,
+    GUITAR_MAX_MIDI,
+    GUITAR_STRINGS,
+    EADGBE_OPEN_MIDIS,
+    GUITAR_CHORD_SHAPES,
+    eadgbeToTabOrder,
+    tabOrderToEadgbe,
+    eadgbeIndexToTabString,
+    tabStringToEadgbeIndex,
+    getMidiForStringFret as getGuitarMidiForStringFret,
+    assignChordFingers as assignGuitarChordFingers,
+    voiceGuitarChord,
+    lookupGuitarChord,
+    chordToTabNotes as guitarChordToTabNotes,
+    getGuitarChordGuide,
+    describeGuitarChordHowTo
+} from "${IMPORT_PREFIX}/js/guitar/chords.js";
+import { GuitarArranger, verifyGuitarSong } from "${IMPORT_PREFIX}/js/guitar/arranger.js";
+import {
+    GUITAR_CURRICULUM,
+    getGuitarCurriculumLevels,
+    getGuitarLevelByNumber,
+    getGuitarLessonById,
+    getGuitarPartById,
+    getNextGuitarPart,
+    getAllGuitarCurriculumParts,
+    getGuitarCurriculumSongById
+} from "${IMPORT_PREFIX}/js/guitar/curriculum.js";
+import { GuitarTabRenderer, mapPitchToGuitarTab, FEEDBACK_TIER_PALETTE as GTR_FEEDBACK_PALETTE } from "${IMPORT_PREFIX}/js/guitar/renderer.js";
+import { GuitarFretboard } from "${IMPORT_PREFIX}/js/guitar/fretboard.js";
+import {
+    GuitarTunerEngine,
+    GUITAR_TUNING_PRESETS,
+    tunerMidiToFreq as guitarTunerMidiToFreq
+} from "${IMPORT_PREFIX}/js/guitar/tuner_dsp.js";
+import { GuitarTunerModal } from "${IMPORT_PREFIX}/js/guitar/tuner.js";
+import { CALIBRATED_GUITAR_PROFILE } from "${IMPORT_PREFIX}/js/audio/guitar_profile.js";
+import { GuitarPolyphonicDetector, identifyGuitarChord } from "${IMPORT_PREFIX}/js/audio/guitar_detector.js";
+import { GuitarSynthesizer } from "${IMPORT_PREFIX}/js/audio/guitar_synth.js";
+import {
+    GUITAR_SPEC,
+    GUITAR_PLAYER_VIEW_STRINGS,
+    GUITAR_TRAINING_CURRICULUM
+} from "${IMPORT_PREFIX}/js/trainer/guitar_curriculum.js";
+import { DatasetStorage } from "${IMPORT_PREFIX}/js/trainer/storage.js";
 import {
     SWARA_DEFS,
     JUST_RATIOS,
@@ -1448,8 +1643,8 @@ while (ukuCur) {
     ukuChain++;
     ukuCur = getNextUkulelePart(ukuCur.part.id);
 }
-if (ukuChain !== 108 || ukuPartsTotal !== 108 || ukuLessonsTotal !== 36) {
-    throw new Error(`Ukulele curriculum chain mismatch: chain=${ukuChain}, parts=${ukuPartsTotal}, lessons=${ukuLessonsTotal}`);
+if (ukuChain !== 108 || ukuPartsTotal !== 108 || ukuLessonsTotal !== 36 || ukuCurrNotesTotal !== 9160) {
+    throw new Error(`Ukulele curriculum chain mismatch: chain=${ukuChain}, parts=${ukuPartsTotal}, lessons=${ukuLessonsTotal}, notes=${ukuCurrNotesTotal}`);
 }
 print(`PASS All 9 Ukulele Curriculum Levels (${ukuLessonsTotal} lessons, ${ukuPartsTotal} parts, ${ukuCurrNotesTotal} notes) 100% Schema & Wait Playthrough verification.`);
 
@@ -1580,6 +1775,128 @@ for (let pos = 0; pos + 4096 <= ef3Pcm.length; pos += 1024) {
 }
 if (!ef3OnsetNote || ef3OnsetNote.detectedString !== 1 || ef3OnsetNote.detectedFret !== 3 || ef3OnsetNote.stringLabel !== "E·f3") {
     throw new Error(`Synthetic E-string fret 3 misclassified: ${JSON.stringify(ef3OnsetNote)}`);
+}
+// 11c-2b. Ukulele Live-Session Robustness Regressions (1.1.3 Chord-Melody Fixes):
+// (a) Staggered 4-string re-attack over already-ringing open strings (G4->C4->E4->A4)
+ukuDet.resetState();
+const reattackPcm = new Float32Array(Math.floor(srUku * 0.85));
+const ringFreqs = [392.0, 261.6256, 329.6276, 440.0];
+const reStagger = [0.35, 0.375, 0.402, 0.428];
+for (let i = 0; i < reattackPcm.length; i++) {
+    const t = i / srUku;
+    let s = 0;
+    for (let k = 0; k < 4; k++) {
+        const f = ringFreqs[k];
+        // Initial soft chord ring from t=0.04s that is still softly active at t=0.35s
+        if (t >= 0.04) {
+            const dt0 = t - 0.04;
+            const e0 = Math.min(1, dt0 / 0.005) * Math.exp(-dt0 * 3.8) * 0.075;
+            s += e0 * (Math.sin(2 * Math.PI * f * dt0) + 0.35 * Math.sin(2 * Math.PI * 2 * f * dt0) + 0.14 * Math.sin(2 * Math.PI * 3 * f * dt0));
+        }
+        // Staggered louder re-strum starting at t=0.35s..0.428s
+        if (t >= reStagger[k]) {
+            const dt1 = t - reStagger[k];
+            const e1 = Math.min(1, dt1 / 0.004) * Math.exp(-dt1 * 3.0) * 0.24;
+            s += e1 * (Math.sin(2 * Math.PI * f * dt1) + 0.38 * Math.sin(2 * Math.PI * 2 * f * dt1) + 0.16 * Math.sin(2 * Math.PI * 3 * f * dt1));
+        }
+    }
+    reattackPcm[i] = s;
+}
+let reattackBurst = null;
+for (let pos = 0; pos + 4096 <= reattackPcm.length; pos += 1024) {
+    const tSec = (pos + 4096) / srUku;
+    const isSecondBar = tSec >= 0.32;
+    const r = ukuDet.detect(reattackPcm.subarray(pos, pos + 4096), {
+        nowMs: 4000 + tSec * 1000,
+        expectedMidis: isSecondBar ? [60, 64, 67, 69] : null,
+        isChordExpected: isSecondBar
+    });
+    if (isSecondBar && r.onsetMidis && r.onsetMidis.length > 0 && !reattackBurst) {
+        reattackBurst = [...r.onsetMidis].sort((a, b) => a - b);
+    }
+}
+if (!reattackBurst || JSON.stringify(reattackBurst) !== "[60,64,67,69]") {
+    throw new Error(`Staggered 4-string re-attack over ringing strings failed: got=${JSON.stringify(reattackBurst)}`);
+}
+// (b) Frame-1 Helmholtz body-thump sharp fundamental pull on Open E4 (+28c f1, nominal h2..h4)
+ukuDet.resetState();
+const fE4Nom = 329.6276;
+const e4ThumpPcm = new Float32Array(Math.floor(srUku * 0.40));
+for (let i = 0; i < e4ThumpPcm.length; i++) {
+    const t = i / srUku;
+    const env = Math.min(1, t / 0.004) * Math.exp(-t * 2.5);
+    const f1Pulled = t < 0.09 ? fE4Nom * Math.pow(2, 28 / 1200) : fE4Nom;
+    e4ThumpPcm[i] = env * (
+        0.22 * Math.sin(2 * Math.PI * f1Pulled * t) +
+        0.040 * Math.sin(2 * Math.PI * (2 * fE4Nom * Math.pow(2, -18 / 1200)) * t) +
+        0.015 * Math.sin(2 * Math.PI * 3 * fE4Nom * t) +
+        0.008 * Math.sin(2 * Math.PI * 4 * fE4Nom * t)
+    );
+}
+let e4ThumpOnset = null;
+for (let pos = 0; pos + 4096 <= e4ThumpPcm.length; pos += 1024) {
+    const r = ukuDet.detect(e4ThumpPcm.subarray(pos, pos + 4096), { nowMs: 6000 + ((pos + 4096) / srUku) * 1000, expectedMidis: [64], isChordExpected: false });
+    if (r.onsetNotes && r.onsetNotes.length > 0 && !e4ThumpOnset) {
+        e4ThumpOnset = r.onsetNotes.find((n) => n.midi === 64) || null;
+    }
+}
+if (!e4ThumpOnset || e4ThumpOnset.detectedString !== 1 || e4ThumpOnset.detectedFret !== 0 || e4ThumpOnset.stringLabel !== "E·O") {
+    throw new Error(`Open E4 Frame-1 body-thump misclassified: ${JSON.stringify(e4ThumpOnset)}`);
+}
+// (c) Open G4 plucked near 1/3 string node (r3 comb-filter null with bright h5/h6 overtones)
+ukuDet.resetState();
+const bGo = 0.00028;
+const g4NullPcm = new Float32Array(Math.floor(srUku * 0.40));
+for (let i = 0; i < g4NullPcm.length; i++) {
+    const t = i / srUku;
+    const env = Math.min(1, t / 0.005) * Math.exp(-t * 2.4);
+    g4NullPcm[i] = env * (
+        0.24 * Math.sin(2 * Math.PI * fG4 * t) +
+        0.026 * Math.sin(2 * Math.PI * 2 * fG4 * Math.sqrt(1 + 4 * bGo) * t) +
+        0.0036 * Math.sin(2 * Math.PI * 3 * fG4 * Math.sqrt(1 + 9 * bGo) * t) +
+        0.010 * Math.sin(2 * Math.PI * 4 * fG4 * Math.sqrt(1 + 16 * bGo) * t) +
+        0.044 * Math.sin(2 * Math.PI * 5 * fG4 * Math.sqrt(1 + 25 * bGo) * t) +
+        0.015 * Math.sin(2 * Math.PI * 6 * fG4 * Math.sqrt(1 + 36 * bGo) * t)
+    );
+}
+let g4NullOnset = null;
+for (let pos = 0; pos + 4096 <= g4NullPcm.length; pos += 1024) {
+    const r = ukuDet.detect(g4NullPcm.subarray(pos, pos + 4096), { nowMs: 8000 + ((pos + 4096) / srUku) * 1000, expectedMidis: [67], isChordExpected: false });
+    if (r.onsetNotes && r.onsetNotes.length > 0 && !g4NullOnset) {
+        g4NullOnset = r.onsetNotes.find((n) => n.midi === 67) || null;
+    }
+}
+if (!g4NullOnset || g4NullOnset.detectedString !== 3 || g4NullOnset.detectedFret !== 0 || g4NullOnset.stringLabel !== "G·O") {
+    throw new Error(`Comb-filter r3-nulled Open G4 misclassified: ${JSON.stringify(g4NullOnset)}`);
+}
+// (d) Decaying-tail score-lookahead phantom early-onset immunity
+ukuDet.resetState();
+const decayPcm = new Float32Array(Math.floor(srUku * 0.90));
+for (let i = 0; i < decayPcm.length; i++) {
+    const t = i / srUku;
+    const eA4 = Math.min(1, t / 0.005) * Math.exp(-t * 2.2) * 0.14;
+    const eRest = Math.min(1, t / 0.005) * Math.exp(-t * 3.8) * 0.055;
+    decayPcm[i] =
+        eA4 * (Math.sin(2 * Math.PI * 440.0 * t) + 0.30 * Math.sin(2 * Math.PI * 880.0 * t)) +
+        eRest * (Math.sin(2 * Math.PI * 261.6256 * t) + 0.30 * Math.sin(2 * Math.PI * 523.25 * t)) +
+        eRest * (Math.sin(2 * Math.PI * 329.6276 * t) + 0.30 * Math.sin(2 * Math.PI * 659.26 * t)) +
+        eRest * (Math.sin(2 * Math.PI * 392.0 * t) + 0.30 * Math.sin(2 * Math.PI * 784.0 * t));
+}
+let phantomDecayOnsets = 0;
+for (let pos = 0; pos + 4096 <= decayPcm.length; pos += 1024) {
+    const tSec = (pos + 4096) / srUku;
+    const inLookahead = tSec >= 0.45;
+    const r = ukuDet.detect(decayPcm.subarray(pos, pos + 4096), {
+        nowMs: 10000 + tSec * 1000,
+        expectedMidis: inLookahead ? [60, 64, 67, 69] : null,
+        isChordExpected: inLookahead
+    });
+    if (inLookahead && r.onsetMidis && r.onsetMidis.length > 0) {
+        phantomDecayOnsets++;
+    }
+}
+if (phantomDecayOnsets > 0) {
+    throw new Error(`Decaying-tail lookahead emitted ${phantomDecayOnsets} phantom early onset(s)`);
 }
 const makeMockEl = () => {
     const classes = new Set();
@@ -2394,24 +2711,1732 @@ if (
     throw new Error(`PracticeSessionRecorder vocal WAV/telemetry payload mismatch: ${JSON.stringify(vocBuilt?.telemetry)}`);
 }
 print("PASS 3-Way ProgressManager Isolation (Piano/Ukulele/Vocal) & PracticeSessionRecorder 'vocal' WAV/Telemetry verification.");
+
+// 13. Permanent Steel-String Acoustic Guitar Full-Stack Regression Suite
+// 13a. js/guitar/chords.js (305 entries, coordinate helpers, barre & muted strings)
+if (
+    GUITAR_MAX_FRET !== 12 ||
+    GUITAR_MIN_MIDI !== 40 ||
+    GUITAR_MAX_MIDI !== 76 ||
+    GUITAR_STRINGS.length !== 6 ||
+    JSON.stringify(EADGBE_OPEN_MIDIS) !== "[40,45,50,55,59,64]"
+) {
+    throw new Error("js/guitar/chords.js core 6-string guitar constants mismatch");
+}
+const gtrChordKeys = Object.keys(GUITAR_CHORD_SHAPES);
+if (gtrChordKeys.length !== 305) {
+    throw new Error(`Expected 305 entries in GUITAR_CHORD_SHAPES, got ${gtrChordKeys.length}`);
+}
+if (
+    JSON.stringify(eadgbeToTabOrder([40, 45, 50, 55, 59, 64])) !== "[64,59,55,50,45,40]" ||
+    JSON.stringify(tabOrderToEadgbe([64, 59, 55, 50, 45, 40])) !== "[40,45,50,55,59,64]" ||
+    eadgbeIndexToTabString(0) !== 5 ||
+    eadgbeIndexToTabString(5) !== 0 ||
+    tabStringToEadgbeIndex(5) !== 0 ||
+    tabStringToEadgbeIndex(0) !== 5 ||
+    getGuitarMidiForStringFret(5, 0) !== 40 ||
+    getGuitarMidiForStringFret(0, 0) !== 64 ||
+    getGuitarMidiForStringFret(2, 4) !== 59
+) {
+    throw new Error("js/guitar/chords.js coordinate conversion helper mismatch");
+}
+let barreCount = 0;
+let mutedChordCount = 0;
+for (const sym of gtrChordKeys) {
+    const entry = GUITAR_CHORD_SHAPES[sym];
+    if (!entry || !Array.isArray(entry.frets) || entry.frets.length !== 6) {
+        throw new Error(`Invalid GUITAR_CHORD_SHAPES entry for ${sym}`);
+    }
+    const fInfo = assignGuitarChordFingers(entry.frets);
+    if (!fInfo || !Array.isArray(fInfo.fingers) || fInfo.fingers.length !== 6) {
+        throw new Error(`assignGuitarChordFingers failed for ${sym}`);
+    }
+    if (fInfo.barre || entry.barre) barreCount++;
+    if (entry.frets.some((f) => f === -1)) mutedChordCount++;
+    const notes = guitarChordToTabNotes(sym, 0.0, 0.5, { chordGroupId: `gtr_chk_${sym}` });
+    const soundingCount = entry.frets.filter((f) => f >= 0).length;
+    if (notes.length !== soundingCount) {
+        throw new Error(`guitarChordToTabNotes muted-string count mismatch on ${sym}: ${notes.length} vs ${soundingCount}`);
+    }
+    for (const n of notes) {
+        const expectedPitch = GUITAR_STRINGS[n.string].openMidi + n.fret;
+        if (n.pitch !== expectedPitch) {
+            throw new Error(`guitarChordToTabNotes pitch mismatch on ${sym}: ${n.pitch} vs ${expectedPitch}`);
+        }
+    }
+}
+const gtrDChordNotes = guitarChordToTabNotes("D", 0.0, 0.6, { strumDir: "down", chordGroupId: "test_gtr_d" });
+const gtrFChordNotes = guitarChordToTabNotes("F", 0.0, 0.6, { strumDir: "down", chordGroupId: "test_gtr_f" });
+const gtrEmChordNotes = guitarChordToTabNotes("Em", 0.0, 0.6, { strumDir: "down", chordGroupId: "test_gtr_em" });
+const gtrVoicedExotic = voiceGuitarChord("F#m7b5");
+if (
+    gtrDChordNotes.length !== 4 ||
+    gtrDChordNotes.some((n) => n.string === 5 || n.string === 4) ||
+    gtrFChordNotes.length !== 6 ||
+    !lookupGuitarChord("F")?.barre ||
+    !gtrVoicedExotic || !Array.isArray(gtrVoicedExotic.frets) || gtrVoicedExotic.frets.length !== 6 ||
+    barreCount < 60 || mutedChordCount < 100
+) {
+    throw new Error(`Guitar chord muted/barre/voicing invariant check failed (barreCount=${barreCount}, muted=${mutedChordCount})`);
+}
+print(`PASS js/guitar/chords.js (${gtrChordKeys.length} entries, ${barreCount} barre, ${mutedChordCount} muted-bass shapes, coordinate helpers & voiceGuitarChord).`);
+
+// 13b. Universal GuitarArranger across all 8 built-in/server Piano songs
+let gtrArrangedNotesTotal = 0;
+for (const s of allEightSongs) {
+    const gtrSong = GuitarArranger.arrangeSongForGuitar(s);
+    if (!gtrSong || gtrSong.instrument !== "guitar") {
+        throw new Error(`GuitarArranger failed to tag instrument='guitar' on ${s.id}`);
+    }
+    const vRes = verifyGuitarSong(gtrSong);
+    if (!vRes.valid) {
+        throw new Error(`verifyGuitarSong failed on ${s.id}: ${JSON.stringify(vRes.errors.slice(0, 5))}`);
+    }
+    const melCount = gtrSong.notes.filter((n) => n.lane === "melody").length;
+    const chdCount = gtrSong.notes.filter((n) => n.lane === "chords").length;
+    if (melCount === 0 || chdCount === 0) {
+        throw new Error(`Guitar arranged ${s.id} missing melody (${melCount}) or chords (${chdCount})`);
+    }
+    for (const n of gtrSong.notes) {
+        if (n.pitch !== GUITAR_STRINGS[n.string].openMidi + n.fret) {
+            throw new Error(`GuitarArranger pitch !== openMidi + fret on ${s.id}: ${JSON.stringify(n)}`);
+        }
+    }
+    // Idempotent passthrough check
+    const gtrIdem = GuitarArranger.arrangeSongForGuitar(gtrSong);
+    if (gtrIdem.notes.length !== gtrSong.notes.length || !verifyGuitarSong(gtrIdem).valid) {
+        throw new Error(`GuitarArranger idempotent passthrough failed on ${s.id}`);
+    }
+    gtrArrangedNotesTotal += gtrSong.notes.length;
+}
+print(`PASS GuitarArranger all 8 Repertoire Songs (${gtrArrangedNotesTotal} notes, 0 collisions, 100% pitch=openMidi+fret).`);
+
+// 13c. All 9 Guitar Curriculum Levels (36 lessons, 108 parts, 11,614 notes, 0 collisions & Wait playthroughs)
+if (GUITAR_CURRICULUM.length !== 9 || getGuitarCurriculumLevels().length !== 9) {
+    throw new Error(`Expected 9 Guitar curriculum levels, got ${GUITAR_CURRICULUM.length}`);
+}
+let gtrLessonsTotal = 0;
+let gtrPartsTotal = 0;
+let gtrCurrNotesTotal = 0;
+const gtrSeenLessonIds = new Set();
+const gtrSeenPartIds = new Set();
+for (let lvNum = 1; lvNum <= 9; lvNum++) {
+    const lv = getGuitarLevelByNumber(lvNum);
+    if (!lv || lv.level !== lvNum || !Array.isArray(lv.lessons) || lv.lessons.length !== 4) {
+        throw new Error(`Invalid Guitar Level ${lvNum}`);
+    }
+    const types = new Set();
+    for (const lesson of lv.lessons) {
+        gtrLessonsTotal++;
+        if (
+            !lesson.id ||
+            gtrSeenLessonIds.has(lesson.id) ||
+            seenLessonIds.has(lesson.id) ||
+            vocSeenLessonIds.has(lesson.id) ||
+            getGuitarLessonById(lesson.id)?.id !== lesson.id
+        ) {
+            throw new Error(`Invalid or colliding Guitar lesson ID: ${lesson.id}`);
+        }
+        gtrSeenLessonIds.add(lesson.id);
+        if (!Array.isArray(lesson.parts) || lesson.parts.length !== 3) {
+            throw new Error(`Guitar lesson ${lesson.id} must have 3 parts`);
+        }
+        for (const part of lesson.parts) {
+            gtrPartsTotal++;
+            types.add(part.partType);
+            if (
+                !part.id ||
+                gtrSeenPartIds.has(part.id) ||
+                seenPartIds.has(part.id) ||
+                ukuSeenPartIds.has(part.id) ||
+                vocSeenPartIds.has(part.id) ||
+                getGuitarPartById(part.id)?.part?.id !== part.id
+            ) {
+                throw new Error(`Invalid or colliding Guitar part ID: ${part.id}`);
+            }
+            gtrSeenPartIds.add(part.id);
+            if (!part.song || part.song.instrument !== "guitar" || !VALID_BACKING_STYLES.has(part.song.backingStyle)) {
+                throw new Error(`Invalid Guitar curriculum song metadata on ${part.id}`);
+            }
+            if (getGuitarCurriculumSongById(part.song.id)?.part?.id !== part.id) {
+                throw new Error(`Unindexed Guitar curriculum song ID: ${part.song.id}`);
+            }
+            const vRes = verifyGuitarSong(part.song);
+            if (!vRes.valid) {
+                throw new Error(`Guitar curriculum ${part.id} failed verifyGuitarSong: ${JSON.stringify(vRes.errors.slice(0, 3))}`);
+            }
+            gtrCurrNotesTotal += part.song.notes.length;
+
+            const targetHands = part.targetHands || { left: true, right: true };
+            const activeNotes = part.song.notes.filter((n) => (n.hand === "left" ? targetHands.left : targetHands.right));
+            const sortedActive = [...activeNotes].sort((a, b) => a.time - b.time || a.pitch - b.pitch);
+            const clusters = [];
+            for (const n of sortedActive) {
+                if (clusters.length > 0 && Math.abs(n.time - clusters[clusters.length - 1].time) <= 0.055) {
+                    if (!clusters[clusters.length - 1].midis.includes(n.pitch)) {
+                        clusters[clusters.length - 1].midis.push(n.pitch);
+                    }
+                } else {
+                    clusters.push({ time: n.time, midis: [n.pitch] });
+                }
+            }
+            const evGtrWait = new NoteEvaluator({ mode: "wait", leftHand: targetHands.left, rightHand: targetHands.right });
+            evGtrWait.loadSong(JSON.parse(JSON.stringify(part.song)));
+            for (const cl of clusters) {
+                const wRes = evGtrWait.evaluatePlayedNotes(cl.midis, cl.time);
+                if (!wRes || !wRes.chordCompleted) {
+                    throw new Error(`Guitar Wait playthrough stuck on ${part.id} at t=${cl.time}`);
+                }
+            }
+            if (evGtrWait.noteStats.perfect !== activeNotes.length || evGtrWait.noteStats.wrong !== 0) {
+                throw new Error(`Guitar Wait stats mismatch on ${part.id}: ${JSON.stringify(evGtrWait.noteStats)} vs ${activeNotes.length}`);
+            }
+        }
+    }
+    if (!types.has("solo") || !types.has("chords") || !types.has("combined")) {
+        throw new Error(`Guitar Level ${lvNum} missing solo/chords/combined parts`);
+    }
+}
+const allGtrFlat = getAllGuitarCurriculumParts();
+let gtrChain = 0;
+let gtrCur = allGtrFlat[0];
+while (gtrCur) {
+    gtrChain++;
+    gtrCur = getNextGuitarPart(gtrCur.part.id);
+}
+if (gtrChain !== 108 || gtrPartsTotal !== 108 || gtrLessonsTotal !== 36 || gtrCurrNotesTotal !== 11702) {
+    throw new Error(`Guitar curriculum mismatch: chain=${gtrChain}, parts=${gtrPartsTotal}, lessons=${gtrLessonsTotal}, notes=${gtrCurrNotesTotal}`);
+}
+print(`PASS All 9 Guitar Curriculum Levels (${gtrLessonsTotal} lessons, ${gtrPartsTotal} parts, ${gtrCurrNotesTotal} notes) 100% Schema, 0 Collisions & Wait Playthrough verification.`);
+
+// 13d. GuitarPolyphonicDetector & CALIBRATED_GUITAR_PROFILE DSP Suite
+const gtrTemplates = CALIBRATED_GUITAR_PROFILE.templates || {};
+if (
+    CALIBRATED_GUITAR_PROFILE.instrument?.type !== "guitar" ||
+    Object.keys(gtrTemplates).length !== 42 ||
+    Object.keys(CALIBRATED_GUITAR_PROFILE.instrument?.tunings || {}).length !== 6 ||
+    CALIBRATED_GUITAR_PROFILE.silenceProfile?.noiseBands?.length !== 400 ||
+    Object.keys(CALIBRATED_GUITAR_PROFILE.stringProfiles || {}).length !== 5 ||
+    CALIBRATED_GUITAR_PROFILE.dsp?.strumWindowMs !== 145 ||
+    CALIBRATED_GUITAR_PROFILE.dsp?.pluckFlatnessGate !== 0.46 ||
+    CALIBRATED_GUITAR_PROFILE.dsp?.lowBandRatioGate !== 0.08
+) {
+    throw new Error("CALIBRATED_GUITAR_PROFILE schema/constants mismatch");
+}
+const srGtr = 48000;
+const gtrDet = new GuitarPolyphonicDetector({ sampleRate: srGtr, tuning: "standard" });
+// (i) Digital silence -> 0 FP
+const gtrSil = gtrDet.detect(new Float32Array(4096), { nowMs: 100 });
+if (!gtrSil.silence || gtrSil.activeNotes.length !== 0) {
+    throw new Error("GuitarPolyphonicDetector reported false positive on digital silence");
+}
+// (ii) Wound-string finger slide squeak (2.4–4.4 kHz high-band burst) -> 0 FP
+gtrDet.resetState();
+const squeakPcm = new Float32Array(Math.floor(srGtr * 0.25));
+for (let i = 0; i < squeakPcm.length; i++) {
+    const t = i / srGtr;
+    const env = Math.sin(Math.PI * Math.min(1, t / 0.25));
+    squeakPcm[i] = 0.09 * env * (
+        0.55 * Math.sin(2 * Math.PI * (2650 + 500 * t) * t) +
+        0.45 * Math.sin(2 * Math.PI * (3480 + 700 * t) * t) +
+        0.30 * Math.sin(2 * Math.PI * 4120 * t)
+    );
+}
+let squeakFp = 0;
+for (let pos = 0; pos + 4096 <= squeakPcm.length; pos += 1024) {
+    const r = gtrDet.detect(squeakPcm.subarray(pos, pos + 4096), { nowMs: 250 + (pos / srGtr) * 1000 });
+    if (r.onsetMidis && r.onsetMidis.length > 0) squeakFp++;
+}
+if (squeakFp > 0) {
+    throw new Error(`GuitarPolyphonicDetector reported ${squeakFp} false positives on wound-string slide squeak`);
+}
+// (iii) Weak-h1 / missing-fundamental (h1 = 0%) Low E2 [40] & Drop-D D2 [38] -> 0 octave errors
+const synthGuitarTone = (midi, durSec, harms, bCoeff = 0.00008, amp = 0.16) => {
+    const f0 = 440.0 * Math.pow(2, (midi - 69) / 12);
+    const len = Math.floor(srGtr * durSec);
+    const out = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+        const t = i / srGtr;
+        const env = Math.min(1, t / 0.006) * Math.exp(-t * 1.8);
+        let s = 0;
+        for (let h = 0; h < harms.length; h++) {
+            const k = h + 1;
+            const fk = k * f0 * Math.sqrt(1 + bCoeff * k * k);
+            s += harms[h] * Math.sin(2 * Math.PI * fk * t);
+        }
+        out[i] = amp * env * s;
+    }
+    return out;
+};
+const runGtrDetClip = (detInst, pcm, opts = {}) => {
+    detInst.resetState();
+    let onsetMidis = null;
+    let onsetNotes = null;
+    let detectedChord = null;
+    let lastActive = [];
+    for (let pos = 0; pos + 4096 <= pcm.length; pos += 1024) {
+        const r = detInst.detect(pcm.subarray(pos, pos + 4096), {
+            nowMs: (opts.t0Ms || 1000) + ((pos + 4096) / srGtr) * 1000,
+            expectedMidis: opts.expectedMidis || [],
+            isChordExpected: Boolean(opts.isChordExpected)
+        });
+        if (r.onsetMidis && r.onsetMidis.length > 0 && !onsetMidis) {
+            onsetMidis = [...r.onsetMidis].sort((a, b) => a - b);
+            onsetNotes = r.onsetNotes || [];
+        }
+        if (r.detectedChord) detectedChord = r.detectedChord;
+        if (r.activeMidis && r.activeMidis.length > 0) lastActive = [...r.activeMidis].sort((a, b) => a - b);
+    }
+    return { onsetMidis, onsetNotes, detectedChord, lastActive };
+};
+const e2WeakRes = runGtrDetClip(gtrDet, synthGuitarTone(40, 0.45, [0.0, 1.0, 0.82, 0.54, 0.34, 0.22, 0.14]), { isChordExpected: false });
+if (JSON.stringify(e2WeakRes.onsetMidis) !== "[40]") {
+    throw new Error(`GuitarPolyphonicDetector missing-h1 E2 failed: ${JSON.stringify(e2WeakRes.onsetMidis)}`);
+}
+gtrDet.setTuning("drop-d");
+const d2WeakRes = runGtrDetClip(gtrDet, synthGuitarTone(38, 0.45, [0.0, 1.0, 0.85, 0.56, 0.36, 0.24, 0.15]), { isChordExpected: false });
+if (JSON.stringify(d2WeakRes.onsetMidis) !== "[38]") {
+    throw new Error(`GuitarPolyphonicDetector missing-h1 Drop-D D2 failed: ${JSON.stringify(d2WeakRes.onsetMidis)}`);
+}
+gtrDet.setTuning("standard");
+// (iv) Staggered 4/5/6-string chords (D, C, Em) + power chord E5 symbol check
+const synthGuitarChord = (midis, staggerSec = 0.014) => {
+    const durSec = 0.55;
+    const out = new Float32Array(Math.floor(srGtr * durSec));
+    for (let idx = 0; idx < midis.length; idx++) {
+        const m = midis[idx];
+        const f0 = 440.0 * Math.pow(2, (m - 69) / 12);
+        const start = Math.floor(idx * staggerSec * srGtr);
+        const tmpl = CALIBRATED_GUITAR_PROFILE.templates[String(m)] || [0.6, 0.5, 0.35, 0.22, 0.14, 0.08];
+        const bCoeff = CALIBRATED_GUITAR_PROFILE.inharmonicity?.[String(m)] || 0.0001;
+        for (let i = start; i < out.length; i++) {
+            const dt = (i - start) / srGtr;
+            const env = Math.min(1, dt / 0.006) * Math.exp(-dt * 1.9);
+            let s = 0;
+            for (let h = 0; h < Math.min(8, tmpl.length); h++) {
+                const k = h + 1;
+                const fk = k * f0 * Math.sqrt(1 + bCoeff * k * k);
+                s += tmpl[h] * Math.sin(2 * Math.PI * fk * dt);
+            }
+            out[i] += 0.12 * env * s;
+        }
+    }
+    return out;
+};
+for (const [sym, truthMidis] of [
+    ["D", [50, 57, 62, 66]],
+    ["C", [48, 52, 55, 60, 64]],
+    ["Em", [40, 47, 52, 55, 59, 64]]
+]) {
+    const cRes = runGtrDetClip(gtrDet, synthGuitarChord(truthMidis, 0.014), { expectedMidis: truthMidis, isChordExpected: true });
+    if (JSON.stringify(cRes.onsetMidis) !== JSON.stringify(truthMidis) || identifyGuitarChord(cRes.onsetMidis) !== sym) {
+        throw new Error(`GuitarPolyphonicDetector staggered ${sym} chord failed: onset=${JSON.stringify(cRes.onsetMidis)}, chord=${identifyGuitarChord(cRes.onsetMidis || [])}`);
+    }
+}
+if (identifyGuitarChord([40, 47, 52]) !== "E5") {
+    throw new Error(`identifyGuitarChord([40, 47, 52]) expected 'E5', got '${identifyGuitarChord([40, 47, 52])}'`);
+}
+// (v) All 5 same-pitch string-position pairs (45, 50, 55, 59, 64) classified cleanly
+for (const midiKey of ["45", "50", "55", "59", "64"]) {
+    const spEntry = CALIBRATED_GUITAR_PROFILE.stringProfiles[midiKey];
+    for (const pos of spEntry.positions) {
+        const midiNum = Number(midiKey);
+        const h1 = midiNum <= 45 ? 0.55 : 1.0;
+        const pRef = Math.max(h1, pos.r2);
+        const amps = [h1, pos.r2 * pRef, pos.r3 * pRef, pos.r4 * pRef, pos.r5 * pRef, pos.r5 * pRef * 0.45];
+        const spRes = runGtrDetClip(gtrDet, synthGuitarTone(midiNum, 0.40, amps, pos.inharmonicityB, 0.16), { expectedMidis: [midiNum], isChordExpected: false });
+        const matched = (spRes.onsetNotes || []).find((n) => n.midi === midiNum);
+        if (!matched || matched.detectedString !== pos.string || matched.detectedFret !== pos.fret || matched.stringLabel !== pos.label) {
+            throw new Error(`Guitar 5-pair string classifier mismatch on ${pos.label}: got ${JSON.stringify(matched)}`);
+        }
+    }
+}
+print("PASS GuitarPolyphonicDetector & CALIBRATED_GUITAR_PROFILE (Silence=0 FP, Squeak=0 FP, 0%-h1 E2/D2 0 OctErr, 4/5/6-String Chords D/C/Em + E5, 5/5 Pairs=10/10 String Classifier).");
+
+// 13e. GuitarTunerEngine, GuitarTunerModal & Mic Guitar (48 Hz) vs Ukulele (95 Hz) Tuner HPF
+if (GUITAR_TUNING_PRESETS.length !== 6 || Math.abs(guitarTunerMidiToFreq(69, 432) - 432.0) > 1e-6) {
+    throw new Error(`Expected 6 Guitar tuning presets & exact A4 calibration math, got ${GUITAR_TUNING_PRESETS.length}`);
+}
+const gtrTunerSil = new GuitarTunerEngine({ sampleRate: 48000, presetId: "standard" }).detect(new Float32Array(4096), { nowMs: 50 });
+if (gtrTunerSil.active || !gtrTunerSil.silence) {
+    throw new Error("GuitarTunerEngine false positive on digital silence");
+}
+const runGtrTunerSynth = (presetId, f0, harms, opts = {}) => {
+    const sr = opts.sampleRate || 48000;
+    const eng = new GuitarTunerEngine({ sampleRate: sr, presetId, a4Hz: opts.a4Hz || 440 });
+    if (opts.mode === "chromatic") eng.setMode("chromatic");
+    else if (Number.isInteger(opts.manualIdx)) eng.setMode("manual", opts.manualIdx);
+    const len = Math.floor(sr * 0.72);
+    const pcm = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        let v = 0;
+        for (let h = 0; h < harms.length; h++) v += harms[h] * Math.sin(2 * Math.PI * (h + 1) * f0 * t);
+        pcm[i] = 0.16 * v;
+    }
+    let last = null;
+    for (let pos = 0; pos + 4096 <= len; pos += 1024) {
+        last = eng.detect(pcm.subarray(pos, pos + 4096), { nowMs: 500 + (pos / sr) * 1000 });
+    }
+    return last;
+};
+const gtE2ZeroH1 = runGtrTunerSynth("standard", 82.4069, [0.0, 1.0, 0.82, 0.54, 0.35, 0.22, 0.14]);
+const gtD2ZeroH1 = runGtrTunerSynth("drop-d", 73.4162, [0.0, 1.0, 0.85, 0.56, 0.36, 0.24, 0.15]);
+const gtD2At96k = runGtrTunerSynth("drop-d", 73.4162, [0.0, 1.0, 0.85, 0.56, 0.36, 0.24, 0.15], { sampleRate: 96000 });
+const gtFlatG3 = runGtrTunerSynth("standard", 196.0 * Math.pow(2, -85 / 1200), [0.85, 0.70, 0.35, 0.18], { manualIdx: 3 });
+const gtChrom432 = runGtrTunerSynth("standard", 432.0, [1.0, 0.4, 0.15], { mode: "chromatic", a4Hz: 432 });
+if (
+    !gtE2ZeroH1?.active || gtE2ZeroH1.targetString?.name !== "E2" || Math.abs(gtE2ZeroH1.centsFromTarget) > 0.5 ||
+    !gtD2ZeroH1?.active || gtD2ZeroH1.targetString?.name !== "D2" || Math.abs(gtD2ZeroH1.centsFromTarget) > 0.5 ||
+    !gtD2At96k?.active || gtD2At96k.targetString?.name !== "D2" || Math.abs(gtD2At96k.centsFromTarget) > 0.5 ||
+    !gtFlatG3?.active || gtFlatG3.targetString?.name !== "G3" || Math.abs(gtFlatG3.centsFromTarget + 85) > 1.5 ||
+    !gtChrom432?.active || gtChrom432.nearestNote?.noteName !== "A4" || Math.abs(gtChrom432.centsFromTarget) > 0.5
+) {
+    throw new Error(`GuitarTunerEngine synthetic verification failed: ${JSON.stringify({
+        e2: gtE2ZeroH1?.centsFromTarget,
+        d2: gtD2ZeroH1?.centsFromTarget,
+        d2_96k: gtD2At96k?.centsFromTarget,
+        flatG3: gtFlatG3?.centsFromTarget,
+        chrom432: gtChrom432?.centsFromTarget
+    })}`);
+}
+// 6/6 Standard hold-to-lock sequence
+const gtrLockEng = new GuitarTunerEngine({ sampleRate: 48000, presetId: "standard" });
+const stdGtrFreqs = [82.4069, 110.0, 146.8324, 196.0, 246.9417, 329.6276];
+let gtrLockClock = 1000;
+for (let si = 0; si < 6; si++) {
+    const f0 = stdGtrFreqs[si];
+    const pcm = new Float32Array(Math.floor(48000 * 0.72));
+    for (let i = 0; i < pcm.length; i++) {
+        const t = i / 48000;
+        const h1 = si === 0 ? 0.15 : 0.75;
+        pcm[i] = 0.16 * (h1 * Math.sin(2 * Math.PI * f0 * t) + 0.9 * Math.sin(4 * Math.PI * f0 * t) + 0.55 * Math.sin(6 * Math.PI * f0 * t));
+    }
+    for (let pos = 0; pos + 4096 <= pcm.length; pos += 1024) {
+        gtrLockEng.detect(pcm.subarray(pos, pos + 4096), { nowMs: gtrLockClock });
+        gtrLockClock += 21.333;
+    }
+    gtrLockClock += 400;
+}
+if (!gtrLockEng.tunedStrings.every(Boolean)) {
+    throw new Error(`GuitarTunerEngine failed 6/6 string hold-to-lock sequence: ${JSON.stringify(gtrLockEng.tunedStrings)}`);
+}
+// Verify PianoMicrophone Guitar HPF (58 Hz std, 48 Hz drop-d, 48 Hz tuner mode vs Ukulele 95 Hz)
+const testMicGtr = new PianoMicrophone(null, { instrument: "guitar", guitarTuning: "standard" });
+if (testMicGtr._getTargetHpfHz() !== 58) {
+    throw new Error(`Expected Guitar Standard default HPF 58 Hz, got ${testMicGtr._getTargetHpfHz()}`);
+}
+testMicGtr.setGuitarTuning("drop-d");
+if (testMicGtr._getTargetHpfHz() !== 48) {
+    throw new Error(`Expected Guitar Drop-D default HPF 48 Hz, got ${testMicGtr._getTargetHpfHz()}`);
+}
+testMicGtr.setGuitarTuning("standard");
+let gtrTunerFrames = 0;
+testMicGtr.setTunerMode(true, () => { gtrTunerFrames++; });
+if (testMicGtr._getTargetHpfHz() !== 48) {
+    throw new Error(`Expected Guitar Tuner mode HPF 48 Hz, got ${testMicGtr._getTargetHpfHz()}`);
+}
+testMicGtr._processFrame(new Float32Array(4096));
+testMicGtr.setTunerMode(false);
+if (gtrTunerFrames !== 1 || testMicGtr._getTargetHpfHz() !== 58) {
+    throw new Error(`PianoMicrophone Guitar tunerMode routing/restore failed: routed=${gtrTunerFrames}, hpf=${testMicGtr._getTargetHpfHz()}`);
+}
+const gtrSynth = new GuitarSynthesizer(testSynth);
+const testGtrTunerModal = new GuitarTunerModal(gtrSynth, testMicGtr);
+testGtrTunerModal.setPreset("dadgad");
+testGtrTunerModal.setA4Hz(442);
+if (testGtrTunerModal.getPreset().id !== "dadgad" || testGtrTunerModal.engine.a4Hz !== 442) {
+    throw new Error("GuitarTunerModal preset/A4 state update failed");
+}
+testGtrTunerModal.setPreset("standard");
+testGtrTunerModal.setA4Hz(440);
+print("PASS Guitar Tuner DSP & Modal (6 presets, A4 432/440/442Hz, 0%-h1 E2/D2 <0.5c @48k/96k, 6/6 lock, Mic Guitar 48Hz vs Ukulele 95Hz HPF).");
+
+// 13f. GuitarTabRenderer, GuitarFretboard, GuitarSynthesizer, 36-Step Trainer Curriculum & DatasetStorage('guitar')
+const gtrRenderer = new GuitarTabRenderer(mockCanvas);
+if (mapPitchToGuitarTab(40).string !== 5 || mapPitchToGuitarTab(40).fret !== 0 || mapPitchToGuitarTab(64).string !== 0 || mapPitchToGuitarTab(64).fret !== 0) {
+    throw new Error("mapPitchToGuitarTab open-string mapping failed");
+}
+gtrRenderer.addHitFeedback("MISSED", "#64748B", true, { kind: "missed", pitch: 40 });
+if (gtrRenderer.hitTexts.length !== 0 || gtrRenderer.particles.length !== 0) {
+    throw new Error("GuitarTabRenderer spawned popups/particles on MISSED note");
+}
+const gtrBall = gtrRenderer.computeBallPosition(gtrEmChordNotes, 0.0, { playheadX: 312, boardTop: 90, boardHeight: 260 });
+if (!gtrBall || !Number.isFinite(gtrBall.y)) {
+    throw new Error("GuitarTabRenderer.computeBallPosition failed");
+}
+gtrRenderer.render({
+    currentTime: 0.2,
+    startTime: -2.0,
+    leadInBeats: 4,
+    firstNoteTime: 0.0,
+    isPlaying: true,
+    currentBpm: 96,
+    song: { id: "gtr_render_smoke", instrument: "guitar", bpm: 96, beatsPerMeasure: 4, timeSignature: [4, 4], chords: ["D", "F"], notes: [...gtrDChordNotes, ...gtrFChordNotes.map((n) => ({ ...n, time: 1.0 }))] },
+    score: 600,
+    streak: 6,
+    multiplier: 2,
+    isWaiting: false,
+    waitTargetNote: null,
+    waitTargetChord: [],
+    activeHands: { left: true, right: true }
+});
+
+const gtrFretboard = new GuitarFretboard(makeMockEl());
+gtrFretboard.pressKey(59, null, "playing", { string: 2, fret: 4 });
+if (!gtrFretboard.activeCells.has("2:4") || gtrFretboard.activeCells.has("1:0")) {
+    throw new Error("GuitarFretboard.pressKey(59, ..., {string:2, fret:4}) lit wrong cell");
+}
+gtrFretboard.setTunerState({ active: true, midi: 59, cents: 0, detectedString: 2, detectedFret: 4, stringLabel: "G3·f4" });
+if (gtrFretboard.tunerDotElements[1]?.classList.contains("in-tune") || gtrFretboard.tunerDotElements[1]?.classList.contains("off-tune")) {
+    throw new Error("GuitarFretboard.setTunerState lit Open B3 nut dot on fretted G3·f4");
+}
+gtrFretboard.setTunerState({ active: true, midi: 59, cents: 0, detectedString: 1, detectedFret: 0, stringLabel: "B3·O" });
+if (!gtrFretboard.tunerDotElements[1]?.classList.contains("in-tune")) {
+    throw new Error("GuitarFretboard.setTunerState did not light Open B3 nut dot on Open B3");
+}
+gtrFretboard.setTargetNotes(gtrDChordNotes);
+if (!gtrFretboard.mutedTabStrings.has(5) || !gtrFretboard.mutedTabStrings.has(4)) {
+    throw new Error(`GuitarFretboard.setTargetNotes(D) did not mark E2/A2 muted: ${JSON.stringify([...gtrFretboard.mutedTabStrings])}`);
+}
+gtrFretboard.setTargetNotes(gtrFChordNotes);
+if (!gtrFretboard.activeBarre || gtrFretboard.activeBarre.fret !== 1) {
+    throw new Error(`GuitarFretboard.setTargetNotes(F) did not compute fret-1 barre: ${JSON.stringify(gtrFretboard.activeBarre)}`);
+}
+gtrFretboard.clearAll();
+
+if (
+    GUITAR_SPEC.numStrings !== 6 ||
+    GUITAR_TRAINING_CURRICULUM.length !== 36 ||
+    GUITAR_TRAINING_CURRICULUM.filter((s) => s.quickEssential).length !== 16 ||
+    GUITAR_PLAYER_VIEW_STRINGS[0].openMidi !== 40 ||
+    GUITAR_PLAYER_VIEW_STRINGS[5].openMidi !== 64 ||
+    !GUITAR_TRAINING_CURRICULUM.some((s) => s.id === "gtr_step_32_e2_fret5_a2") ||
+    !GUITAR_TRAINING_CURRICULUM.some((s) => s.id === "gtr_step_36_b3_fret5_e4")
+) {
+    throw new Error("js/trainer/guitar_curriculum.js 36-step / Quick-16 / Player's-View invariants failed");
+}
+const gtrStorage = new DatasetStorage("guitar");
+if (
+    gtrStorage.getInstrument() !== "guitar" ||
+    gtrStorage.storageKey !== "yousician_guitar_dataset_manifest_v1" ||
+    gtrStorage.apiBase !== "/api/dataset/guitar" ||
+    gtrStorage.samplesUrlPrefix !== "/audio_dataset/guitar/samples" ||
+    gtrStorage.zipFilename !== "guitar_acoustic_dataset.zip"
+) {
+    throw new Error(`DatasetStorage('guitar') config mismatch: ${JSON.stringify(gtrStorage)}`);
+}
+print("PASS GuitarTabRenderer, GuitarFretboard (78 cells/muted X/barre), GuitarSynthesizer, 36-Step (Quick 16) Trainer & DatasetStorage('guitar').");
+
+// 13g. NoteEvaluator (Guitar 0.125s Strum Stagger & 5 Unison Pairs) + GameEngine (4-Way Swap, Fingering Skip, Headphone Split)
+const evGtrStagger = new NoteEvaluator({ mode: "flow" });
+evGtrStagger.loadSong({
+    id: "gtr_stagger_test",
+    instrument: "guitar",
+    bpm: 100,
+    notes: gtrEmChordNotes
+});
+// Anchor Low E2 at t=0.00s, remaining 5 strings staggered up to +0.118s (> 0.095s Ukulele limit, within 0.125s Guitar tolerance!)
+evGtrStagger.evaluatePlayedNotes([40], 0.00);
+evGtrStagger.evaluatePlayedNotes([47, 52], 0.055);
+evGtrStagger.evaluatePlayedNotes([55, 59, 64], 0.118);
+evGtrStagger.checkMissedNotes(2.0);
+if (evGtrStagger.noteStats.perfect + evGtrStagger.noteStats.good !== 6 || evGtrStagger.noteStats.missed !== 0 || evGtrStagger.noteStats.wrong !== 0) {
+    throw new Error(`NoteEvaluator Guitar 0.125s strum stagger failed: ${JSON.stringify(evGtrStagger.noteStats)}`);
+}
+// All 5 calibrated unison string pairs enforced in solo mode
+const gtrPairs = [
+    [45, 5, 5, 4, 0], // E2·f5 vs A2·O
+    [50, 4, 5, 3, 0], // A2·f5 vs D3·O
+    [55, 3, 5, 2, 0], // D3·f5 vs G3·O
+    [59, 2, 4, 1, 0], // G3·f4 vs B3·O
+    [64, 1, 5, 0, 0]  // B3·f5 vs E4·O
+];
+for (const [midi, frettedStr, frettedFret, openStr, openFret] of gtrPairs) {
+    const evPair = new NoteEvaluator({ mode: "flow" });
+    evPair.loadSong({
+        id: `gtr_pair_${midi}`,
+        instrument: "guitar",
+        bpm: 100,
+        notes: [{ pitch: midi, time: 0.0, duration: 0.7, string: frettedStr, fret: frettedFret, hand: "right", lane: "melody" }]
+    });
+    const wrongOpen = evPair.evaluatePlayedNotes([midi], 0.0, {
+        [midi]: { detectedString: openStr, detectedFret: openFret, stringConfidence: 0.96, stringCalibrated: true, explicitPosition: false }
+    });
+    const rightFretted = evPair.evaluatePlayedNotes([midi], 0.02, {
+        [midi]: { detectedString: frettedStr, detectedFret: frettedFret, stringConfidence: 0.96, stringCalibrated: true, explicitPosition: false }
+    });
+    if (!wrongOpen || wrongOpen.results[0].status !== "WRONG NOTE" || !rightFretted || rightFretted.results[0].status !== "PERFECT") {
+        throw new Error(`Guitar unison pair MIDI ${midi} evaluator check failed`);
+    }
+}
+// GameEngine 4-way swap (Piano -> Ukulele -> Guitar -> Vocal -> Piano), fingering skip & Guitar Headphone Split
+const gtrSplitSong = {
+    id: "gtr_split_test",
+    instrument: "guitar",
+    title: "Guitar Headphone Split & Fingering Skip Test",
+    bpm: 100,
+    beatsPerMeasure: 4,
+    timeSignature: [4, 4],
+    keySignature: "Em",
+    backingStyle: "acoustic_pop",
+    chords: ["Em"],
+    notes: gtrEmChordNotes
+};
+testGame.setInstrumentContext({ instrument: "ukulele", renderer: ukuRenderer, keyboard: null, synth: ukuSynth });
+testGame.setInstrumentContext({ instrument: "guitar", renderer: gtrRenderer, keyboard: gtrFretboard, synth: gtrSynth });
+testGame.setMode("flow");
+testGame.loadSong(JSON.parse(JSON.stringify(gtrSplitSong)));
+// Verify PianoFingeringEngine did NOT overwrite Guitar string/fret/finger metadata
+if (testGame.song.notes[0].string !== gtrEmChordNotes[0].string || testGame.song.notes[0].fret !== gtrEmChordNotes[0].fret || testGame.song.notes[0].finger !== gtrEmChordNotes[0].finger) {
+    throw new Error("GameEngine.loadSong overwrote Guitar string/fret/finger metadata with PianoFingeringEngine");
+}
+testGame.seek(0.0);
+testGame.setReferenceAudio(false);
+testGame.setBackingAudio(true);
+const gtrStrumBeforeOff = gtrSynth.playStrumCount + gtrSynth.playNoteCount;
+const gtrBackingBeforeOff = testGame.backingTrack.stats.totalScheduledNodes;
+testGame.play();
+testGame.step(0.15);
+testGame.step(0.35);
+if ((gtrSynth.playStrumCount + gtrSynth.playNoteCount) !== gtrStrumBeforeOff) {
+    throw new Error("Guitar Play-Along OFF failed to mute GuitarSynthesizer guide notes/strums");
+}
+if (testGame.backingTrack.stats.totalScheduledNodes <= gtrBackingBeforeOff) {
+    throw new Error("BackingTrackEngine stopped in Guitar mode when Play-Along was OFF");
+}
+testGame.pause();
+testGame.restart();
+testGame.seek(0.0);
+testGame.setReferenceAudio(true);
+const gtrStrumBeforeOn = gtrSynth.playStrumCount + gtrSynth.playNoteCount;
+testGame.play();
+testGame.step(0.15);
+testGame.step(0.35);
+if ((gtrSynth.playStrumCount + gtrSynth.playNoteCount) <= gtrStrumBeforeOn) {
+    throw new Error("Guitar Play-Along ON did not trigger GuitarSynthesizer guide strum");
+}
+testGame.pause();
+if (testGame.backingTrack.getActiveVoiceCount() !== 0) {
+    throw new Error("Guitar pause() left active voices in BackingTrackEngine");
+}
+testGame.setInstrumentContext({ instrument: "vocal", renderer: vocRenderer, keyboard: vocBoard, synth: vocSynth });
+testGame.setInstrumentContext({ instrument: "piano", renderer, keyboard: null, synth: testSynth });
+print("PASS NoteEvaluator (Guitar 0.125s Strum Stagger, 5/5 Unison Pairs) & GameEngine (4-Way Swap, Fingering Skip, Headphone Split).");
+
+// 13h. 4-Way ProgressManager Isolation (Piano vs Ukulele vs Guitar vs Vocal) & PracticeSessionRecorder('guitar')
+const pmGtr = new ProgressManager({
+    storage: mockStorage,
+    storageKey: GUITAR_STORAGE_KEY,
+    curriculum: GUITAR_CURRICULUM,
+    ranks: GUITAR_RANKS,
+    achievements: GUITAR_ACHIEVEMENT_DEFINITIONS,
+    instrument: "guitar"
+});
+pmGtr.recordPartCompletion("gtr_l1_1_p1", { accuracy: 96, score: 2100, mode: "flow", playedAt: "2026-11-12T16:00:00Z" });
+pmGtr.recordPartCompletion("gtr_l1_1_p2", { accuracy: 94, score: 2200, mode: "flow", playedAt: "2026-11-12T16:05:00Z" });
+pmGtr.recordPartCompletion("gtr_l1_1_p3", { accuracy: 98, score: 2600, mode: "flow", playedAt: "2026-11-12T16:10:00Z" });
+pmGtr.recordSongCompletion("wise_men_say", { accuracy: 89, score: 12000, mode: "flow", playedAt: "2026-11-12T16:15:00Z" });
+const pmGtrReload = new ProgressManager({
+    storage: mockStorage,
+    storageKey: GUITAR_STORAGE_KEY,
+    curriculum: GUITAR_CURRICULUM,
+    ranks: GUITAR_RANKS,
+    achievements: GUITAR_ACHIEVEMENT_DEFINITIONS,
+    instrument: "guitar"
+});
+const pmPianoCheck4 = new ProgressManager({ storage: mockStorage, curriculum: PIANO_CURRICULUM });
+const pmUkuCheck4 = new ProgressManager({
+    storage: mockStorage,
+    storageKey: "yousician_ukulele_progress_v1",
+    curriculum: UKULELE_CURRICULUM,
+    ranks: UKULELE_RANKS,
+    achievements: UKULELE_ACHIEVEMENT_DEFINITIONS,
+    instrument: "ukulele"
+});
+const pmVocCheck4 = new ProgressManager({
+    storage: mockStorage,
+    storageKey: VOCAL_STORAGE_KEY,
+    curriculum: VOCAL_CURRICULUM,
+    ranks: VOCAL_RANKS,
+    achievements: VOCAL_ACHIEVEMENT_DEFINITIONS,
+    instrument: "vocal"
+});
+if (
+    GUITAR_STORAGE_KEY !== "yousician_guitar_progress_v1" ||
+    GUITAR_RANKS.length !== 6 ||
+    GUITAR_ACHIEVEMENT_DEFINITIONS.length !== 8 ||
+    !pmGtrReload.isLessonCompleted("gtr_l1_lesson_1") ||
+    pmPianoCheck4.isPartCompleted("gtr_l1_1_p1") ||
+    pmUkuCheck4.isPartCompleted("gtr_l1_1_p1") ||
+    pmVocCheck4.isPartCompleted("gtr_l1_1_p1") ||
+    pmGtrReload.isPartCompleted("l1_1_p1") ||
+    pmGtrReload.isPartCompleted("uku_l1_1_p1") ||
+    pmGtrReload.isPartCompleted("voc_l1_1_p1") ||
+    pmPianoCheck4.getSongProgress("wise_men_say").bestAccuracy !== 94 ||
+    pmUkuCheck4.getSongProgress("wise_men_say").bestAccuracy !== 91 ||
+    pmGtrReload.getSongProgress("wise_men_say").bestAccuracy !== 89 ||
+    pmVocCheck4.getSongProgress("wise_men_say").bestAccuracy !== 97
+) {
+    throw new Error("4-way ProgressManager isolation (Piano vs Ukulele vs Guitar vs Vocal) failed");
+}
+const sRecGtr = new PracticeSessionRecorder();
+sRecGtr.beginSession({
+    instrument: "guitar",
+    sessionType: "lesson_part",
+    sessionId: "gtr_l1_1_p1",
+    pieceTitle: "Six Steel Strings",
+    bpm: 72,
+    guitarTuning: "standard"
+});
+sRecGtr.startOrResume(-2.0, { mode: "flow" });
+sRecGtr.pushAudioFrame(new Float32Array(4096).fill(0.11), { sampleRate: 48000, hopSize: 1024, usingWorklet: true, rms: 0.11 }, { currentTime: 0.02, isWaiting: false });
+sRecGtr.pause(0.08);
+const gtrBuilt = sRecGtr.buildPayload(
+    { accuracy: 96, perfectCount: 1, goodCount: 0, missedCount: 0, wrongCount: 0, totalActiveNotes: 1 },
+    { guitarTuning: "standard" }
+);
+if (
+    !gtrBuilt ||
+    gtrBuilt.telemetry.instrument !== "guitar" ||
+    gtrBuilt.telemetry.playback?.guitarTuning !== "standard" ||
+    gtrBuilt.wavBuffer.byteLength !== 44 + 4096 * 2
+) {
+    throw new Error(`PracticeSessionRecorder guitar WAV/telemetry payload mismatch: ${JSON.stringify(gtrBuilt?.telemetry)}`);
+}
+print("PASS 4-Way ProgressManager Isolation (Piano/Ukulele/Guitar/Vocal) & PracticeSessionRecorder 'guitar' WAV/Telemetry verification.");
+
+// 14. Subtle 4-Tier Conservatory Feedback Palette & Grading Across All 4 Instruments
+for (const [label, pal] of [
+    ["FEEDBACK_COLORS", FEEDBACK_COLORS],
+    ["Ukulele FEEDBACK_TIER_PALETTE", UKU_FEEDBACK_PALETTE],
+    ["Guitar FEEDBACK_TIER_PALETTE", GTR_FEEDBACK_PALETTE]
+]) {
+    if (
+        pal.perfect?.primary?.toUpperCase() !== "#5EB88A" ||
+        pal.good?.primary?.toUpperCase() !== "#9FD6B7" ||
+        pal.early?.primary?.toUpperCase() !== "#D9B86C" ||
+        pal.late?.primary?.toUpperCase() !== "#D9B86C" ||
+        pal.missed?.primary?.toUpperCase() !== "#C97A7E"
+    ) {
+        throw new Error(`${label} canonical 4-tier hex palette mismatch: ${JSON.stringify(pal)}`);
+    }
+}
+
+// 14a. NoteEvaluator Flow 4-tier timing grades (perfect, good, early, late, missed) across Piano, Ukulele & Guitar
+for (const instName of ["piano", "ukulele", "guitar"]) {
+    const missLog = [];
+    const evTier = new NoteEvaluator({
+        mode: "flow",
+        onMiss: (_pitch, status, color) => { missLog.push({ status, color }); }
+    });
+    const basePitch = instName === "guitar" ? 50 : 60;
+    const tierSong = {
+        id: `tier_test_${instName}`,
+        instrument: instName,
+        bpm: 100,
+        notes: [
+            { pitch: basePitch,     time: 1.0, duration: 0.4, clef: "treble", hand: "right", lane: instName === "piano" ? undefined : "melody" },
+            { pitch: basePitch + 2, time: 2.0, duration: 0.4, clef: "treble", hand: "right", lane: instName === "piano" ? undefined : "melody" },
+            { pitch: basePitch + 4, time: 3.0, duration: 0.4, clef: "treble", hand: "right", lane: instName === "piano" ? undefined : "melody" },
+            { pitch: basePitch + 5, time: 4.0, duration: 0.4, clef: "treble", hand: "right", lane: instName === "piano" ? undefined : "melody" },
+            { pitch: basePitch + 7, time: 5.0, duration: 0.4, clef: "treble", hand: "right", lane: instName === "piano" ? undefined : "melody" }
+        ]
+    };
+    evTier.loadSong(tierSong);
+    const rPerf  = evTier.evaluatePlayedNotes([basePitch],     1.05);  // +0.05s <= 0.14s -> perfect
+    const rGood  = evTier.evaluatePlayedNotes([basePitch + 2], 2.20);  // +0.20s in (0.14, 0.28] -> good
+    const rEarly = evTier.evaluatePlayedNotes([basePitch + 4], 2.65);  // -0.35s in [-0.42, -0.28) -> early
+    const rLate  = evTier.evaluatePlayedNotes([basePitch + 5], 4.35);  // +0.35s in (0.28, 0.42] -> late
+    evTier.checkMissedNotes(5.35); // +0.35s <= 0.42s offTimeWindowSec -> MUST NOT miss yet!
+    if (evTier.noteStats.missed !== 0) {
+        throw new Error(`[${instName}] Note missed prematurely at +0.35s (before 0.42s offTimeWindowSec)`);
+    }
+    evTier.checkMissedNotes(5.65); // past offTimeWindowSec + strum stagger -> MUST miss with #C97A7E
+    if (
+        rPerf?.results[0]?.quality !== "perfect" || rPerf.results[0].color.toUpperCase() !== "#5EB88A" ||
+        rGood?.results[0]?.quality !== "good" || rGood.results[0].color.toUpperCase() !== "#9FD6B7" ||
+        rEarly?.results[0]?.quality !== "early" || rEarly.results[0].color.toUpperCase() !== "#D9B86C" ||
+        rLate?.results[0]?.quality !== "late" || rLate.results[0].color.toUpperCase() !== "#D9B86C" ||
+        evTier.noteStats.perfect !== 1 ||
+        evTier.noteStats.good !== 1 ||
+        evTier.noteStats.early !== 1 ||
+        evTier.noteStats.late !== 1 ||
+        evTier.noteStats.earlyLate !== 2 ||
+        evTier.noteStats.missed !== 1 ||
+        evTier.notes[4].hitQuality !== "missed" ||
+        missLog.length !== 1 ||
+        missLog[0].color.toUpperCase() !== "#C97A7E"
+    ) {
+        throw new Error(`[${instName}] 4-tier evaluator grading mismatch: stats=${JSON.stringify(evTier.noteStats)}, missLog=${JSON.stringify(missLog)}`);
+    }
+}
+
+// 14b. NoteEvaluator Vocal Flow 4-tier grading (perfect, good, early/late partial, missed #C97A7E)
+const vocTierMissColors = [];
+const evVocTier = new NoteEvaluator({
+    mode: "flow",
+    onMiss: (_pitch, _status, color) => { vocTierMissColors.push(color); }
+});
+evVocTier.loadSong({
+    id: "voc_tier_test",
+    instrument: "vocal",
+    saMidi: 49,
+    tuning: "just",
+    bpm: 80,
+    beatsPerMeasure: 4,
+    timeSignature: [4, 4],
+    backingStyle: "tanpura_teentaal",
+    notes: [
+        { pitch: 49, swaraOffset: 0, targetFreqHz: fSaMale, time: 0.0, duration: 1.0, lane: "vocal", hand: "right", clef: "treble", swaraCode: "S", swaraColor: "#48A870" },
+        { pitch: 49, swaraOffset: 0, targetFreqHz: fSaMale, time: 1.4, duration: 1.0, lane: "vocal", hand: "right", clef: "treble", swaraCode: "S", swaraColor: "#48A870" },
+        { pitch: 49, swaraOffset: 0, targetFreqHz: fSaMale, time: 2.8, duration: 1.0, lane: "vocal", hand: "right", clef: "treble", swaraCode: "S", swaraColor: "#48A870" },
+        { pitch: 49, swaraOffset: 0, targetFreqHz: fSaMale, time: 4.2, duration: 1.0, lane: "vocal", hand: "right", clef: "treble", swaraCode: "S", swaraColor: "#48A870" }
+    ]
+});
+// Note 0: ~80% hold -> perfect
+for (let t = 0.05; t <= 0.90; t += hopSec) {
+    evVocTier.evaluateVocalFrame({ isVoiced: true, centerFreq: fSaMale, instantFreq: fSaMale, rawMidi: 49, swaraSymbol: "S" }, t, hopSec);
+}
+// Note 1: ~50% hold -> good
+for (let t = 1.65; t <= 2.15; t += hopSec) {
+    evVocTier.evaluateVocalFrame({ isVoiced: true, centerFreq: fSaMale, instantFreq: fSaMale, rawMidi: 49, swaraSymbol: "S" }, t, hopSec);
+}
+// Note 2: ~30% late-shifted hold -> late
+for (let t = 3.48; t <= 3.78; t += hopSec) {
+    evVocTier.evaluateVocalFrame({ isVoiced: true, centerFreq: fSaMale, instantFreq: fSaMale, rawMidi: 49, swaraSymbol: "S" }, t, hopSec);
+}
+// Note 3: silence -> missed (#C97A7E)
+evVocTier.evaluateVocalFrame({ isVoiced: false, silence: true }, 5.80, hopSec);
+if (
+    evVocTier.notes[0].hitQuality !== "perfect" ||
+    evVocTier.notes[1].hitQuality !== "good" ||
+    evVocTier.notes[2].hitQuality !== "late" ||
+    evVocTier.notes[3].hitQuality !== "missed" ||
+    vocTierMissColors.length !== 1 ||
+    vocTierMissColors[0].toUpperCase() !== "#C97A7E"
+) {
+    throw new Error(`Vocal Flow 4-tier grading mismatch: qualities=${JSON.stringify(evVocTier.notes.map((n) => n.hitQuality))}, missColors=${JSON.stringify(vocTierMissColors)}`);
+}
+
+// 14c. All 4 Renderers (subtle whisper/ripple on early/late, 0 banners on missed) & All 4 Docks (.hit-* flash classes)
+for (const [rName, rInst] of [
+    ["Piano", renderer],
+    ["Ukulele", ukuRenderer],
+    ["Guitar", gtrRenderer],
+    ["Vocal", vocRenderer]
+]) {
+    rInst.hitTexts = [];
+    rInst.particles = [];
+    rInst.ripples = [];
+    rInst.addHitFeedback("MISSED", "#C97A7E", true, { kind: "missed", pitch: 60 });
+    if (rInst.hitTexts.length !== 0 || rInst.particles.length !== 0 || rInst.ripples.length !== 0) {
+        throw new Error(`${rName} renderer spawned popups/particles/ripples on MISSED note`);
+    }
+    rInst.addHitFeedback("EARLY", "#D9B86C", true, { kind: "early", pitch: 60, note: { pitch: 60, clef: "treble", string: 0, fret: 0, swaraOffset: 0 } });
+    if (rInst.hitTexts.length !== 1 || rInst.hitTexts[0].text !== "Early") {
+        throw new Error(`${rName} renderer did not emit subtle 'Early' whisper: ${JSON.stringify(rInst.hitTexts)}`);
+    }
+}
+const mockKbContainer = makeMockEl();
+const testPianoKb = new PianoKeyboard(mockKbContainer);
+for (const [q, cls] of [["perfect", "hit-perfect"], ["good", "hit-good"], ["early", "hit-early"], ["late", "hit-late"], ["missed", "hit-missed"]]) {
+    testPianoKb.flashHit(60, q);
+    if (!testPianoKb.keyElements.get(60)?.classList.contains(cls)) {
+        throw new Error(`PianoKeyboard.flashHit(60, '${q}') missing class '${cls}'`);
+    }
+    testFretboard.flashHit(69, q, { string: 0, fret: 0 });
+    if (!testFretboard.cellElements.get("0:0")?.classList.contains(cls)) {
+        throw new Error(`UkuleleFretboard.flashHit(69, '${q}') missing class '${cls}'`);
+    }
+    gtrFretboard.flashHit(64, q, { string: 0, fret: 0 });
+    if (!gtrFretboard.cellElements.get("0:0")?.classList.contains(cls)) {
+        throw new Error(`GuitarFretboard.flashHit(64, '${q}') missing class '${cls}'`);
+    }
+    vocBoard.flashHit(56, q, { swaraOffset: 0 });
+    if (!vocBoard.padElements.get(0)?.classList.contains(cls)) {
+        throw new Error(`VocalSwaraBoard.flashHit(56, '${q}') missing class '${cls}'`);
+    }
+}
+print("PASS Subtle 4-Tier Conservatory Feedback Palette & Grading (Perfect #5EB88A, Good #9FD6B7, Early/Late #D9B86C, Missed #C97A7E) across all 4 Instruments, Renderers & Docks.");
+
+// 15. Beat-Phase & On-Beat Alignment Verification (Ukulele & Guitar Curricula, Arranged Songs, BackingTrackEngine & GameEngine Lookahead)
+// 15a. Beginner L1-L2 parts (48 parts) & L1-L4 solo parts (32 parts) must have 0 unanchored off-beat notes/strums
+for (const [instLabel, currArr] of [["Ukulele", UKULELE_CURRICULUM], ["Guitar", GUITAR_CURRICULUM]]) {
+    for (const lv of currArr) {
+        for (const les of lv.lessons) {
+            for (const p of les.parts) {
+                const beatSec = 60.0 / p.song.bpm;
+                const onBeats = new Set();
+                for (const n of p.song.notes) {
+                    const b = n.time / beatSec;
+                    if (Math.abs(b - Math.round(b)) < 0.05) onBeats.add(Math.round(b));
+                }
+                for (const n of p.song.notes) {
+                    const b = n.time / beatSec;
+                    if (Math.abs(b - Math.round(b)) >= 0.05) {
+                        const floorB = Math.floor(b + 1e-6);
+                        if (lv.level <= 2 && !onBeats.has(floorB)) {
+                            throw new Error(`${instLabel} Level ${lv.level} part ${p.id} has unanchored off-beat note at beat ${b.toFixed(3)}`);
+                        }
+                        if (lv.level <= 4 && p.partType === "solo" && !onBeats.has(floorB)) {
+                            throw new Error(`${instLabel} Level ${lv.level} solo part ${p.id} has unanchored off-beat note at beat ${b.toFixed(3)}`);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+// 15b. Arranged Ukulele & Guitar Repertoire Song chord tracks anchor every chord bar cleanly on integer beats
+for (const s of allEightSongs) {
+    for (const [instLabel, arrFn] of [
+        ["Ukulele", (song) => UkuleleArranger.arrangeSongForUkulele(song)],
+        ["Guitar", (song) => GuitarArranger.arrangeSongForGuitar(song)]
+    ]) {
+        const arr = arrFn(s);
+        const beatSec = 60.0 / arr.bpm;
+        const chdNotes = arr.notes.filter((n) => n.lane === "chords");
+        const chdOnBeats = new Set();
+        for (const n of chdNotes) {
+            const b = n.time / beatSec;
+            if (Math.abs(b - Math.round(b)) < 0.05) chdOnBeats.add(Math.round(b));
+        }
+        for (const n of chdNotes) {
+            const b = n.time / beatSec;
+            if (Math.abs(b - Math.round(b)) >= 0.05 && !chdOnBeats.has(Math.floor(b + 1e-6))) {
+                throw new Error(`${instLabel} arranged song ${s.id} chord track has unanchored off-beat strum at beat ${b.toFixed(3)}`);
+            }
+        }
+    }
+}
+// 15c. BackingTrackEngine on-beat arps & lead-in count-in alignment (acoustic_pop 4/4 & 2/4, warm_pad, waltz_chamber)
+for (const cfg of [
+    { style: "acoustic_pop", bpm: 100, beatsPerMeasure: 4, timeSignature: [4, 4] },
+    { style: "acoustic_pop", bpm: 100, beatsPerMeasure: 2, timeSignature: [2, 4] },
+    { style: "warm_pad",     bpm: 84,  beatsPerMeasure: 4, timeSignature: [4, 4] },
+    { style: "waltz_chamber", bpm: 96, beatsPerMeasure: 3, timeSignature: [3, 4] }
+]) {
+    const btCtx = createMockAudioContext();
+    const bt = new BackingTrackEngine(btCtx);
+    bt.setEnabled(true);
+    const beatSec = 60.0 / cfg.bpm;
+    const arpBeats = [];
+    const leadInBrushBeats = [];
+    const origArp = bt._triggerArpPluck.bind(bt);
+    const origBrush = bt._triggerBrush.bind(bt);
+    let inLeadInPhase = true;
+    bt._triggerArpPluck = (midi, t0, dur, gain, pan) => {
+        arpBeats.push((t0 - 1.0) / beatSec);
+        return origArp(midi, t0, dur, gain, pan);
+    };
+    bt._triggerBrush = (t0, dur, gain, pan) => {
+        if (inLeadInPhase) leadInBrushBeats.push((t0 - 1.0) / beatSec);
+        return origBrush(t0, dur, gain, pan);
+    };
+    const btSong = {
+        id: `bt_phase_${cfg.style}_${cfg.beatsPerMeasure}`,
+        bpm: cfg.bpm,
+        beatsPerMeasure: cfg.beatsPerMeasure,
+        timeSignature: cfg.timeSignature,
+        keySignature: "C",
+        backingStyle: cfg.style,
+        chords: ["C", "G"],
+        notes: [{ pitch: 60, time: 0.0, duration: 0.5, hand: "right", clef: "treble" }]
+    };
+    bt.prepareSong(btSong);
+    // Advance from lead-in (-beatsPerMeasure beats) through bar 0
+    const startScoreSec = -cfg.beatsPerMeasure * beatSec;
+    btCtx.currentTime = 1.0 + startScoreSec;
+    for (let sSec = startScoreSec; sSec <= cfg.beatsPerMeasure * beatSec; sSec += 0.02) {
+        inLeadInPhase = sSec < -0.005;
+        btCtx.currentTime = 1.0 + sSec;
+        bt.onTick(sSec, true, false, 1.0);
+    }
+    for (const lb of leadInBrushBeats) {
+        if (Math.abs(lb - Math.round(lb)) > 0.05) {
+            throw new Error(`BackingTrackEngine lead-in brush fired off-beat (${lb.toFixed(3)}) in ${cfg.style} ${cfg.timeSignature.join("/")}`);
+        }
+    }
+    if (cfg.style === "acoustic_pop" || cfg.style === "warm_pad") {
+        if (arpBeats.length === 0) {
+            throw new Error(`BackingTrackEngine ${cfg.style} fired 0 harmonic arps`);
+        }
+        for (const ab of arpBeats) {
+            if (Math.abs(ab - Math.round(ab)) > 0.05) {
+                throw new Error(`BackingTrackEngine ${cfg.style} (${cfg.timeSignature.join("/")}) fired off-beat harmonic arp at beat ${ab.toFixed(3)}`);
+            }
+        }
+    }
+    bt.stopAll();
+    if (bt.getActiveVoiceCount() !== 0) {
+        throw new Error(`BackingTrackEngine ${cfg.style} leaked ${bt.getActiveVoiceCount()} active voices after stopAll()`);
+    }
+}
+// 15d. GameEngine 45ms hardware Web Audio lookahead 0ms drift between Metronome, BackingTrackEngine kicks & Play-Along notes
+for (const mult of [0.75, 1.0]) {
+    const syncCtx = createMockAudioContext();
+    syncCtx.currentTime = 10.0;
+    const syncBaseSynth = new PianoSynthesizer({ ctx: syncCtx });
+    const syncGtrSynth = new GuitarSynthesizer(syncBaseSynth);
+    const metroAudioTimes = [];
+    const guideAudioTimes = [];
+    const kickAudioTimes = [];
+    const origMetro = syncGtrSynth.playMetronomeClick.bind(syncGtrSynth);
+    const origNote = syncGtrSynth.playNote.bind(syncGtrSynth);
+    syncGtrSynth.playMetronomeClick = (isDown, startTime) => {
+        if (typeof startTime === "number") metroAudioTimes.push(startTime);
+        return origMetro(isDown, startTime);
+    };
+    syncGtrSynth.playNote = (midi, dur, vel, opts) => {
+        if (opts && typeof opts.startTime === "number") guideAudioTimes.push(opts.startTime);
+        return origNote(midi, dur, vel, opts);
+    };
+    const syncGame = new GameEngine(null, null, syncBaseSynth);
+    syncGame.setInstrumentContext({ instrument: "guitar", renderer: null, keyboard: null, synth: syncGtrSynth });
+    const origKick = syncGame.backingTrack._triggerFeltKick.bind(syncGame.backingTrack);
+    syncGame.backingTrack._triggerFeltKick = (t0, gain) => {
+        kickAudioTimes.push(t0);
+        return origKick(t0, gain);
+    };
+    syncGame.setMode("flow");
+    syncGame.setMetronome(true);
+    syncGame.setReferenceAudio(true);
+    syncGame.setBackingAudio(true);
+    syncGame.setTempoMultiplier(mult);
+    const bpmSync = 100;
+    const beatSec = 60.0 / bpmSync;
+    syncGame.loadSong({
+        id: `sync_phase_${mult}`,
+        instrument: "guitar",
+        bpm: bpmSync,
+        beatsPerMeasure: 4,
+        timeSignature: [4, 4],
+        keySignature: "E",
+        backingStyle: "acoustic_pop",
+        chords: ["Em"],
+        notes: [0, 1, 2, 3].map((b) => ({
+            pitch: 40, string: 5, fret: 0, finger: 0, fingerLabel: "O", fingerColor: "#48A870",
+            time: b * beatSec, duration: 0.45, lane: "melody", hand: "right", clef: "treble"
+        }))
+    });
+    syncGame.seek(0.0);
+    syncGame.play();
+    const dtWall = 0.016;
+    for (let step = 0; step < 210; step++) {
+        syncCtx.currentTime += dtWall;
+        syncGame.step(dtWall);
+    }
+    syncGame.pause();
+    if (metroAudioTimes.length < 4 || guideAudioTimes.length !== 4 || kickAudioTimes.length < 2) {
+        throw new Error(`Beat-phase sync (${mult}x) missing events: metro=${metroAudioTimes.length}, guide=${guideAudioTimes.length}, kick=${kickAudioTimes.length}`);
+    }
+    for (const gt of guideAudioTimes) {
+        const minMetroDiffMs = Math.min(...metroAudioTimes.map((mt) => Math.abs(mt - gt) * 1000));
+        if (minMetroDiffMs > 0.5) {
+            throw new Error(`Beat-phase drift (${mult}x) between guide note and metronome: ${minMetroDiffMs.toFixed(3)} ms`);
+        }
+    }
+    const minKickDiffMs = Math.min(...kickAudioTimes.map((kt) => Math.abs(kt - guideAudioTimes[0]) * 1000));
+    if (minKickDiffMs > 0.5) {
+        throw new Error(`Beat-phase drift (${mult}x) between guide note Beat 0 and BackingTrackEngine kick: ${minKickDiffMs.toFixed(3)} ms`);
+    }
+}
+print("PASS Beat-Phase & On-Beat Alignment (0 unanchored L1-2/L1-4 Ukulele & Guitar beats, 16 arranged songs, BackingTrackEngine on-beat arps/lead-in, GameEngine 45ms lookahead <0.5ms drift @0.75x/1.0x).")
+
+// 16. Continuous Chord Strum Bricks, Progressive Down/Up Strumming Patterns, Arpeggio Distinction, Paused Hit-Test & Chord Guides
+// 16a. Ukulele & Guitar Curriculum Strumming Pattern Variety, Down/Up Brick Metadata & Arpeggio Distinction
+const ukuP2Patterns = new Set();
+const ukuBrickGroups = new Map();
+let ukuStrumNoteCount = 0;
+let ukuArpNoteCount = 0;
+for (const entry of allUkuFlat) {
+    const p = entry.part;
+    if (p.partType === "chords" && p.strumPattern?.id) {
+        ukuP2Patterns.add(p.strumPattern.id);
+        if (!p.strumPattern.name || !p.strumPattern.notation || !Array.isArray(p.strumPattern.beats) || p.strumPattern.beats.length === 0) {
+            throw new Error(`Invalid Ukulele strumPattern metadata on ${p.id}: ${JSON.stringify(p.strumPattern)}`);
+        }
+        if (p.song.strumPattern?.id !== p.strumPattern.id) {
+            throw new Error(`Ukulele song.strumPattern mismatch on ${p.id}`);
+        }
+    }
+    for (const n of p.song.notes) {
+        if (n.playStyle === "strum") {
+            ukuStrumNoteCount++;
+            if ((n.strumDirection !== "down" && n.strumDirection !== "up") || n.strumDir !== n.strumDirection) {
+                throw new Error(`Ukulele strum note missing mirrored strumDirection/strumDir on ${p.id}: ${JSON.stringify(n)}`);
+            }
+            if (!n.chordGroupId || !n.chordSymbol) {
+                throw new Error(`Ukulele strum note missing chordGroupId/chordSymbol on ${p.id}`);
+            }
+            ukuBrickGroups.set(`${p.id}::${n.chordGroupId}`, n.strumDirection);
+        } else if (n.playStyle === "arpeggio") {
+            ukuArpNoteCount++;
+        }
+    }
+}
+const ukuDownBricks = [...ukuBrickGroups.values()].filter((d) => d === "down").length;
+const ukuUpBricks = [...ukuBrickGroups.values()].filter((d) => d === "up").length;
+if (ukuP2Patterns.size < 16 || ukuBrickGroups.size !== 1889 || ukuDownBricks !== 1356 || ukuUpBricks !== 533 || ukuStrumNoteCount !== 7556 || ukuArpNoteCount !== 240) {
+    throw new Error(`Ukulele strumming/arpeggio distribution mismatch: patterns=${ukuP2Patterns.size}, bricks=${ukuBrickGroups.size} (${ukuDownBricks}D/${ukuUpBricks}U), strumNotes=${ukuStrumNoteCount}, arpNotes=${ukuArpNoteCount}`);
+}
+for (const ukuArpId of ["uku_l1_1_p1", "uku_l5_3_p1", "uku_l8_4_p1"]) {
+    const arpEntry = getUkulelePartById(ukuArpId);
+    if (!arpEntry || arpEntry.part.playStyle !== "arpeggio" || !arpEntry.part.song.notes.some((n) => n.playStyle === "arpeggio") || arpEntry.part.song.notes.some((n) => n.playStyle === "strum")) {
+        throw new Error(`Ukulele arpeggio part ${ukuArpId} failed strict arpeggio-vs-strum invariant`);
+    }
+    ukuRenderer.render({
+        currentTime: 0.5, startTime: -2.0, leadInBeats: 4, firstNoteTime: 0.0,
+        isPlaying: false, currentBpm: arpEntry.part.song.bpm, song: arpEntry.part.song,
+        score: 0, streak: 0, multiplier: 1, isWaiting: false, waitTargetNote: null, waitTargetChord: [],
+        activeHands: arpEntry.part.targetHands || { left: false, right: true }
+    });
+    if (ukuRenderer.getVisibleStrumBricks().length !== 0) {
+        throw new Error(`Ukulele arpeggio part ${ukuArpId} rendered ${ukuRenderer.getVisibleStrumBricks().length} strum bricks (expected 0)`);
+    }
+}
+
+const gtrP2Patterns = new Set();
+const gtrBrickGroups = new Map();
+let gtrStrumNoteCount = 0;
+let gtrArpNoteCount = 0;
+for (const entry of allGtrFlat) {
+    const p = entry.part;
+    if (p.partType === "chords" && p.strumPattern?.id) {
+        gtrP2Patterns.add(p.strumPattern.id);
+        if (!p.strumPattern.name || !p.strumPattern.notation || !Array.isArray(p.strumPattern.beats) || p.strumPattern.beats.length === 0) {
+            throw new Error(`Invalid Guitar strumPattern metadata on ${p.id}: ${JSON.stringify(p.strumPattern)}`);
+        }
+        if (p.song.strumPattern?.id !== p.strumPattern.id) {
+            throw new Error(`Guitar song.strumPattern mismatch on ${p.id}`);
+        }
+    }
+    for (const n of p.song.notes) {
+        if (n.playStyle === "strum") {
+            gtrStrumNoteCount++;
+            if ((n.strumDirection !== "down" && n.strumDirection !== "up") || n.strumDir !== n.strumDirection) {
+                throw new Error(`Guitar strum note missing mirrored strumDirection/strumDir on ${p.id}: ${JSON.stringify(n)}`);
+            }
+            if (!n.chordGroupId || !n.chordSymbol) {
+                throw new Error(`Guitar strum note missing chordGroupId/chordSymbol on ${p.id}`);
+            }
+            gtrBrickGroups.set(`${p.id}::${n.chordGroupId}`, n.strumDirection);
+        } else if (n.playStyle === "arpeggio") {
+            gtrArpNoteCount++;
+        }
+    }
+}
+const gtrDownBricks = [...gtrBrickGroups.values()].filter((d) => d === "down").length;
+const gtrUpBricks = [...gtrBrickGroups.values()].filter((d) => d === "up").length;
+if (gtrP2Patterns.size < 19 || gtrBrickGroups.size !== 1903 || gtrDownBricks !== 1335 || gtrUpBricks !== 568 || gtrStrumNoteCount !== 9861 || gtrArpNoteCount !== 575) {
+    throw new Error(`Guitar strumming/arpeggio distribution mismatch: patterns=${gtrP2Patterns.size}, bricks=${gtrBrickGroups.size} (${gtrDownBricks}D/${gtrUpBricks}U), strumNotes=${gtrStrumNoteCount}, arpNotes=${gtrArpNoteCount}`);
+}
+for (const gtrArpId of ["gtr_l1_2_p1", "gtr_l3_2_p1", "gtr_l4_3_p1", "gtr_l5_1_p1", "gtr_l5_2_p1", "gtr_l5_3_p1", "gtr_l8_4_p1"]) {
+    const arpEntry = getGuitarPartById(gtrArpId);
+    if (!arpEntry || arpEntry.part.playStyle !== "arpeggio" || !arpEntry.part.song.notes.some((n) => n.playStyle === "arpeggio") || arpEntry.part.song.notes.some((n) => n.playStyle === "strum")) {
+        throw new Error(`Guitar arpeggio part ${gtrArpId} failed strict arpeggio-vs-strum invariant`);
+    }
+    gtrRenderer.render({
+        currentTime: 0.5, startTime: -2.0, leadInBeats: 4, firstNoteTime: 0.0,
+        isPlaying: false, currentBpm: arpEntry.part.song.bpm, song: arpEntry.part.song,
+        score: 0, streak: 0, multiplier: 1, isWaiting: false, waitTargetNote: null, waitTargetChord: [],
+        activeHands: arpEntry.part.targetHands || { left: false, right: true }
+    });
+    if (gtrRenderer.getVisibleStrumBricks().length !== 0) {
+        throw new Error(`Guitar arpeggio part ${gtrArpId} rendered ${gtrRenderer.getVisibleStrumBricks().length} strum bricks (expected 0)`);
+    }
+}
+// Verify Arrangers emit both Down & Up strum bricks + chordPlayStyle:"arpeggio" emits 0 strum bricks
+for (const s of allEightSongs) {
+    const uArr = UkuleleArranger.arrangeSongForUkulele(s);
+    const gArr = GuitarArranger.arrangeSongForGuitar(s);
+    for (const [tag, arr] of [["Ukulele", uArr], ["Guitar", gArr]]) {
+        const strums = arr.notes.filter((n) => n.playStyle === "strum");
+        const hasD = strums.some((n) => n.strumDirection === "down");
+        const hasU = strums.some((n) => n.strumDirection === "up");
+        if (!hasD || !hasU || !arr.strumPattern?.id || !arr.strumPattern?.notation) {
+            throw new Error(`${tag}Arranger ${s.id} missing Down/Up strums or structured strumPattern`);
+        }
+    }
+    const uArpArr = UkuleleArranger.arrangeSongForUkulele(s, { chordPlayStyle: "arpeggio" });
+    const gArpArr = GuitarArranger.arrangeSongForGuitar(s, { chordPlayStyle: "arpeggio" });
+    if (uArpArr.notes.some((n) => n.playStyle === "strum") || !uArpArr.notes.some((n) => n.playStyle === "arpeggio")) {
+        throw new Error(`UkuleleArranger arpeggio mode failed on ${s.id}`);
+    }
+    if (gArpArr.notes.some((n) => n.playStyle === "strum") || !gArpArr.notes.some((n) => n.playStyle === "arpeggio")) {
+        throw new Error(`GuitarArranger arpeggio mode failed on ${s.id}`);
+    }
+}
+
+// 16b. Continuous Strum Brick Geometry, Hit-Testing, Hover/Pin, Guitar Muted Strings & Boom-Chuck Mix
+const ukuIslandSong = getUkulelePartById("uku_l3_2_p2").part.song;
+ukuRenderer.render({
+    currentTime: 0.4, startTime: -2.0, leadInBeats: 4, firstNoteTime: 0.0,
+    isPlaying: false, currentBpm: ukuIslandSong.bpm, song: ukuIslandSong,
+    score: 0, streak: 0, multiplier: 1, isWaiting: false, waitTargetNote: null, waitTargetChord: [],
+    activeHands: { left: true, right: false }
+});
+const ukuVisBricks = ukuRenderer.getVisibleStrumBricks();
+if (ukuVisBricks.length < 6 || !ukuVisBricks.some((b) => b.strumDirection === "down") || !ukuVisBricks.some((b) => b.strumDirection === "up")) {
+    throw new Error(`UkuleleTabRenderer Island Strum missing down/up bricks: count=${ukuVisBricks.length}`);
+}
+for (let i = 0; i < ukuVisBricks.length - 1; i++) {
+    if (ukuVisBricks[i + 1].x < ukuVisBricks[i].x + ukuVisBricks[i].w + 2) {
+        throw new Error(`UkuleleTabRenderer adjacent strum bricks overlapped or lacked gap: ${JSON.stringify([ukuVisBricks[i], ukuVisBricks[i + 1]])}`);
+    }
+}
+const ukuBrick0 = ukuVisBricks[1];
+const ukuHit = ukuRenderer.hitTestStrumBrick(ukuBrick0.x + ukuBrick0.w * 0.5, ukuBrick0.y + ukuBrick0.h * 0.5);
+if (!ukuHit || ukuHit.chordGroupId !== ukuBrick0.chordGroupId || ukuRenderer.hitTestStrumBrick(2, 2) !== null) {
+    throw new Error(`UkuleleTabRenderer.hitTestStrumBrick failed: got=${JSON.stringify(ukuHit)}`);
+}
+if (!ukuRenderer.setHoveredBrickId(ukuBrick0.chordGroupId) || !ukuRenderer.setPinnedBrickId(ukuBrick0.chordGroupId)) {
+    throw new Error("UkuleleTabRenderer hover/pin state setters did not report change");
+}
+ukuRenderer.setHoveredBrickId(null);
+ukuRenderer.setPinnedBrickId(null);
+
+const gtrCampfireSong = getGuitarPartById("gtr_l3_1_p2").part.song;
+gtrRenderer.render({
+    currentTime: 2.0, startTime: -2.0, leadInBeats: 4, firstNoteTime: 0.0,
+    isPlaying: false, currentBpm: gtrCampfireSong.bpm, song: gtrCampfireSong,
+    score: 0, streak: 0, multiplier: 1, isWaiting: false, waitTargetNote: null, waitTargetChord: [],
+    activeHands: { left: true, right: false }
+});
+const gtrVisBricks = gtrRenderer.getVisibleStrumBricks();
+const gtrGBrick = gtrVisBricks.find((b) => b.chordSymbol === "G");
+const gtrDBrick = gtrVisBricks.find((b) => b.chordSymbol === "D");
+if (
+    gtrVisBricks.length < 6 ||
+    !gtrVisBricks.some((b) => b.strumDirection === "down") ||
+    !gtrVisBricks.some((b) => b.strumDirection === "up") ||
+    !gtrGBrick || !gtrDBrick ||
+    gtrGBrick.mutedStrings.length !== 0 ||
+    !gtrDBrick.mutedStrings.includes(4) || !gtrDBrick.mutedStrings.includes(5) ||
+    !(gtrDBrick.h < gtrGBrick.h - 20)
+) {
+    throw new Error(`GuitarTabRenderer active-span/muted-bass brick verification failed: G=${JSON.stringify(gtrGBrick && {h:gtrGBrick.h,m:gtrGBrick.mutedStrings})}, D=${JSON.stringify(gtrDBrick && {h:gtrDBrick.h,m:gtrDBrick.mutedStrings})}`);
+}
+const gtrHit = gtrRenderer.hitTestStrumBrick(gtrDBrick.x + gtrDBrick.w * 0.5, gtrDBrick.y + gtrDBrick.h * 0.5);
+if (!gtrHit || gtrHit.chordGroupId !== gtrDBrick.chordGroupId || gtrRenderer.hitTestStrumBrick(2, 2) !== null) {
+    throw new Error(`GuitarTabRenderer.hitTestStrumBrick failed: got=${JSON.stringify(gtrHit)}`);
+}
+// Boom-Chuck mixed part: bass notes stay arpeggio pills, treble strokes become bricks
+const gtrBoomSong = getGuitarPartById("gtr_l4_1_p2").part.song;
+if (!gtrBoomSong.notes.some((n) => n.playStyle === "arpeggio") || !gtrBoomSong.notes.some((n) => n.playStyle === "strum")) {
+    throw new Error("Guitar Boom-Chuck L4.1 P2 must mix single bass 'arpeggio' plucks with treble 'strum' bricks");
+}
+
+// 16c. Chord Guide Helpers (Ukulele, Guitar Muted-Bass D & Full Barre F, GameEngine.getChordGuideInfo)
+const ukuGuideC = getUkuleleChordGuide("C", "up");
+const gtrGuideD = getGuitarChordGuide("D", "down");
+const gtrGuideF = getGuitarChordGuide("F", "down");
+if (
+    describeUkuleleChordHowTo !== getUkuleleChordGuide && typeof describeUkuleleChordHowTo !== "function" ||
+    describeGuitarChordHowTo !== getGuitarChordGuide && typeof describeGuitarChordHowTo !== "function" ||
+    JSON.stringify(ukuGuideC.frets) !== "[0,0,0,3]" || ukuGuideC.strumDirection !== "up" || ukuGuideC.strumArrow !== "↑" || ukuGuideC.fingerSteps.length === 0 ||
+    JSON.stringify(gtrGuideD.frets) !== "[-1,-1,0,2,3,2]" || !gtrGuideD.mutedStrings.includes(0) || !gtrGuideD.mutedStrings.includes(1) || gtrGuideD.strumArrow !== "↓" || !gtrGuideD.muteSummary ||
+    !gtrGuideF.barre || gtrGuideF.barre.fret !== 1 || !gtrGuideF.fingerSteps.some((s) => /barre/i.test(s))
+) {
+    throw new Error(`Chord guide helper verification failed: ukuC=${JSON.stringify(ukuGuideC.frets)}, gtrD=${JSON.stringify(gtrGuideD.mutedStrings)}, gtrFBarre=${JSON.stringify(gtrGuideF.barre)}`);
+}
+
+// 16d. Mute-Safe Directional Strum Audition & Strict Evaluator Strum-vs-Arpeggio Scoring
+for (const [instName, instSynth, instRenderer, chordNotes] of [
+    ["ukulele", ukuSynth, ukuRenderer, fChordNotes],
+    ["guitar", gtrSynth, gtrRenderer, gtrDChordNotes]
+]) {
+    testGame.setInstrumentContext({ instrument: instName, renderer: instRenderer, keyboard: null, synth: instSynth });
+    instSynth.setMuted(true);
+    const beforeAud = instSynth.playStrumCount;
+    const okAud = testGame.auditionChordStrum(chordNotes, "up", { duration: 0.9, highlightFretboard: false });
+    if (!okAud || instSynth.playStrumCount !== beforeAud + 1 || instSynth.muted !== true) {
+        throw new Error(`${instName} mute-safe auditionChordStrum failed: ok=${okAud}, delta=${instSynth.playStrumCount - beforeAud}, muted=${instSynth.muted}`);
+    }
+    instSynth.setMuted(false);
+}
+testGame.setInstrumentContext({ instrument: "piano", renderer, keyboard: null, synth: testSynth });
+
+// Evaluator: arpeggio notes must NOT get strum-stagger grace and must enforce calibrated string position
+const evArpStrict = new NoteEvaluator({ mode: "flow" });
+evArpStrict.loadSong({
+    id: "arp_strict_test",
+    instrument: "guitar",
+    bpm: 100,
+    notes: [
+        { pitch: 45, time: 0.0, duration: 0.5, string: 5, fret: 5, lane: "melody", hand: "right", playStyle: "arpeggio" }
+    ]
+});
+const arpWrongOpen = evArpStrict.evaluatePlayedNotes([45], 0.0, {
+    45: { detectedString: 4, detectedFret: 0, stringConfidence: 0.96, stringCalibrated: true, explicitPosition: false }
+});
+if (!arpWrongOpen || arpWrongOpen.results[0].status !== "WRONG NOTE") {
+    throw new Error(`Guitar arpeggio note failed strict string-position enforcement: ${JSON.stringify(arpWrongOpen)}`);
+}
+// 16e. Zero Strum+Pluck Overlaps, Intact P3 Chords, Brick Clamping Before Next Plucked Note, Arranged-Song L/R Toggles & GameEngine Guide/Fretboard Handoff
+// (i) All 36 Ukulele + 36 Guitar Curriculum P3 parts: 0 simultaneous strum+pluck overlaps, intact chord strums, & clamped strum durations
+for (const [tag, flatList, isGuitar] of [
+    ["Ukulele", allUkuFlat, false],
+    ["Guitar", allGtrFlat, true]
+]) {
+    for (const entry of flatList) {
+        const p = entry.part;
+        if (p.partType !== "combined") continue;
+        const notes = p.song.notes;
+        const strums = notes.filter((n) => n.playStyle === "strum");
+        const nonStrums = notes.filter((n) => n.playStyle !== "strum");
+        if (strums.length === 0 || nonStrums.length < 3) {
+            throw new Error(`${tag} P3 ${p.id} missing combined strums (${strums.length}) or off-strum plucks (${nonStrums.length})`);
+        }
+        for (const m of nonStrums) {
+            if (strums.some((s) => Math.abs(s.time - m.time) <= 0.055)) {
+                throw new Error(`${tag} P3 ${p.id} still has simultaneous strum+pluck overlap at t=${m.time}`);
+            }
+        }
+        // Intact chord strums (excluding Boom-Chuck treble-only chucks on Guitar)
+        const isBoomChuck = isGuitar && p.strumPattern && /boom_chuck/.test(p.strumPattern.id);
+        if (!isBoomChuck) {
+            const byGid = new Map();
+            for (const s of strums) {
+                if (!byGid.has(s.chordGroupId)) byGid.set(s.chordGroupId, []);
+                byGid.get(s.chordGroupId).push(s);
+            }
+            for (const [gid, arr] of byGid.entries()) {
+                const expectedCount = isGuitar
+                    ? lookupGuitarChord(arr[0].chordSymbol).frets.filter((f) => f >= 0).length
+                    : 4;
+                if (arr.length !== expectedCount) {
+                    throw new Error(`${tag} P3 ${p.id} carved chord ${gid} (${arr[0].chordSymbol}): got ${arr.length} strings, expected ${expectedCount}`);
+                }
+            }
+        }
+        // Every P3 strum stops cleanly before the earliest subsequent note
+        const sorted = [...notes].sort((a, b) => a.time - b.time);
+        for (let i = 0; i < sorted.length; i++) {
+            const n = sorted[i];
+            if (n.playStyle !== "strum") continue;
+            const next = sorted.find((x) => x.time > n.time + 0.055);
+            if (next) {
+                const maxAllowed = Math.max(0.15, Math.round((next.time - n.time - 0.025) * 10000) / 10000);
+                if (n.duration > maxAllowed + 1e-4) {
+                    throw new Error(`${tag} P3 ${p.id} strum at t=${n.time} not clamped before next note at ${next.time}: dur=${n.duration} > ${maxAllowed}`);
+                }
+            }
+        }
+    }
+}
+
+// (ii) Rendered brick clamping on uku_l1_1_p3 Bar 6 (C6 before 0 E4), gtr_l1_1_p3 Bar 0 (Em before 0 A2) & Boom-Chuck gtr_l4_1_p3
+const ukuL1P3Song = getUkulelePartById("uku_l1_1_p3").part.song;
+const ukuL1BeatSec = 60 / ukuL1P3Song.bpm;
+const ukuBar6T = 5 * 4 * ukuL1BeatSec;
+ukuRenderer.render({
+    currentTime: ukuBar6T + 0.2, startTime: -2.0, leadInBeats: 4, firstNoteTime: 0.0,
+    isPlaying: false, currentBpm: ukuL1P3Song.bpm, song: ukuL1P3Song,
+    score: 0, streak: 0, multiplier: 1, isWaiting: false, waitTargetNote: null, waitTargetChord: [],
+    activeHands: { left: true, right: true }
+});
+const ukuLay = ukuRenderer._computeLayout(ukuRenderer.width || 960, ukuRenderer.height || 360);
+const ukuBar6Built = ukuRenderer._buildStrumBricksAndPills(ukuL1P3Song.notes, ukuLay, ukuBar6T + 0.2);
+const ukuB6Brick = ukuBar6Built.activeBricks.find((b) => Math.abs(b.time - ukuBar6T) <= 0.055);
+const ukuB6NextPill = ukuBar6Built.visibleActive.find((p) => Math.abs(p.note.time - (ukuBar6T + ukuL1BeatSec)) <= 0.055);
+const ukuB6DupPill = ukuBar6Built.visibleActive.find((p) => Math.abs(p.note.time - ukuBar6T) <= 0.055);
+if (
+    !ukuB6Brick || !ukuB6NextPill || ukuB6DupPill ||
+    (ukuB6NextPill.x - ukuLay.pillRadius) - (ukuB6Brick.x + ukuB6Brick.w) < 4 ||
+    !ukuRenderer.hitTestStrumBrick(ukuB6Brick.x + ukuB6Brick.w * 0.5, ukuB6Brick.y + ukuB6Brick.h * 0.5) ||
+    ukuRenderer.hitTestStrumBrick(ukuB6NextPill.x, ukuB6NextPill.y) !== null
+) {
+    throw new Error(`uku_l1_1_p3 Bar 6 C6 brick clamping / 0-dup-pill / hitTest verification failed`);
+}
+
+const gtrL1P3Song = getGuitarPartById("gtr_l1_1_p3").part.song;
+const gtrL1BeatSec = 60 / gtrL1P3Song.bpm;
+gtrRenderer.render({
+    currentTime: 0.2, startTime: -2.0, leadInBeats: 4, firstNoteTime: 0.0,
+    isPlaying: false, currentBpm: gtrL1P3Song.bpm, song: gtrL1P3Song,
+    score: 0, streak: 0, multiplier: 1, isWaiting: false, waitTargetNote: null, waitTargetChord: [],
+    activeHands: { left: true, right: true }
+});
+const gtrLay = gtrRenderer._computeLayout(gtrRenderer.width || 960, gtrRenderer.height || 360);
+const gtrBar0Built = gtrRenderer._buildStrumBricksAndPills(gtrL1P3Song.notes, gtrLay, 0.2);
+const gtrB0Brick = gtrBar0Built.activeBricks.find((b) => Math.abs(b.time - 0) <= 0.055);
+const gtrB0NextPill = gtrBar0Built.visibleActive.find((p) => Math.abs(p.note.time - gtrL1BeatSec) <= 0.055);
+const gtrB0DupPill = gtrBar0Built.visibleActive.find((p) => Math.abs(p.note.time - 0) <= 0.055);
+if (
+    !gtrB0Brick || !gtrB0NextPill || gtrB0DupPill ||
+    (gtrB0NextPill.x - gtrLay.pillRadius) - (gtrB0Brick.x + gtrB0Brick.w) < 4 ||
+    !gtrRenderer.hitTestStrumBrick(gtrB0Brick.x + gtrB0Brick.w * 0.5, gtrB0Brick.y + gtrB0Brick.h * 0.5) ||
+    gtrRenderer.hitTestStrumBrick(gtrB0NextPill.x, gtrB0NextPill.y) !== null
+) {
+    throw new Error(`gtr_l1_1_p3 Bar 0 Em brick clamping / 0-dup-pill / hitTest verification failed`);
+}
+
+// Boom-Chuck P3 preserves 14 bass 'arpeggio' plucks + treble strum bricks
+const gtrBoomP3Song = getGuitarPartById("gtr_l4_1_p3").part.song;
+const gtrBoomBassCount = gtrBoomP3Song.notes.filter((n) => n.lane === "chords" && n.playStyle === "arpeggio").length;
+if (gtrBoomBassCount !== 14 || !gtrBoomP3Song.notes.some((n) => n.playStyle === "strum")) {
+    throw new Error(`Guitar Boom-Chuck gtr_l4_1_p3 lost bass arpeggio plucks (${gtrBoomBassCount}) or treble strums`);
+}
+
+// (iii) Arranged-Song L/R toggle clamping + GameEngine guide no-double-trigger & fretboard handoff (Ukulele & Guitar)
+const odeBaseSong = SONG_LIBRARY.find((s) => s.id === "ode_to_joy");
+for (const [instName, arrSong, instRenderer, instSynth, instFretboard, lay] of [
+    ["ukulele", UkuleleArranger.arrangeSongForUkulele(odeBaseSong), ukuRenderer, ukuSynth, testFretboard, ukuLay],
+    ["guitar", GuitarArranger.arrangeSongForGuitar(odeBaseSong), gtrRenderer, gtrSynth, gtrFretboard, gtrLay]
+]) {
+    instRenderer.setActiveHands({ left: true, right: true });
+    const builtBoth = instRenderer._buildStrumBricksAndPills(arrSong.notes, lay, 0.2);
+    const b0Both = builtBoth.activeBricks.find((b) => Math.abs(b.time) <= 0.055);
+    const dup0Both = builtBoth.visibleActive.find((p) => Math.abs(p.note.time) <= 0.055 && b0Both?.notes.some((bn) => bn.pitch === p.tab.pitch));
+    instRenderer.setActiveHands({ left: false, right: true });
+    const builtMelOnly = instRenderer._buildStrumBricksAndPills(arrSong.notes, lay, 0.2);
+    const mel0Restored = builtMelOnly.visibleActive.find((p) => Math.abs(p.note.time) <= 0.055);
+    instRenderer.setActiveHands({ left: true, right: false });
+    const builtChdOnly = instRenderer._buildStrumBricksAndPills(arrSong.notes, lay, 0.2);
+    const b0ChdOnly = builtChdOnly.activeBricks.find((b) => Math.abs(b.time) <= 0.055);
+    instRenderer.setActiveHands({ left: true, right: true });
+    if (!b0Both || dup0Both || !mel0Restored || builtMelOnly.activeBricks.length !== 0 || !b0ChdOnly || !(b0ChdOnly.w > b0Both.w + 30)) {
+        throw new Error(`${instName} Arranged-Song L/R toggle clamping/suppression failed: b0Both=${b0Both?.w}, dup0=${!!dup0Both}, mel0=${!!mel0Restored}, b0ChdOnly=${b0ChdOnly?.w}`);
+    }
+
+    // GameEngine._playGuideNotesBatch must NOT double-trigger exact-pitch duplicate melody note on beat 0
+    // AND updateKeyboardTargetHighlights must hand off from beat-0 strum to beat-1 melody pill when both lanes are ON
+    testGame.setInstrumentContext({ instrument: instName, renderer: instRenderer, keyboard: instFretboard, synth: instSynth });
+    testGame.setMode("flow");
+    testGame.setReferenceAudio(true);
+    testGame.loadSong(JSON.parse(JSON.stringify(arrSong)), { activeHands: { left: true, right: true } });
+    const beat0Notes = testGame.evaluator.notes.filter((n) => Math.abs(n.time) <= 0.055);
+    const beat0StrumCount = beat0Notes.filter((n) => n.playStyle === "strum").length;
+    const beforeStrum = instSynth.playStrumCount;
+    const beforeNote = instSynth.playNoteCount;
+    testGame._playGuideNotesBatch(beat0Notes, false);
+    if (beat0Notes.length <= beat0StrumCount || instSynth.playStrumCount !== beforeStrum + 1 || instSynth.playNoteCount !== beforeNote + beat0StrumCount) {
+        throw new Error(`${instName} _playGuideNotesBatch double-triggered exact-pitch duplicate on Ode to Joy beat 0: total=${beat0Notes.length}, strumNotes=${beat0StrumCount}, strumDelta=${instSynth.playStrumCount - beforeStrum}, noteDelta=${instSynth.playNoteCount - beforeNote}`);
+    }
+    const odeBeat1Time = 60 / arrSong.bpm;
+    let capturedTargets = null;
+    const origSetTargets = instFretboard.setTargetNotes.bind(instFretboard);
+    instFretboard.setTargetNotes = (list) => {
+        capturedTargets = list;
+        return origSetTargets(list);
+    };
+    testGame.currentTime = odeBeat1Time;
+    testGame.isPlaying = true;
+    testGame.updateKeyboardTargetHighlights();
+    testGame.isPlaying = false;
+    instFretboard.setTargetNotes = origSetTargets;
+    if (!Array.isArray(capturedTargets) || capturedTargets.length !== 1 || capturedTargets[0].lane !== "melody" || Math.abs(capturedTargets[0].time - odeBeat1Time) > 0.055) {
+        throw new Error(`${instName} updateKeyboardTargetHighlights did not hand off from older strum to beat-1 melody pill: ${JSON.stringify(capturedTargets?.map((n) => ({ t: n.time, lane: n.lane, ps: n.playStyle })))}`);
+    }
+}
+testGame.setInstrumentContext({ instrument: "piano", renderer, keyboard: null, synth: testSynth });
+
+print(`PASS Continuous Strum Bricks, Progressive Patterns (Ukulele ${ukuP2Patterns.size} patterns / ${ukuBrickGroups.size} bricks, Guitar ${gtrP2Patterns.size} patterns / ${gtrBrickGroups.size} bricks), Arpeggio 0-Brick Distinction, 0 P3 Strum+Pluck Overlaps, Next-Note Brick Clamping, Arranged-Song L/R Toggles, Guide Dedup, Hit-Testing, Chord Guides & Mute-Safe Directional Audition.`);
+
+// 17. Audio Sync, Acoustic Loopback Calibrator, Worklet/Mic Guard, Dual-Clock GameEngine & Session Latency Provenance
+// (a) Chirp matched-filter cross-correlation (< 1 ms error at 0/45/185/310 ms + noise, 0 FP on silence/noise), split, store & tap fallback
+const calSr = 48000;
+const calChirp = generateCalibrationChirp(calSr, 0.025, 900, 4500);
+if (!(calChirp instanceof Float32Array) || calChirp.length !== Math.round(calSr * 0.025)) {
+    throw new Error(`Unexpected calibration chirp length: ${calChirp?.length}`);
+}
+let prngSeed = 133791;
+const nextRand = () => {
+    prngSeed = (prngSeed * 1664525 + 1013904223) >>> 0;
+    return (prngSeed / 4294967296) * 2 - 1;
+};
+for (const trueLagMs of [0, 45, 185, 310]) {
+    const recStartFrame = 10000;
+    const emitFrame = 12000;
+    const lagSamples = Math.round((trueLagMs / 1000) * calSr);
+    const totalLen = Math.round(calSr * 0.52);
+    const rec = new Float32Array(totalLen);
+    for (let i = 0; i < totalLen; i++) rec[i] = nextRand() * 0.025;
+    const injectIdx = (emitFrame - recStartFrame) + lagSamples;
+    for (let i = 0; i < calChirp.length && injectIdx + i < totalLen; i++) {
+        rec[injectIdx + i] += calChirp[i] * 0.45;
+    }
+    const corr = correlatePulseLagMs(rec, recStartFrame, calChirp, emitFrame, calSr, { searchMinMs: 0, searchMaxMs: 460 });
+    const errMs = Math.abs((corr?.lagMs ?? 999) - trueLagMs);
+    if (!corr || !corr.ok || errMs >= 1.0) {
+        throw new Error(`correlatePulseLagMs failed at ${trueLagMs} ms: ${JSON.stringify(corr)}`);
+    }
+}
+// 0 FP on pure silence and white noise
+const silCorr = correlatePulseLagMs(new Float32Array(24000), 0, calChirp, 2000, calSr);
+const noiseBuf = new Float32Array(24000);
+for (let i = 0; i < noiseBuf.length; i++) noiseBuf[i] = nextRand() * 0.25;
+const noiseCorr = correlatePulseLagMs(noiseBuf, 0, calChirp, 2000, calSr);
+if (silCorr.ok || noiseCorr.ok) {
+    throw new Error(`Expected 0 FP on silence/noise: silence=${silCorr.ok}, noise=${noiseCorr.ok}`);
+}
+// analyzeLoopbackResults + computeLatencySplit
+const lbSummary = analyzeLoopbackResults([
+    { ok: true, lagMs: 214.1, snr: 18 },
+    { ok: true, lagMs: 214.8, snr: 17 },
+    { ok: true, lagMs: 214.4, snr: 19 },
+    { ok: true, lagMs: 215.0, snr: 16 },
+    { ok: true, lagMs: 390.0, snr: 8 }, // outlier rejected
+    { ok: true, lagMs: 214.5, snr: 18 }
+]);
+const deskSplit = computeLatencySplit(lbSummary.roundTripHwMs, { isAndroid: false });
+const andrSplit = computeLatencySplit(lbSummary.roundTripHwMs, { isAndroid: true });
+if (
+    !lbSummary.ok || Math.abs(lbSummary.roundTripHwMs - 214.5) > 1.0 || lbSummary.confidence !== "high" ||
+    Math.abs(deskSplit.audioVisualOffsetMs - Math.round(214.5 - DEFAULT_PLATFORM_BASELINES.desktopInputPlusDisplayMs)) > 1 ||
+    Math.abs(andrSplit.audioVisualOffsetMs - Math.round(214.5 - DEFAULT_PLATFORM_BASELINES.androidInputPlusDisplayMs)) > 1
+) {
+    throw new Error(`Loopback analysis/split mismatch: summary=${JSON.stringify(lbSummary)}, desk=${JSON.stringify(deskSplit)}, andr=${JSON.stringify(andrSplit)}`);
+}
+// AudioLatencyStore route persistence + BT disconnect auto-revert & reconnect restore
+const syncMem = new Map();
+const syncStorage = {
+    getItem: (k) => (syncMem.has(k) ? syncMem.get(k) : null),
+    setItem: (k, v) => { syncMem.set(k, String(v)); },
+    removeItem: (k) => { syncMem.delete(k); }
+};
+const latStore = new AudioLatencyStore({ storage: syncStorage });
+const btPre = latStore.applyPreset("bluetooth_earbuds", "bt:airpods_pro");
+if (btPre.measuredJitterMs !== null || btPre.audioVisualOffsetMs !== 160) {
+    throw new Error(`Expected bluetooth_earbuds preset measuredJitterMs===null, got ${JSON.stringify(btPre)}`);
+}
+latStore.applyPreset("speakers_wired", "speakers_wired");
+const customAfterSpk = latStore.saveProfile({ presetId: "custom", audioVisualOffsetMs: 120, micRoundTripMs: 160 }, "bt:custom_test");
+if (!customAfterSpk.enabled || customAfterSpk.audioVisualOffsetMs !== 120 || customAfterSpk.micRoundTripMs !== 160 || customAfterSpk.dspLatencyMs !== 42 || customAfterSpk.measuredJitterMs !== null) {
+    throw new Error(`AudioLatencyStore.saveProfile stale-state regression: ${JSON.stringify(customAfterSpk)}`);
+}
+latStore.saveProfile({
+    enabled: true,
+    presetId: "calibrated",
+    audioVisualOffsetMs: 176,
+    micRoundTripMs: 214,
+    dspLatencyMs: 42,
+    measuredJitterMs: 1.4,
+    confidence: "high"
+}, "bt:airpods_pro");
+const revSpk = latStore.handleRouteChange({ outputType: "speaker", outputName: "Speaker", isBluetoothOutput: false });
+const resBt = latStore.handleRouteChange({ outputType: "bluetooth_a2dp", outputName: "AirPods Pro", isBluetoothOutput: true });
+if (
+    !revSpk.changed || revSpk.profile.enabled !== false || revSpk.profile.audioVisualOffsetMs !== 0 ||
+    !resBt.changed || !resBt.isBluetooth || resBt.profile.audioVisualOffsetMs !== 176 || resBt.profile.micRoundTripMs !== 214
+) {
+    throw new Error(`AudioLatencyStore route switch failed: spk=${JSON.stringify(revSpk)}, bt=${JSON.stringify(resBt)}`);
+}
+// TapBeatCalibrator 8-beat test (2 warm-up discarded + 6 measured at +172 ms)
+const tapCal = new TapBeatCalibrator({ bpm: 66, totalTaps: 8, warmupTaps: 2, beatOriginMs: 1000, currentOffsetMs: 0 });
+const tapPeriodMs = 60000 / 66;
+let tapProg = null;
+for (let i = 0; i < 8; i++) {
+    const jitter = i < 2 ? 95 : ((i % 2 === 0) ? 2 : -2);
+    tapProg = tapCal.recordTap(1000 + i * tapPeriodMs + 172 + jitter);
+}
+if (!tapProg.complete || !tapProg.result.ok || Math.abs(tapProg.result.audioVisualOffsetMs - 172) > 3) {
+    throw new Error(`TapBeatCalibrator failed: ${JSON.stringify(tapProg)}`);
+}
+
+// (b) PianoCaptureWorkletProcessor setCalibrationMode + PianoMicrophone HPF invariants, BT SCO warning & onsetDelayMs forwarding
+const workletPosted = [];
+const prevCurFrame = globalThis.currentFrame;
+globalThis.currentFrame = 4096;
+const wProc = new PianoCaptureWorkletProcessor();
+wProc.port.postMessage = (msg) => { workletPosted.push(msg); };
+wProc.port.onmessage({ data: { type: "setCalibrationMode", enabled: true } });
+wProc.process([[new Float32Array(128).fill(0.1)]]);
+globalThis.currentFrame = 4224;
+wProc.process([[new Float32Array(128).fill(0.2)]]);
+if (workletPosted.length !== 2 || workletPosted[0].type !== "calChunk" || workletPosted[0].frame !== 4096 || workletPosted[1].frame !== 4224) {
+    throw new Error(`Worklet setCalibrationMode(true) failed: ${JSON.stringify(workletPosted.map((m) => ({ t: m.type, f: m.frame })))}`);
+}
+wProc.port.onmessage({ data: { type: "setCalibrationMode", enabled: false } });
+workletPosted.length = 0;
+for (let q = 0; q < 32; q++) wProc.process([[new Float32Array(128).fill(0.05)]]);
+if (!workletPosted.some((m) => m.type === "audio_frame") || workletPosted.some((m) => m.type === "calChunk")) {
+    throw new Error("Worklet failed to restore normal 4096-window audio_frame emission after setCalibrationMode(false)");
+}
+globalThis.currentFrame = prevCurFrame;
+
+const syncMic = new PianoMicrophone({ sampleRate: 48000 }, {});
+syncMic.setInstrument("piano");
+const hpfPiano = syncMic._getTargetHpfHz();
+syncMic.setInstrument("ukulele", { tuning: "high-g" });
+const hpfUkuHigh = syncMic._getTargetHpfHz();
+syncMic.setInstrument("ukulele", { tuning: "low-g" });
+const hpfUkuLow = syncMic._getTargetHpfHz();
+syncMic.setTunerMode(true, () => {});
+const hpfUkuTuner = syncMic._getTargetHpfHz();
+syncMic.setTunerMode(false);
+syncMic.setInstrument("guitar", { tuning: "standard" });
+const hpfGtrStd = syncMic._getTargetHpfHz();
+syncMic.setInstrument("guitar", { tuning: "drop-d" });
+const hpfGtrDrop = syncMic._getTargetHpfHz();
+syncMic.setTunerMode(true, () => {});
+const hpfGtrTuner = syncMic._getTargetHpfHz();
+syncMic.setTunerMode(false);
+if (
+    hpfPiano !== 52 || hpfUkuHigh !== 180 || hpfUkuLow !== 135 || hpfUkuTuner !== 95 ||
+    hpfGtrStd !== 58 || hpfGtrDrop !== 48 || hpfGtrTuner !== 48
+) {
+    throw new Error(`PianoMicrophone HPF invariant regression: piano=${hpfPiano} uku=${hpfUkuHigh}/${hpfUkuLow}/${hpfUkuTuner} gtr=${hpfGtrStd}/${hpfGtrDrop}/${hpfGtrTuner}`);
+}
+// BT SCO <= 16 kHz warning check
+syncMic.stream = { getAudioTracks: () => [{ label: "AirPods Pro Hands-Free", getSettings: () => ({ deviceId: "bt_sco_1", sampleRate: 16000 }) }] };
+const scoInfo = await syncMic._refreshActiveInputInfo([]);
+if (!scoInfo.isLikelyBluetoothSco || !scoInfo.warning) {
+    throw new Error(`Expected Bluetooth SCO <=16kHz warning, got ${JSON.stringify(scoInfo)}`);
+}
+// Verify Ukulele & Guitar detectors attach clamped onsetDelayMs on flushed strum chords
+const ukuDelayOnset = ukuDet.detect(new Float32Array(4096), { nowMs: 100000 });
+if (ukuDelayOnset && ukuDelayOnset.onsetDelayMs !== undefined && (ukuDelayOnset.onsetDelayMs < 0 || ukuDelayOnset.onsetDelayMs > 160)) {
+    throw new Error(`Out-of-range ukulele onsetDelayMs: ${ukuDelayOnset.onsetDelayMs}`);
+}
+let forwardedOnsetDelay = null;
+syncMic.onNotesDetected = (_notes, meta) => { forwardedOnsetDelay = meta?.onsetDelayMs; };
+syncMic.onPitch = () => {};
+syncMic.setInstrument("piano");
+syncMic.polyDetector = { detect: () => ({ silence: false, midi: 60, onsetDelayMs: 54, onsetNotes: [{ midi: 60, onsetDelayMs: 54 }], activeNotes: [{ midi: 60 }] }) };
+syncMic._processFrame(new Float32Array(4096), 0.1);
+if (forwardedOnsetDelay !== 54) {
+    throw new Error(`PianoMicrophone failed to forward onsetDelayMs (got ${forwardedOnsetDelay})`);
+}
+
+// (c) GameEngine dual-clock compensation: 0ms identity, 180ms BT lead, tempo scaling (0.5x/1.0x/1.25x), Wait cutoff clamp, mic vs midi/ui evalTime, Flow miss-clock guard & PracticeSessionRecorder provenance
+let fakeAudioClock = 5.0;
+const schedLog = { clicks: [], notes: [] };
+const dualAudioCtx = {
+    sampleRate: 48000,
+    state: "running",
+    get currentTime() { return fakeAudioClock; },
+    createOscillator: () => ({ type: "sine", frequency: { value: 440, setValueAtTime(){}, exponentialRampToValueAtTime(){} }, connect(){}, start(){}, stop(){} }),
+    createGain: () => ({ gain: { value: 1, setValueAtTime(){}, linearRampToValueAtTime(){}, exponentialRampToValueAtTime(){} }, connect(){} }),
+    createBiquadFilter: () => ({ type: "lowpass", frequency: { setValueAtTime(){} }, Q: { setValueAtTime(){} }, connect(){} }),
+    createStereoPanner: () => ({ pan: { setValueAtTime(){} }, connect(){} }),
+    destination: {}
+};
+const dualSynth = {
+    ctx: dualAudioCtx,
+    init() {},
+    stopAllNotes() {},
+    playNote(midi, dur, vel, timeSec) { schedLog.notes.push({ midi, timeSec }); },
+    playMetronomeClick(isDown, timeSec) { schedLog.clicks.push({ isDown, timeSec }); }
+};
+const dualGame = new GameEngine(renderer, null, dualSynth, {});
+dualGame.setBackingAudio(false);
+dualGame.setReferenceAudio(true);
+dualGame.setMetronome(true);
+const dualSong = {
+    id: "dual_clock_song",
+    title: "Dual Clock Test",
+    bpm: 120,
+    timeSignature: [4, 4],
+    notes: [
+        { pitch: 60, time: 0.0, duration: 0.4, clef: "treble", hand: "right" },
+        { pitch: 64, time: 0.5, duration: 0.4, clef: "treble", hand: "right" },
+        { pitch: 67, time: 1.0, duration: 0.4, clef: "treble", hand: "right" }
+    ]
+};
+// 0 ms default identity
+const defCal = dualGame.getLatencyCalibration();
+if (defCal.enabled !== false || dualGame.getEffectiveAudioVisualOffsetSec() !== 0 || dualGame.getEffectiveMicOffsetSec(40) !== 0) {
+    throw new Error(`Expected 0ms uncalibrated identity: ${JSON.stringify(defCal)}`);
+}
+// 180 ms BT calibration + tempo scaling (0.5x / 1.0x / 1.25x)
+dualGame.setLatencyCalibration({ enabled: true, presetId: "calibrated", audioVisualOffsetMs: 180, micRoundTripMs: 220, dspLatencyMs: 42, outputRouteKey: "bt:airpods_pro", inputDeviceLabel: "Built-In Mic" });
+for (const mult of [0.5, 1.0, 1.25]) {
+    dualGame.setTempoMultiplier(mult);
+    dualGame.currentTime = 1.0;
+    const expectedSched = 1.0 + 0.180 * mult;
+    const expectedMicEval = 1.0 + ((180 - 220 - 42 - 30) / 1000) * mult;
+    if (
+        Math.abs(dualGame.getAudioScheduleTime() - expectedSched) > 1e-6 ||
+        Math.abs(dualGame.getEvalTimeForSource("mic", 30) - expectedMicEval) > 1e-6 ||
+        Math.abs(dualGame.getEvalTimeForSource("midi", 30) - 1.0) > 1e-6 ||
+        Math.abs(dualGame.getEvalTimeForSource("ui", 30) - 1.0) > 1e-6
+    ) {
+        throw new Error(`Tempo-scaled dual-clock math failed at ${mult}x`);
+    }
+}
+// 180 ms A/V scheduling lead on Beat 0 (fires at currentTime = -0.18s -> right on time for earbuds!)
+dualGame.setTempoMultiplier(1.0);
+dualGame.setMode("flow");
+dualGame.loadSong(JSON.parse(JSON.stringify(dualSong)));
+dualGame.isPlaying = true;
+schedLog.notes.length = 0;
+schedLog.clicks.length = 0;
+dualGame.currentTime = -0.19;
+dualGame.processAudioAndEvents();
+if (schedLog.notes.length !== 1 || schedLog.notes[0].midi !== 60) {
+    throw new Error(`Expected Beat 0 guide note to lead by 180ms at t=-0.19s, got ${JSON.stringify(schedLog.notes)}`);
+}
+// Wait-mode waitCutoff clamp: approaching note 1 at t=0.50 must NEVER pre-fire note 2 (t=1.0) while frozen!
+dualGame.setMode("wait");
+dualGame.loadSong(JSON.parse(JSON.stringify(dualSong)));
+dualGame.evaluator.notes[0].status = "hit";
+dualGame.isPlaying = true;
+dualGame.isWaiting = true;
+dualGame.waitTargetNote = dualGame.evaluator.notes[1];
+dualGame.waitTargetChord = [dualGame.evaluator.notes[1]];
+dualGame.currentTime = 0.50;
+schedLog.notes.length = 0;
+dualGame.processAudioAndEvents();
+if (schedLog.notes.some((n) => n.midi === 67)) {
+    throw new Error("Wait mode waitCutoff clamp failed: pre-fired note past wait barrier!");
+}
+dualGame.isPlaying = false;
+dualGame.isWaiting = false;
+
+// Flow miss-clock guard: with mic active & lag, note at t=0.0 is NOT prematurely missed at currentTime = 0.45s
+dualGame.setMode("flow");
+dualGame.setMicActive(true);
+dualGame.loadSong(JSON.parse(JSON.stringify(dualSong)));
+dualGame.isPlaying = true;
+dualGame.currentTime = 0.45;
+dualGame.evaluator.checkMissedNotes(Math.min(dualGame.currentTime, dualGame.getEvalTimeForSource("mic", 0)));
+if (dualGame.evaluator.notes[0].status === "missed") {
+    throw new Error("Flow miss-clock guard failed: note missed prematurely before mic evalTime passed offTimeWindowSec");
+}
+// PracticeSessionRecorder latency provenance check
+const latRec = new PracticeSessionRecorder();
+latRec.beginSession({ instrument: "piano", sessionId: "lat_test", bpm: 120, latency: dualGame.getLatencyCalibration() });
+const latBuilt = latRec.buildPayload({ accuracy: 96, score: 1200 }, { latency: dualGame.getLatencyCalibration() });
+const latProv = latBuilt?.telemetry?.playback?.latency;
+if (
+    !latProv ||
+    latProv.enabled !== true ||
+    latProv.audioVisualOffsetMs !== 180 ||
+    latProv.micRoundTripMs !== 220 ||
+    latProv.dspLatencyMs !== 42 ||
+    latProv.outputRouteKey !== "bt:airpods_pro"
+) {
+    throw new Error(`PracticeSessionRecorder latency provenance missing/invalid: ${JSON.stringify(latProv)}`);
+}
+// Ensure AudioSyncModal class is instantiable cleanly
+if (typeof AudioSyncModal !== "function") {
+    throw new Error("AudioSyncModal export missing");
+}
+print("PASS Audio Sync, Acoustic Loopback Calibrator (<1ms err, 0 FP), Worklet/Mic SCO Guard, Dual-Clock GameEngine (0.5x-1.25x, Wait clamp, Mic vs MIDI/UI, Flow miss guard) & Session Latency Provenance.");
 EOF
 run_js_module "$TMP_DIR/regression_suite.mjs"
 
 echo "=== [4/6] Checking Local HTTP Server & Concurrent ES-Module Fetch (if running on :8080) ==="
 python3 - << 'PYEOF'
 from concurrent.futures import ThreadPoolExecutor
-import urllib.request
+import http.client
 
 routes = [
     "/",
     "/style.css",
     "/api/dataset/summary",
     "/api/dataset/ukulele/summary",
+    "/api/dataset/guitar/summary",
     "/api/dataset/vocal/summary",
     "/api/sessions/recordings",
     "/api/songs",
     "/js/app.js",
     "/js/audio/session_recorder.js",
+    "/js/audio/latency_calibrator.js",
+    "/js/audio/latency_modal.js",
     "/js/curriculum/index.js",
     "/js/curriculum/levels_1_to_4.js",
     "/js/curriculum/levels_5_to_9.js",
@@ -2428,6 +4453,17 @@ routes = [
     "/js/ukulele/tuner_dsp.js",
     "/js/ukulele/tuner.js",
     "/js/trainer/ukulele_curriculum.js",
+    "/js/audio/guitar_synth.js",
+    "/js/audio/guitar_detector.js",
+    "/js/audio/guitar_profile.js",
+    "/js/guitar/chords.js",
+    "/js/guitar/arranger.js",
+    "/js/guitar/curriculum.js",
+    "/js/guitar/renderer.js",
+    "/js/guitar/fretboard.js",
+    "/js/guitar/tuner_dsp.js",
+    "/js/guitar/tuner.js",
+    "/js/trainer/guitar_curriculum.js",
     "/js/audio/vocal_synth.js",
     "/js/audio/vocal_detector.js",
     "/js/audio/vocal_profile.js",
@@ -2443,21 +4479,26 @@ routes = [
 ]
 
 def fetch_route(route):
-    url = f"http://127.0.0.1:8080{route}"
-    with urllib.request.urlopen(url, timeout=3.0) as r:
+    conn = http.client.HTTPConnection("127.0.0.1", 8080, timeout=3.0)
+    try:
+        conn.request("GET", route)
+        r = conn.getresponse()
         body = r.read()
         if r.status != 200 or len(body) == 0:
-            raise RuntimeError(f"Unexpected HTTP {r.status} (len={len(body)}) on {url}")
+            raise RuntimeError(f"Unexpected HTTP {r.status} (len={len(body)}) on http://127.0.0.1:8080{route}")
+    finally:
+        conn.close()
     return route
 
+# Probe root first to see if server is running
 try:
-    # Probe root first to see if server is up
     fetch_route("/")
+except (ConnectionRefusedError, OSError) as e:
+    print(f"Note: server.py is not currently running on :8080 ({e}). Start with: python3 server.py 8080")
+else:
     with ThreadPoolExecutor(max_workers=12) as pool:
         list(pool.map(fetch_route, routes))
     print(f"HTTP 200 OK across all {len(routes)} concurrent endpoints on http://127.0.0.1:8080")
-except urllib.error.URLError as e:
-    print(f"Note: server.py is not currently running on :8080 ({e}). Start with: python3 server.py 8080")
 PYEOF
 
 echo "=== [5/6] Auditing Browser <-> Android Parity (API Routes, Assets/MIME, JS Bridge, DSP/MIDI & Tests) ==="
@@ -2484,9 +4525,11 @@ required_android_files = [
     kt_main_dir / "MidiFileParser.kt",
     kt_main_dir / "AndroidMidiBridge.kt",
     kt_main_dir / "AndroidJsBridge.kt",
+    kt_main_dir / "AudioRouteMonitor.kt",
     kt_test_dir / "LocalAppServerTest.kt",
     kt_test_dir / "AcousticCalibratorTest.kt",
     kt_test_dir / "MidiFileParserTest.kt",
+    kt_test_dir / "AudioRouteMonitorTest.kt",
 ]
 for req in required_android_files:
     if not req.exists():
@@ -2506,12 +4549,14 @@ cal_kt = (kt_main_dir / "AcousticCalibrator.kt").read_text(encoding="utf-8")
 midi_kt = (kt_main_dir / "MidiFileParser.kt").read_text(encoding="utf-8")
 py_piano_cal = (app_dir / "scripts" / "calibrate_and_benchmark.py").read_text(encoding="utf-8")
 py_uku_cal = (app_dir / "scripts" / "calibrate_ukulele.py").read_text(encoding="utf-8")
+py_gtr_cal = (app_dir / "scripts" / "calibrate_guitar.py").read_text(encoding="utf-8")
 py_voc_cal = (app_dir / "scripts" / "calibrate_vocal.py").read_text(encoding="utf-8")
 local_srv_test_kt = (kt_test_dir / "LocalAppServerTest.kt").read_text(encoding="utf-8")
 cal_test_kt = (kt_test_dir / "AcousticCalibratorTest.kt").read_text(encoding="utf-8")
 css_text = (app_dir / "style.css").read_text(encoding="utf-8")
 kb_js = (app_dir / "js" / "engine" / "keyboard.js").read_text(encoding="utf-8")
 fret_js = (app_dir / "js" / "ukulele" / "fretboard.js").read_text(encoding="utf-8")
+gtr_fret_js = (app_dir / "js" / "guitar" / "fretboard.js").read_text(encoding="utf-8")
 swara_board_js = (app_dir / "js" / "vocal" / "swara_board.js").read_text(encoding="utf-8")
 all_js_text = "\n".join(p.read_text(encoding="utf-8") for p in sorted((app_dir / "js").rglob("*.js")))
 
@@ -2530,10 +4575,10 @@ kt_get_apis = set(api_re.findall(kt_get_block))
 srv_post_apis = set(api_re.findall(srv_post_block))
 kt_post_apis = set(api_re.findall(kt_post_block))
 
-if len(srv_get_apis) < 12:
-    errors.append(f"Expected at least 12 GET /api routes in server.py (Piano+Ukulele+Vocal+Sessions+Songs), found {len(srv_get_apis)}")
-if len(srv_post_apis) < 13:
-    errors.append(f"Expected at least 13 POST /api routes in server.py (Piano+Ukulele+Vocal+Sessions+Songs+MIDI), found {len(srv_post_apis)}")
+if len(srv_get_apis) != 15:
+    errors.append(f"Expected exactly 15 GET /api routes in server.py (Piano+Ukulele+Guitar+Vocal+Sessions+Songs), found {len(srv_get_apis)}: {sorted(srv_get_apis)}")
+if len(srv_post_apis) != 16:
+    errors.append(f"Expected exactly 16 POST /api routes in server.py (Piano+Ukulele+Guitar+Vocal+Sessions+Songs+MIDI), found {len(srv_post_apis)}: {sorted(srv_post_apis)}")
 if srv_get_apis - kt_get_apis:
     errors.append(f"GET /api routes in server.py missing in LocalAppServer.kt: {sorted(srv_get_apis - kt_get_apis)}")
 if kt_get_apis - srv_get_apis:
@@ -2543,14 +4588,27 @@ if srv_post_apis - kt_post_apis:
 if kt_post_apis - srv_post_apis:
     errors.append(f"POST /api routes in LocalAppServer.kt missing in server.py: {sorted(kt_post_apis - srv_post_apis)}")
 
-for media_route in ("/audio_dataset/samples/", "/audio_dataset/ukulele/samples/", "/audio_dataset/vocal/samples/", "/session_recordings/"):
+for media_route in ("/audio_dataset/samples/", "/audio_dataset/ukulele/samples/", "/audio_dataset/guitar/samples/", "/audio_dataset/vocal/samples/", "/session_recordings/"):
     if media_route not in kt_get_block:
         errors.append(f"Missing Range-capable media route '{media_route}' in LocalAppServer.kt")
+if kt_get_block.find("/audio_dataset/guitar/samples/") > kt_get_block.find("/audio_dataset/samples/"):
+    errors.append("LocalAppServer.kt must match /audio_dataset/guitar/samples/ BEFORE /audio_dataset/samples/")
 if kt_get_block.find("/audio_dataset/vocal/samples/") > kt_get_block.find("/audio_dataset/samples/"):
     errors.append("LocalAppServer.kt must match /audio_dataset/vocal/samples/ BEFORE /audio_dataset/samples/")
 
 # 3. syncWebAssets packaging & MIME coverage parity
-for required_asset in ('include("index.html")', 'include("style.css")', 'into("js")', 'into("assets")', 'into("songs_data")', 'into("samples")', 'into("audio_dataset")', 'include("vocal/calibrated_profile.json")', 'dependsOn(syncWebAssets)'):
+for required_asset in (
+    'include("index.html")',
+    'include("style.css")',
+    'into("js")',
+    'into("assets")',
+    'into("songs_data")',
+    'into("samples")',
+    'into("audio_dataset")',
+    'include("guitar/calibrated_profile.json")',
+    'include("vocal/calibrated_profile.json")',
+    'dependsOn(syncWebAssets)',
+):
     if required_asset not in gradle_kts:
         errors.append(f"Missing '{required_asset}' in android/app/build.gradle.kts syncWebAssets")
 
@@ -2572,11 +4630,25 @@ kt_bridge_methods = set(re.findall(r'@JavascriptInterface\s+fun\s+([a-zA-Z0-9_]+
 missing_kt_methods = sorted(js_bridge_calls - kt_bridge_methods)
 if missing_kt_methods:
     errors.append(f"JS calls window.LearnMusicAndroid methods missing in AndroidJsBridge.kt: {missing_kt_methods}")
+if '"guitar"' not in js_bridge_kt:
+    errors.append("AndroidJsBridge.kt downloadDatasetZip missing 'guitar' instrument routing")
 if '"vocal"' not in js_bridge_kt:
     errors.append("AndroidJsBridge.kt downloadDatasetZip missing 'vocal' instrument routing")
-for main_voc_tok in ("/api/dataset/vocal/zip", "vocal_acoustic_dataset.zip"):
-    if main_voc_tok not in main_act_kt:
-        errors.append(f"MainActivity.kt missing vocal ZIP handling token '{main_voc_tok}'")
+for audio_bridge_fn in ("getAudioRoutingInfo", "ensureA2dpMediaMode"):
+    if audio_bridge_fn not in kt_bridge_methods:
+        errors.append(f"AndroidJsBridge.kt missing required @JavascriptInterface method '{audio_bridge_fn}'")
+if "AudioRouteMonitor" not in main_act_kt:
+    errors.append("MainActivity.kt must instantiate and manage AudioRouteMonitor")
+if "__learnMusicOnAudioRouteChange" not in main_act_kt:
+    errors.append("MainActivity.kt must dispatch route changes via window.__learnMusicOnAudioRouteChange")
+for main_zip_tok in ("/api/dataset/guitar/zip", "guitar_acoustic_dataset.zip", "/api/dataset/vocal/zip", "vocal_acoustic_dataset.zip"):
+    if main_zip_tok not in main_act_kt:
+        errors.append(f"MainActivity.kt missing ZIP handling token '{main_zip_tok}'")
+dl_block = main_act_kt.split("setDownloadListener")[1] if "setDownloadListener" in main_act_kt else main_act_kt
+if dl_block.find("/api/dataset/guitar/zip") > dl_block.find("/api/dataset/zip"):
+    errors.append("MainActivity.kt DownloadListener must match /api/dataset/guitar/zip BEFORE /api/dataset/zip")
+if dl_block.find("/api/dataset/vocal/zip") > dl_block.find("/api/dataset/zip"):
+    errors.append("MainActivity.kt DownloadListener must match /api/dataset/vocal/zip BEFORE /api/dataset/zip")
 
 kt_js_hooks = set(re.findall(r'window\.(__learnMusic[a-zA-Z0-9_]+)', main_act_kt))
 js_defined_hooks = set(re.findall(r'window\.(__learnMusic[a-zA-Z0-9_]+)\s*=', all_js_text))
@@ -2600,6 +4672,25 @@ for const_name, py_src, token in [
     ("Ukulele step 29 E-f3 G4", py_uku_cal, "uku_step_29_e_fret3_g4"),
     ("Ukulele step 30 G-f2 A4", py_uku_cal, "uku_step_30_g_fret2_a4"),
     ("Ukulele step 31 C-f4 E4", py_uku_cal, "uku_step_31_c_fret4_e4"),
+    ("Guitar calibrateGuitar", py_gtr_cal, "calibrateGuitar"),
+    ("Guitar strumWindowMs 145", py_gtr_cal, "145"),
+    ("Guitar pluckFlatnessGate 0.46", py_gtr_cal, "0.46"),
+    ("Guitar lowBandRatioGate 0.08", py_gtr_cal, "0.08"),
+    ("Guitar squeakLowBandRatioMin", py_gtr_cal, "squeakLowBandRatioMin"),
+    ("Guitar windowEdgeRatioGate 0.70", py_gtr_cal, "0.70"),
+    ("Guitar hpfHzStandard 58.0", py_gtr_cal, "58.0"),
+    ("Guitar hpfHzDropD 48.0", py_gtr_cal, "48.0"),
+    ("Guitar maxFreqHz 10500", py_gtr_cal, "10500"),
+    ("Guitar stringProfiles", py_gtr_cal, "stringProfiles"),
+    ("Guitar step 1 silence", py_gtr_cal, "gtr_step_01_silence"),
+    ("Guitar step 19 dyn soft", py_gtr_cal, "gtr_step_19_dyn_soft"),
+    ("Guitar step 20 dyn hard", py_gtr_cal, "gtr_step_20_dyn_hard"),
+    ("Guitar step 21 chuck/squeak", py_gtr_cal, "gtr_step_21_noise_mute_slide"),
+    ("Guitar step 32 E2-f5 A2", py_gtr_cal, "gtr_step_32_e2_fret5_a2"),
+    ("Guitar step 33 A2-f5 D3", py_gtr_cal, "gtr_step_33_a2_fret5_d3"),
+    ("Guitar step 34 D3-f5 G3", py_gtr_cal, "gtr_step_34_d3_fret5_g3"),
+    ("Guitar step 35 G3-f4 B3", py_gtr_cal, "gtr_step_35_g3_fret4_b3"),
+    ("Guitar step 36 B3-f5 E4", py_gtr_cal, "gtr_step_36_b3_fret5_e4"),
     ("Vocal calibrateVocal", py_voc_cal, "calibrateVocal"),
     ("Vocal voiceProfile", py_voc_cal, "voiceProfile"),
     ("Vocal recommendedTonicMidi", py_voc_cal, "recommendedTonicMidi"),
@@ -2622,21 +4713,44 @@ for midi_const in ("fun clamp61(", "36", "96"):
     if midi_const not in midi_kt:
         errors.append(f"Missing 61-key MIDI clamp invariant '{midi_const}' in MidiFileParser.kt")
 
-# 6. Multi-touch, mobile/safe-area responsive parity & Android vocal unit tests
+# 6. Multi-touch on all 4 docks, mobile/safe-area responsive parity & Android Guitar/Vocal unit tests
 if 'addEventListener("pointerdown"' not in kb_js:
     errors.append("Missing multi-touch pointerdown handler in js/engine/keyboard.js")
 if 'addEventListener("pointerdown"' not in fret_js:
     errors.append("Missing multi-touch pointerdown handler in js/ukulele/fretboard.js")
+if 'addEventListener("pointerdown"' not in gtr_fret_js:
+    errors.append("Missing multi-touch pointerdown handler in js/guitar/fretboard.js")
 if 'addEventListener("pointerdown"' not in swara_board_js:
     errors.append("Missing multi-touch pointerdown handler in js/vocal/swara_board.js")
+latency_modal_js = (app_dir / "js" / "audio" / "latency_modal.js").read_text(encoding="utf-8")
+if 'addEventListener("pointerdown"' not in latency_modal_js:
+    errors.append("Missing multi-touch pointerdown handler for tap pad in js/audio/latency_modal.js")
+index_html_src = (app_dir / "index.html").read_text(encoding="utf-8")
+if 'id="btnOpenAudioSync"' not in index_html_src or 'id="audioSyncModal"' not in index_html_src:
+    errors.append("Missing #btnOpenAudioSync or #audioSyncModal in index.html")
+header_slice = index_html_src.split("<header")[1].split("</header>")[0] if "<header" in index_html_src else ""
+if 'id="btnOpenAudioSync"' in header_slice or 'id="audioSyncModal"' in header_slice:
+    errors.append("#btnOpenAudioSync and #audioSyncModal must sit outside global .app-header")
+app_js_src = (app_dir / "js" / "app.js").read_text(encoding="utf-8")
+if "bindChordHelpEvents" not in app_js_src or 'addEventListener("pointermove"' not in app_js_src:
+    errors.append("Missing PointerEvent chord-help popover wiring in js/app.js")
+if "    handleNativeBack() {" not in app_js_src or "closeChordHelpPopover" not in app_js_src.split("    handleNativeBack() {")[1][:600]:
+    errors.append("Android handleNativeBack() in js/app.js must dismiss #chordHelpPopover")
 for css_rule in ("env(safe-area-inset-", "touch-action:", "@media (max-width: 900px)", "@media (max-height: 520px) and (orientation: landscape)"):
     if css_rule not in css_text:
         errors.append(f"Missing Android/mobile responsive CSS rule '{css_rule}' in style.css")
+if "enforcesGuitarDatasetAndSessionRecordingLifecycleAndIsolation" not in local_srv_test_kt:
+    errors.append("Missing Guitar dataset/session isolation unit test in LocalAppServerTest.kt")
 if "enforcesVocalDatasetAndSessionRecordingLifecycleAndIsolation" not in local_srv_test_kt:
     errors.append("Missing Vocal dataset/session isolation unit test in LocalAppServerTest.kt")
-for cal_test_fn in ("calibratesMaleAndFemaleVocalProfilesFromSyntheticWavs", "vocalCalibrationFailsCleanlyWithZeroWavs"):
+for cal_test_fn in (
+    "calibratesSteelStringGuitarFromRecordedWavs",
+    "guitarCalibrationFailsCleanlyWithZeroWavs",
+    "calibratesMaleAndFemaleVocalProfilesFromSyntheticWavs",
+    "vocalCalibrationFailsCleanlyWithZeroWavs",
+):
     if cal_test_fn not in cal_test_kt:
-        errors.append(f"Missing Vocal calibration unit test '{cal_test_fn}' in AcousticCalibratorTest.kt")
+        errors.append(f"Missing calibration unit test '{cal_test_fn}' in AcousticCalibratorTest.kt")
 
 if errors:
     for err in errors:

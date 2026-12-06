@@ -134,6 +134,7 @@ class LocalAppServerTest {
             "/api/songs" to "application/json",
             "/api/dataset/summary" to "application/json",
             "/api/dataset/ukulele/summary" to "application/json",
+            "/api/dataset/guitar/summary" to "application/json",
             "/api/dataset/vocal/summary" to "application/json",
             "/api/sessions/recordings" to "application/json"
         )
@@ -457,6 +458,150 @@ class LocalAppServerTest {
         assertEquals(206, ukuWavRangeCode)
         assertEquals(44, ukuWavRangeBytes.size)
         assertEquals("RIFF", String(ukuWavRangeBytes, 0, 4, Charsets.US_ASCII))
+    }
+
+    @Test
+    fun enforcesGuitarDatasetAndSessionRecordingLifecycleAndIsolation() {
+        val pianoWav = synthesizeMonoWavBytes(48000, 0.35, 60.0)
+        val ukuWav = synthesizeMonoWavBytes(48000, 0.35, 69.0)
+        val vocWav = synthesizeMonoWavBytes(48000, 0.35, 49.0)
+        val gtrSilWav = synthesizeMonoWavBytes(48000, 0.40, null)
+        val gtrE2Wav = synthesizeMonoWavBytes(48000, 0.45, 40.0)
+        val gtrA2Wav = synthesizeMonoWavBytes(48000, 0.45, 45.0)
+        val gtrB3Wav = synthesizeMonoWavBytes(48000, 0.45, 59.0)
+        val gtrE4Wav = synthesizeMonoWavBytes(48000, 0.45, 64.0)
+
+        // Seed 1 Piano, 1 Ukulele & 1 Vocal sample to verify strict 4-way isolation on guitar reset
+        val pReq = JSONObject()
+            .put("metadata", JSONObject().put("id", "step_09_c4").put("category", "anchor").put("filename", "step_09_c4.wav").put("expectedMidis", JSONArray(listOf(60))))
+            .put("audioBase64", Base64.getEncoder().encodeToString(pianoWav))
+        val uReq = JSONObject()
+            .put("metadata", JSONObject().put("id", "uku_step_05_open_a4").put("category", "open_strings").put("filename", "uku_step_05_open_a4.wav").put("expectedMidis", JSONArray(listOf(69))))
+            .put("audioBase64", Base64.getEncoder().encodeToString(ukuWav))
+        val vReq = JSONObject()
+            .put("metadata", JSONObject().put("id", "voc_step_02_range_rest").put("category", "voice_range").put("filename", "voc_step_02_range_rest.wav"))
+            .put("audioBase64", Base64.getEncoder().encodeToString(vocWav))
+        assertEquals(200, httpPost("/api/dataset/sample", pReq.toString().toByteArray()).first)
+        assertEquals(200, httpPost("/api/dataset/ukulele/sample", uReq.toString().toByteArray()).first)
+        assertEquals(200, httpPost("/api/dataset/vocal/sample", vReq.toString().toByteArray()).first)
+
+        // 1. Empty guitar recalibrate returns 400 and guitar profile returns 404
+        assertEquals(400, httpPost("/api/dataset/guitar/recalibrate", ByteArray(0)).first)
+        assertEquals(404, httpGet("/api/dataset/guitar/profile").first)
+
+        // 2. Save guitar samples (silence + open strings + same-pitch string pair)
+        val guitarUploads = listOf(
+            Triple("gtr_step_01_silence", "silence", Pair(gtrSilWav, emptyList<Int>())),
+            Triple("gtr_step_02_open_e2", "open_strings", Pair(gtrE2Wav, listOf(40))),
+            Triple("gtr_step_03_open_a2", "open_strings", Pair(gtrA2Wav, listOf(45))),
+            Triple("gtr_step_06_open_b3", "open_strings", Pair(gtrB3Wav, listOf(59))),
+            Triple("gtr_step_07_open_e4", "open_strings", Pair(gtrE4Wav, listOf(64))),
+            Triple("gtr_step_35_g3_fret4_b3", "string_positions", Pair(gtrB3Wav, listOf(59)))
+        )
+        for ((stepId, cat, wavAndMidis) in guitarUploads) {
+            val (wavBytes, midis) = wavAndMidis
+            val req = JSONObject()
+                .put(
+                    "metadata",
+                    JSONObject()
+                        .put("id", stepId)
+                        .put("category", cat)
+                        .put("filename", "$stepId.wav")
+                        .put("expectedMidis", JSONArray(midis))
+                )
+                .put("audioBase64", Base64.getEncoder().encodeToString(wavBytes))
+            val (saveCode, saveBody) = httpPost("/api/dataset/guitar/sample", req.toString().toByteArray())
+            assertEquals(200, saveCode)
+            val saveJson = JSONObject(saveBody.decodeToString())
+            assertTrue(saveJson.getBoolean("success"))
+            assertEquals("guitar", saveJson.getString("instrument"))
+            assertEquals("/audio_dataset/guitar/samples/$stepId.wav", saveJson.getJSONObject("sample").getString("audio_url"))
+        }
+
+        // 3. Verify Range 206 playback on /audio_dataset/guitar/samples/*
+        val (rangeCode, rangeMime, rangeBytes) = httpGet(
+            "/audio_dataset/guitar/samples/gtr_step_02_open_e2.wav",
+            rangeHeader = "bytes=0-43"
+        )
+        assertEquals(206, rangeCode)
+        assertTrue(rangeMime.contains("audio/wav"))
+        assertEquals(44, rangeBytes.size)
+        assertEquals("RIFF", String(rangeBytes, 0, 4, Charsets.US_ASCII))
+
+        // 4. Verify guitar ZIP contains manifest.json and recorded samples
+        val (zipCode, _, zipBytes) = httpGet("/api/dataset/guitar/zip")
+        assertEquals(200, zipCode)
+        val zipEntries = mutableSetOf<String>()
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                zipEntries.add(entry.name)
+            }
+        }
+        assertTrue(zipEntries.contains("manifest.json"))
+        assertTrue(zipEntries.contains("samples/gtr_step_01_silence.wav"))
+        assertTrue(zipEntries.contains("samples/gtr_step_02_open_e2.wav"))
+
+        // 5. Verify guitar on-device recalibration & GET /api/dataset/guitar/profile
+        val (recalCode, recalBody) = httpPost("/api/dataset/guitar/recalibrate", ByteArray(0))
+        assertEquals(200, recalCode)
+        val recalJson = JSONObject(recalBody.decodeToString())
+        assertTrue(recalJson.getBoolean("success"))
+        assertEquals("guitar", recalJson.getString("instrument"))
+        val gtrProfile = recalJson.getJSONObject("profile")
+        assertTrue(gtrProfile.getBoolean("calibrated"))
+        assertEquals("guitar", gtrProfile.getJSONObject("instrument").getString("type"))
+        assertEquals(42, gtrProfile.getJSONObject("templates").length())
+        assertEquals(5, gtrProfile.getJSONObject("stringProfiles").length())
+
+        val (profCode, _, profBody) = httpGet("/api/dataset/guitar/profile")
+        assertEquals(200, profCode)
+        assertTrue(JSONObject(profBody.decodeToString()).getBoolean("calibrated"))
+
+        // 6. Reset guitar dataset -> Guitar cleared (incl. profile 404) while Piano, Ukulele & Vocal remain intact!
+        val (resetCode, resetBody) = httpPost("/api/dataset/guitar/reset", ByteArray(0))
+        assertEquals(200, resetCode)
+        assertEquals("guitar", JSONObject(resetBody.decodeToString()).getString("instrument"))
+        assertEquals(404, httpGet("/api/dataset/guitar/profile").first)
+        assertEquals(0, JSONObject(httpGet("/api/dataset/guitar/summary").third.decodeToString()).getInt("wav_file_count"))
+        assertEquals(1, JSONObject(httpGet("/api/dataset/summary").third.decodeToString()).getInt("wav_file_count"))
+        assertEquals(1, JSONObject(httpGet("/api/dataset/ukulele/summary").third.decodeToString()).getInt("wav_file_count"))
+        assertEquals(1, JSONObject(httpGet("/api/dataset/vocal/summary").third.decodeToString()).getInt("wav_file_count"))
+
+        // 7. Verify /api/sessions/recording/* lifecycle & Range 206 for guitar
+        val (gtrAudioCode, gtrAudioBody) = httpPost(
+            "/api/sessions/recording/audio?instrument=guitar&sessionId=gtr_l1_1_p1",
+            gtrE2Wav,
+            "audio/wav"
+        )
+        assertEquals(200, gtrAudioCode)
+        assertEquals("/session_recordings/guitar/gtr_l1_1_p1.wav", JSONObject(gtrAudioBody.decodeToString()).getString("audio_url"))
+
+        val gtrMeta = JSONObject()
+            .put("instrument", "guitar")
+            .put("sessionType", "lesson_part")
+            .put("sessionId", "gtr_l1_1_p1")
+            .put("pieceTitle", "Six Strings Awake")
+            .put("playback", JSONObject().put("mode", "flow").put("bpm", 72))
+            .put("accuracyBreakdown", JSONObject().put("accuracy", 98.0).put("perfectCount", 16).put("totalActiveNotes", 16))
+        val (gtrMetaCode, gtrMetaBody) = httpPost("/api/sessions/recording/meta", gtrMeta.toString().toByteArray())
+        assertEquals(200, gtrMetaCode)
+        assertEquals("guitar", JSONObject(gtrMetaBody.decodeToString()).getJSONObject("entry").getString("instrument"))
+
+        val (gtrListCode, _, gtrListBody) = httpGet("/api/sessions/recordings?instrument=guitar")
+        assertEquals(200, gtrListCode)
+        val gtrListJson = JSONObject(gtrListBody.decodeToString())
+        assertEquals(1, gtrListJson.getInt("total_recordings"))
+        assertEquals("gtr_l1_1_p1", gtrListJson.getJSONArray("recordings").getJSONObject(0).getString("sessionId"))
+
+        val (gtrMetaGetCode, _, gtrMetaGetBody) = httpGet("/api/sessions/recordings/guitar/gtr_l1_1_p1.json")
+        assertEquals(200, gtrMetaGetCode)
+        assertEquals("guitar", JSONObject(gtrMetaGetBody.decodeToString()).getString("instrument"))
+
+        val (gtrWavRangeCode, _, gtrWavRangeBytes) = httpGet("/session_recordings/guitar/gtr_l1_1_p1.wav", rangeHeader = "bytes=0-43")
+        assertEquals(206, gtrWavRangeCode)
+        assertEquals(44, gtrWavRangeBytes.size)
+        assertEquals("RIFF", String(gtrWavRangeBytes, 0, 4, Charsets.US_ASCII))
     }
 
     @Test

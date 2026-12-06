@@ -1352,7 +1352,8 @@ class UkuleleDetectorPy:
             frame_accepted = sorted(frame_accepted[: self.max_voices], key=lambda x: x["midi"])
 
         win_rms_jump = win_rms - self.prev_win_rms
-        is_attack = win_rms_jump > max(0.005, self.prev_win_rms * 0.30) or spectral_flux > max(12.0, self.prev_flux * 1.55)
+        is_rms_attack = win_rms_jump > max(0.005, self.prev_win_rms * 0.30)
+        is_attack = is_rms_attack or spectral_flux > max(12.0, self.prev_flux * 1.55)
         is_still_rising = self.prev_win_rms > 1e-6 and win_rms > self.prev_win_rms * 1.12
         frame_ki_set = {x["ki"] for x in frame_accepted}
         frame_midi_set = {x["midi"] for x in frame_accepted}
@@ -1382,6 +1383,7 @@ class UkuleleDetectorPy:
             key_jump = act > max(4.5, prev_e * 1.75)
             h1_now = curr_h1[ki]
             h1_ref = min(self.prev_key_h1[ki], self.prev2_key_h1[ki])
+            h1_max_prev = max(self.prev_key_h1[ki], self.prev2_key_h1[ki])
             h1_jump = h1_now > max(3.0, h1_ref * 1.28)
             self.prev_key_energy[ki] = act
             self.streak_frames[ki] = min(250, self.streak_frames[ki] + 1)
@@ -1390,7 +1392,7 @@ class UkuleleDetectorPy:
             elif h1_jump:
                 self.key_h1_jumped[ki] = True
 
-            if item["is_exp"] and (is_attack or key_jump):
+            if item["is_exp"] and (is_rms_attack or (key_jump and h1_jump)):
                 min_f = 1
             elif bypass_strum and exp_set is not None and not item["is_exp"]:
                 min_f = 4
@@ -1409,11 +1411,18 @@ class UkuleleDetectorPy:
                 and win_rms < self.prev_win_rms * 0.98
             )
             is_decaying_reentry = (
-                not item["is_exp"]
-                and m >= 60
+                m >= 60
                 and not self.key_h1_jumped[ki]
-                and not is_attack
-                and win_rms <= self.prev_win_rms * 1.04
+                and (
+                    ((not is_rms_attack) and (not self.strum_active) and win_rms <= self.prev_win_rms * 1.02)
+                    if item["is_exp"]
+                    else ((not is_attack) and win_rms <= self.prev_win_rms * 1.04)
+                )
+            )
+            strong_string_reattack = (
+                act > max(12.0, prev_e * 2.4)
+                and h1_now > max(10.0, h1_max_prev * 1.85)
+                and (self.strum_active or is_still_rising or win_rms >= self.prev_win_rms * 0.96)
             )
 
             was_held = self.active_hold_frames[ki] > 0
@@ -1421,7 +1430,7 @@ class UkuleleDetectorPy:
 
             is_new = False
             if (not is_beating_or_decaying_oct) and (not is_decaying_reentry) and (now_ms - self.last_trigger_ms[ki] > 90.0):
-                if (not was_held) or (is_attack and key_jump):
+                if (not was_held) or (is_attack and key_jump) or strong_string_reattack:
                     is_new = True
                     self.last_trigger_ms[ki] = now_ms
 

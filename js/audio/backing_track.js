@@ -1359,28 +1359,31 @@ export class BackingTrackEngine {
         const sc = this.subCount;
 
         if (seg.isLeadIn) {
-            // Supportive preparatory count-in pulse & bass tonic
+            // Supportive preparatory count-in pulse & bass tonic strictly on primary beats (works for 2/4, 3/4, 4/4, 6/8, 3/8)
+            const subsPerBeat = Math.max(1, Math.round(sc / Math.max(1, this.beatsPerMeasure)));
+            const isBeat = (sub % subsPerBeat) === 0;
             if (sub === 0) {
                 this._triggerBassNote(this._resolveBassMidi(chord.bassPc), t0, subDurAudio * Math.min(sc, 3), 0.24 * scale);
-                this._triggerFeltKick(t0, 0.13);
+                this._triggerFeltKick(t0, 0.15);
             }
-            const isBeat = this.isCompoundEighth ? (sub === 0 || sub === 3) : (sc >= 6 && this.timeSignature[1] === 4 ? sub % 2 === 0 : true);
             if (isBeat) {
-                this._triggerBrush(t0, 0.045, sub === 0 ? 0.065 : 0.042, 0.15);
+                this._triggerBrush(t0, 0.045, sub === 0 ? 0.068 : 0.044, 0.15);
             }
             return;
         }
 
         // Style-specific bass, percussion & harmonic motion
         if (this.style === "waltz_chamber") {
-            // 3/8 (sc=3) or 3/4 (sc=6): graceful "oom - pah - pah" conservatory chamber pulse
+            // 3/8 (sc=3) or 3/4 (sc=6): graceful "ONE - two - three" conservatory chamber pulse grounded on Beat 1
             const beatStep = sc === 6 ? 2 : 1;
             if (sub === 0) {
-                this._triggerBassNote(this._resolveBassMidi(chord.bassPc), t0, subDurAudio * beatStep * 1.35, 0.28 * scale);
+                this._triggerBassNote(this._resolveBassMidi(chord.bassPc), t0, subDurAudio * beatStep * 1.35, 0.30 * scale);
+                this._triggerFeltKick(t0, 0.13 * scale);
+                this._triggerBrush(t0, 0.042, 0.044 * scale, 0.0);
             } else if (sub === beatStep || sub === beatStep * 2) {
                 const voiced = this._voiceChordMidis(chord);
                 const upperMidi = voiced[sub === beatStep ? Math.min(1, voiced.length - 1) : voiced.length - 1] + 12;
-                this._triggerArpPluck(Math.min(79, upperMidi), t0, subDurAudio * beatStep * 0.75, 0.085 * scale, sub === beatStep ? -0.24 : 0.24);
+                this._triggerArpPluck(Math.min(79, upperMidi), t0, subDurAudio * beatStep * 0.75, 0.072 * scale, sub === beatStep ? -0.24 : 0.24);
                 this._triggerBrush(t0, 0.035, 0.028 * scale, 0.2);
             }
             return;
@@ -1435,34 +1438,40 @@ export class BackingTrackEngine {
 
         if (this.style === "cinematic_pulse") {
             const halfSub = Math.floor(sc / 2);
+            const isBeat = sc >= 4 ? (sub % 2 === 0) : true;
             if (sub === 0) {
                 this._triggerBassNote(this._resolveBassMidi(chord.bassPc), t0, subDurAudio * Math.max(2, halfSub), 0.32 * scale);
-                this._triggerFeltKick(t0, 0.20 * scale);
+                this._triggerFeltKick(t0, 0.21 * scale);
             } else if (halfSub >= 2 && sub === halfSub) {
                 this._triggerBassNote(this._resolveBassMidi(chord.bassPc), t0, subDurAudio * Math.max(2, sc - halfSub), 0.25 * scale);
-                this._triggerFeltKick(t0, 0.14 * scale);
+                this._triggerFeltKick(t0, 0.15 * scale);
             }
-            // Steady muted felt-mallet harmonic ostinato across every subdivision
+            if (isBeat) {
+                this._triggerBrush(t0, 0.04, (sub === 0 ? 0.050 : 0.036) * scale, 0.12);
+            }
+            // Beat-anchored muted felt-mallet harmonic ostinato (strong on beats, subtle on off-beat subdivisions)
             const voiced = this._voiceChordMidis(chord);
-            const ostinatoMidi = voiced[sub % voiced.length] + (sub % 2 === 1 ? 12 : 0);
-            this._triggerArpPluck(Math.min(78, ostinatoMidi), t0, subDurAudio * 0.9, (sub % 2 === 0 ? 0.09 : 0.065) * scale, (sub % 2 === 0) ? -0.28 : 0.28);
+            const ostinatoMidi = voiced[sub % voiced.length] + (isBeat ? 0 : 12);
+            this._triggerArpPluck(Math.min(78, ostinatoMidi), t0, subDurAudio * 0.9, (isBeat ? 0.092 : 0.040) * scale, isBeat ? -0.24 : 0.24);
             return;
         }
 
         if (this.style === "warm_pad") {
             const halfSub = Math.floor(sc / 2);
+            const isBeat = sc >= 4 ? (sub % 2 === 0) : true;
             if (sub === 0) {
-                this._triggerBassNote(this._resolveBassMidi(chord.bassPc), t0, subDurAudio * Math.max(2, halfSub), 0.28 * scale);
-                this._triggerFeltKick(t0, 0.14 * scale);
-            } else if (sc >= 6 && sub === halfSub) {
-                this._triggerBassNote(this._resolveBassMidi(chord.fifthPc), t0, subDurAudio * Math.max(2, sc - halfSub), 0.20 * scale);
-            }
-            if (sub % 2 === 0) {
-                this._triggerBrush(t0, 0.04, 0.032 * scale, 0.18);
-            }
-            if (sub === 2 && sc >= 4) {
+                this._triggerBassNote(this._resolveBassMidi(chord.bassPc), t0, subDurAudio * Math.max(2, halfSub), 0.29 * scale);
+                this._triggerFeltKick(t0, 0.16 * scale);
                 const voiced = this._voiceChordMidis(chord);
-                this._triggerArpPluck(voiced[voiced.length - 1] + 12, t0, subDurAudio * 2.0, 0.065 * scale, 0.22);
+                this._triggerArpPluck(Math.min(79, voiced[voiced.length - 1] + 12), t0, subDurAudio * 2.2, 0.068 * scale, -0.20);
+            } else if (sc >= 6 && sub === halfSub) {
+                this._triggerBassNote(this._resolveBassMidi(chord.fifthPc), t0, subDurAudio * Math.max(2, sc - halfSub), 0.21 * scale);
+                this._triggerFeltKick(t0, 0.10 * scale);
+                const voiced = this._voiceChordMidis(chord);
+                this._triggerArpPluck(Math.min(79, voiced[Math.min(1, voiced.length - 1)] + 12), t0, subDurAudio * 1.8, 0.048 * scale, 0.20);
+            }
+            if (isBeat) {
+                this._triggerBrush(t0, 0.042, (sub === 0 ? 0.056 : 0.036) * scale, 0.15);
             }
             return;
         }
@@ -1475,9 +1484,9 @@ export class BackingTrackEngine {
                 this._triggerFeltKick(t0, 0.18 * scale);
             } else if (sub === 3) {
                 this._triggerBassNote(this._resolveBassMidi(chord.fifthPc), t0, subDurAudio * 2.75, 0.22 * scale);
-                this._triggerBrush(t0, 0.075, 0.068 * scale, -0.12); // soft warm cross-stick / brush backbeat
+                this._triggerBrush(t0, 0.075, 0.062 * scale, -0.12); // soft warm cross-stick / brush backbeat
             }
-            this._triggerBrush(t0, 0.038, (sub === 0 || sub === 3 ? 0.045 : 0.028) * scale, 0.22);
+            this._triggerBrush(t0, 0.038, (sub === 0 ? 0.054 : (sub === 3 ? 0.046 : 0.024)) * scale, 0.22);
 
             // Tender 6/8 rolling stereo arpeggio cradle (0 -> 1 -> 2 -> 3 -> 2 -> 1)
             const voiced = this._voiceChordMidis(chord);
@@ -1491,35 +1500,38 @@ export class BackingTrackEngine {
             ];
             const arpMidi = arpLadder[sub % arpLadder.length];
             const pan = (sub % 2 === 0) ? -0.25 : 0.25;
-            this._triggerArpPluck(arpMidi, t0, subDurAudio * 1.35, 0.078 * scale, pan);
+            const arpGain = (sub === 0 || sub === 3) ? 0.082 : 0.054;
+            this._triggerArpPluck(arpMidi, t0, subDurAudio * 1.35, arpGain * scale, pan);
         } else {
-            // 4/4 & 2/4 Studio Pop Groove (e.g. Yousician Groove: G - A - Bm - G)
+            // 4/4 & 2/4 Studio Pop Groove — squarely beat-anchored on 1, 2, 3, 4 (zero off-beat perceptual inversion!)
             const halfSub = Math.floor(sc / 2);
+            const isBeat = sc >= 4 ? (sub % 2 === 0) : true;
             if (sub === 0) {
                 this._triggerBassNote(this._resolveBassMidi(chord.bassPc), t0, subDurAudio * 2.6, 0.31 * scale);
-                this._triggerFeltKick(t0, 0.20 * scale);
-            } else if (sc >= 8 && sub === 3) {
-                // Subtle studio pop bass anticipation on 2&
-                this._triggerBassNote(this._resolveBassMidi(chord.bassPc), t0, subDurAudio * 0.9, 0.18 * scale);
+                this._triggerFeltKick(t0, 0.22 * scale);
             } else if (sc >= 4 && sub === halfSub) {
-                this._triggerBassNote(this._resolveBassMidi(chord.fifthPc), t0, subDurAudio * 1.8, 0.25 * scale);
-                this._triggerFeltKick(t0, 0.17 * scale);
+                this._triggerBassNote(this._resolveBassMidi(chord.fifthPc), t0, subDurAudio * 1.9, 0.25 * scale);
+                this._triggerFeltKick(t0, 0.18 * scale);
             } else if (sc >= 8 && sub === 6) {
                 this._triggerBassNote(this._resolveBassMidi(chord.rootPc), t0, subDurAudio * 1.6, 0.20 * scale);
             }
 
-            // Warm brushed snare/rim backbeat on Beats 2 & 4
-            if ((sc >= 8 && (sub === 2 || sub === 6)) || (sc === 4 && sub === 2)) {
-                this._triggerBrush(t0, 0.075, 0.072 * scale, -0.10);
+            // Balanced on-beat percussion: grounded downbeat/mid-bar brush on 1 & 3, warm snare/rim on 2 & 4, whisper subdivision on "&"
+            if (sub === 0 || (sc >= 8 && sub === halfSub)) {
+                this._triggerBrush(t0, 0.048, (sub === 0 ? 0.058 : 0.050) * scale, 0.08);
+            } else if ((sc >= 8 && (sub === 2 || sub === 6)) || (sc === 4 && sub === 2)) {
+                this._triggerBrush(t0, 0.068, 0.058 * scale, -0.10);
             } else {
-                this._triggerBrush(t0, 0.035, (sub % 2 === 0 ? 0.042 : 0.026) * scale, 0.22);
+                this._triggerBrush(t0, 0.028, 0.018 * scale, 0.22);
             }
 
-            // Delicate stereo acoustic arpeggio shimmer
-            if (sub % 2 === 1 || sub === 2) {
+            // On-beat stereo acoustic harmonic shimmer (beats 1, 2, 3, 4 — NEVER stronger on off-beats than beats!)
+            if (isBeat) {
                 const voiced = this._voiceChordMidis(chord);
-                const pick = voiced[sub % voiced.length] + (sub >= halfSub ? 12 : 0);
-                this._triggerArpPluck(Math.min(79, pick), t0, subDurAudio * 1.2, 0.072 * scale, (sub % 2 === 0) ? -0.26 : 0.26);
+                const beatIdx = sc >= 4 ? Math.floor(sub / 2) : sub;
+                const pick = voiced[beatIdx % voiced.length] + (beatIdx >= 2 ? 12 : 0);
+                const arpGain = (sub === 0 ? 0.078 : (sub === halfSub ? 0.068 : 0.052)) * scale;
+                this._triggerArpPluck(Math.min(79, pick), t0, subDurAudio * 1.35, arpGain, (beatIdx % 2 === 0) ? -0.24 : 0.24);
             }
         }
     }
@@ -1582,11 +1594,11 @@ export class BackingTrackEngine {
         const endTime = t0 + 0.16;
 
         osc.type = "sine";
-        this._setParam(osc.frequency, 112, t0);
-        this._expRamp(osc.frequency, 44, t0 + 0.075);
+        this._setParam(osc.frequency, 120, t0);
+        this._expRamp(osc.frequency, 45, t0 + 0.075);
 
         this._setParam(gain.gain, 0.0001, t0);
-        this._linRamp(gain.gain, gainLevel, t0 + 0.005);
+        this._linRamp(gain.gain, gainLevel, t0 + 0.004);
         this._expRamp(gain.gain, 0.0001, t0 + 0.14);
 
         osc.connect(gain);
@@ -1595,8 +1607,23 @@ export class BackingTrackEngine {
         osc.start(t0);
         osc.stop(endTime);
 
+        // Warm felt beater body click (235 -> 92 Hz) so Beats 1 & 3 remain clearly audible on small laptop/phone speakers too
+        const beaterOsc = this.ctx.createOscillator();
+        const beaterGain = this.ctx.createGain();
+        beaterOsc.type = "triangle";
+        this._setParam(beaterOsc.frequency, 235, t0);
+        this._expRamp(beaterOsc.frequency, 92, t0 + 0.028);
+        this._setParam(beaterGain.gain, 0.0001, t0);
+        this._linRamp(beaterGain.gain, gainLevel * 0.36, t0 + 0.003);
+        this._expRamp(beaterGain.gain, 0.0001, t0 + 0.042);
+
+        beaterOsc.connect(beaterGain);
+        beaterGain.connect(dest);
+        beaterOsc.start(t0);
+        beaterOsc.stop(t0 + 0.055);
+
         this.stats.rhythmTriggers++;
-        this._registerActiveRecord(gain, [osc], endTime);
+        this._registerActiveRecord(gain, [osc, beaterOsc], endTime);
     }
 
     _getNoiseBuffer() {

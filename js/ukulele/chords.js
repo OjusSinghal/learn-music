@@ -710,7 +710,9 @@ export function chordToTabNotes(symbol, time, duration, options = {}) {
     const shape = typeof symbol === "string" ? lookupUkuleleChord(symbol) : symbol;
     if (!shape) return [];
 
-    const strumDir = options.strumDir === "up" ? "up" : "down";
+    const strumDirection = (options.strumDirection || options.strumDir) === "up" ? "up" : "down";
+    const strumDir = strumDirection;
+    const playStyle = options.playStyle || "strum";
     const lane = options.lane || "chords";
     const hand = options.hand || (lane === "melody" ? "right" : "left");
     const clef = hand === "left" ? "bass" : "treble";
@@ -751,12 +753,312 @@ export function chordToTabNotes(symbol, time, duration, options = {}) {
             hand,
             clef,
             chordSymbol,
+            playStyle,
+            strumDirection,
             strumDir,
-            isChordNote: true,
+            isChordNote: options.isChordNote !== undefined ? Boolean(options.isChordNote) : true,
             chordGroupId,
             isUnisonDouble
         });
     }
 
     return notes;
+}
+
+const UKULELE_QUALITY_LABELS = {
+    maj: "Major",
+    min: "Minor",
+    "7": "Dominant 7th",
+    maj7: "Major 7th",
+    m7: "Minor 7th",
+    sus4: "Suspended 4th",
+    sus2: "Suspended 2nd",
+    "7sus4": "7th Suspended 4th",
+    dim: "Diminished",
+    dim7: "Diminished 7th",
+    aug: "Augmented",
+    add9: "Add 9",
+    "5": "Power Chord",
+    "6": "Major 6th",
+    m6: "Minor 6th",
+    m7b5: "Half-Diminished (m7♭5)",
+    "9": "Dominant 9th"
+};
+
+const UKULELE_GCEA_NUMBERS = [4, 3, 2, 1]; // 0=G(4th), 1=C(3rd), 2=E(2nd), 3=A(1st)
+const UKULELE_GCEA_FULL_NAMES = ["G4", "C4", "E4", "A4"];
+
+function _ordinalFret(fret) {
+    const n = Math.round(Number(fret) || 0);
+    if (n === 1) return "1st";
+    if (n === 2) return "2nd";
+    if (n === 3) return "3rd";
+    return `${n}th`;
+}
+
+function _formatUkuleleDisplayName(symbol, quality) {
+    const clean = String(symbol || "C").trim();
+    const m = clean.match(/^([A-G][#b♯♭]?)(.*?)(?:\/([A-G][#b♯♭]?))?$/);
+    const root = m ? m[1].replace("#", "♯").replace("b", "♭") : clean;
+    const bass = m && m[3] ? m[3].replace("#", "♯").replace("b", "♭") : null;
+    const qLabel = UKULELE_QUALITY_LABELS[quality] || "Chord";
+    return bass ? `${root} ${qLabel} (${bass} bass)` : `${root} ${qLabel}`;
+}
+
+function _resolveUkuleleBarreSpan(rawBarre, fretsGCEA, fingersGCEA) {
+    if (!rawBarre || !Number.isInteger(rawBarre.fret) || rawBarre.fret <= 0) return null;
+    const bFret = rawBarre.fret;
+    const bFinger = Number.isInteger(rawBarre.finger) && rawBarre.finger >= 1 ? rawBarre.finger : 1;
+    let fromString = Number.isInteger(rawBarre.fromString) ? rawBarre.fromString : -1;
+    let toString = Number.isInteger(rawBarre.toString) ? rawBarre.toString : -1;
+
+    if (fromString < 0 || toString < 0) {
+        const matched = [];
+        for (let i = 0; i < 4; i++) {
+            if (fretsGCEA[i] === bFret && fingersGCEA[i] === bFinger) {
+                matched.push(i);
+            }
+        }
+        if (matched.length < 2) return null;
+        fromString = matched[0];
+        toString = matched[matched.length - 1];
+    }
+
+    return {
+        fret: bFret,
+        finger: bFinger,
+        fromString,
+        toString,
+        fromTabString: gceaIndexToTabString(fromString),
+        toTabString: gceaIndexToTabString(toString)
+    };
+}
+
+/**
+ * Returns structured diagram, fingering, plain-English placement steps, and down/up strum guidance
+ * for the paused Chord How-To Popover on Ukulele.
+ *
+ * Purely additive helper — never alters existing chord voicings.
+ */
+export function getUkuleleChordGuide(chordSymbol, strumDirection = "down", fallbackNotes = null) {
+    const dir = strumDirection === "up" ? "up" : "down";
+    const resolvedSymbol = (typeof chordSymbol === "string" && chordSymbol.trim())
+        ? chordSymbol.trim()
+        : (Array.isArray(fallbackNotes) && fallbackNotes.find((n) => n && n.chordSymbol)?.chordSymbol) || "C";
+
+    const baseShape = lookupUkuleleChord(resolvedSymbol);
+    let fretsGCEA = baseShape.fretsGCEA.slice(0, 4);
+    let fingersGCEA = baseShape.fingersGCEA.slice(0, 4);
+    let rawBarre = baseShape.barre || null;
+    let difficulty = baseShape.difficulty || 2;
+
+    // If caller supplied notes representing an alternate/movable voicing for this chord, honor those exact frets
+    const validFallback = Array.isArray(fallbackNotes)
+        ? fallbackNotes.filter((n) => n && Number.isInteger(n.string) && n.string >= 0 && n.string <= 3 && Number.isInteger(n.fret) && n.fret >= 0)
+        : [];
+    let activeTabStrings = [0, 1, 2, 3];
+
+    if (validFallback.length >= 2) {
+        const byTab = new Map();
+        for (let i = 0; i < validFallback.length; i++) {
+            const n = validFallback[i];
+            if (!byTab.has(n.string)) byTab.set(n.string, n);
+        }
+        activeTabStrings = Array.from(byTab.keys()).sort((a, b) => a - b);
+
+        let differsFromCanonical = false;
+        for (const [tabStr, n] of byTab.entries()) {
+            const gIdx = tabStringToGceaIndex(tabStr);
+            if (fretsGCEA[gIdx] !== n.fret) {
+                differsFromCanonical = true;
+                break;
+            }
+        }
+        if (differsFromCanonical) {
+            const customFrets = [-1, -1, -1, -1];
+            const customFingers = [-1, -1, -1, -1];
+            let hasExplicitFingers = true;
+            for (const [tabStr, n] of byTab.entries()) {
+                const gIdx = tabStringToGceaIndex(tabStr);
+                customFrets[gIdx] = n.fret;
+                if (n.fret === 0) {
+                    customFingers[gIdx] = 0;
+                } else if (Number.isInteger(n.finger) && n.finger >= 1 && n.finger <= 4) {
+                    customFingers[gIdx] = n.finger;
+                } else {
+                    hasExplicitFingers = false;
+                }
+            }
+            // Keep any unspecified string open/canonical if partial strum, or mark fretted cleanly
+            for (let i = 0; i < 4; i++) {
+                if (customFrets[i] === -1) {
+                    customFrets[i] = 0;
+                    customFingers[i] = 0;
+                }
+            }
+            fretsGCEA = customFrets;
+            const inferred = assignChordFingers(fretsGCEA);
+            fingersGCEA = hasExplicitFingers ? customFingers : inferred.fingers;
+            rawBarre = inferred.barre;
+        }
+    }
+
+    const fretsTab = gceaToTabOrder(fretsGCEA);
+    const fingersTab = gceaToTabOrder(fingersGCEA);
+    const barre = _resolveUkuleleBarreSpan(rawBarre, fretsGCEA, fingersGCEA);
+
+    const posFrets = fretsGCEA.filter((f) => f > 0);
+    const minPos = posFrets.length > 0 ? Math.min(...posFrets) : 0;
+    const maxPos = posFrets.length > 0 ? Math.max(...posFrets) : 0;
+    const baseFret = maxPos > 4 ? minPos : 1;
+
+    const openStrings = [];
+    const mutedStrings = [];
+    const activeStrings = [];
+    for (let i = 0; i < 4; i++) {
+        if (fretsGCEA[i] < 0) mutedStrings.push(i);
+        else {
+            if (fretsGCEA[i] === 0) openStrings.push(i);
+            activeStrings.push(i);
+        }
+    }
+
+    const fingerPlacements = [];
+    const fingerSteps = [];
+    const coveredByBarre = new Set();
+
+    if (barre) {
+        const bStyle = getUkuleleFingerStyle(barre.finger);
+        const spanStrings = [];
+        for (let i = barre.fromString; i <= barre.toString; i++) {
+            spanStrings.push(GCEA_STRING_NAMES[i]);
+            if (fretsGCEA[i] === barre.fret && fingersGCEA[i] === barre.finger) {
+                coveredByBarre.add(i);
+            }
+        }
+        const spanLabel = (barre.fromString === 0 && barre.toString === 3)
+            ? "all 4 strings (G–C–E–A)"
+            : `${spanStrings.join(" & ")} strings`;
+        const barreText = `Barre the ${_ordinalFret(barre.fret)} fret across ${spanLabel} with ${bStyle.name} (${barre.finger}).`;
+        fingerSteps.push(barreText);
+        fingerPlacements.push({
+            finger: barre.finger,
+            fingerName: bStyle.name,
+            fingerColor: bStyle.primary,
+            stringName: spanStrings.join("–"),
+            stringNumber: null,
+            fret: barre.fret,
+            isBarre: true,
+            text: barreText
+        });
+    }
+
+    const individual = [];
+    for (let i = 0; i < 4; i++) {
+        if (fretsGCEA[i] > 0 && !coveredByBarre.has(i)) {
+            const f = Math.max(1, Math.min(4, fingersGCEA[i] || 1));
+            const fStyle = getUkuleleFingerStyle(f);
+            const strName = GCEA_STRING_NAMES[i];
+            const strNum = UKULELE_GCEA_NUMBERS[i];
+            const text = `${fStyle.name} (${f}): ${_ordinalFret(fretsGCEA[i])} fret on the ${strName} string (${_ordinalFret(strNum)} string).`;
+            individual.push({
+                finger: f,
+                fingerName: fStyle.name,
+                fingerColor: fStyle.primary,
+                stringName: strName,
+                stringNumber: strNum,
+                fret: fretsGCEA[i],
+                gceaIndex: i,
+                isBarre: false,
+                text
+            });
+        }
+    }
+    individual.sort((a, b) => a.finger - b.finger || a.fret - b.fret || a.gceaIndex - b.gceaIndex);
+    for (let i = 0; i < individual.length; i++) {
+        fingerPlacements.push(individual[i]);
+        fingerSteps.push(individual[i].text);
+    }
+
+    if (fingerSteps.length === 0) {
+        fingerSteps.push("No fretting fingers needed — let all 4 strings (G, C, E, A) ring open.");
+    }
+
+    const openNames = openStrings.map((i) => GCEA_STRING_NAMES[i]);
+    const openSummary = openNames.length === 4
+        ? "All 4 strings ring open (G, C, E, A)."
+        : (openNames.length > 0
+            ? `Open strings: ${openNames.join(", ")} ring open.`
+            : "Closed shape — all 4 strings are fretted.");
+
+    const strumLabel = dir === "up" ? "Up Strum" : "Down Strum";
+    const strumArrow = dir === "up" ? "↑" : "↓";
+    const strumSweepText = dir === "up"
+        ? "↑ Sweep treble → bass (A → E → C → G) with a relaxed upward brush."
+        : "↓ Sweep bass → treble (G → C → E → A) smoothly toward the floor.";
+
+    let tip;
+    if (barre) {
+        tip = `Lay your index finger flat just behind fret ${barre.fret} and press with thumb counter-pressure behind the neck.`;
+    } else if (dir === "up") {
+        tip = "Keep your wrist loose and lightly brush upward from the A string across to G with the pad or nail of your index finger.";
+    } else if (openNames.length > 0) {
+        tip = "Arch your fingertips upright just behind the fret wires so neighboring open strings ring cleanly without buzzing.";
+    } else {
+        tip = "Keep fingertips close to the fret wires and strum smoothly across all four nylon strings.";
+    }
+
+    const shapeForNotes = {
+        ...baseShape,
+        symbol: resolvedSymbol,
+        fretsGCEA,
+        fingersGCEA,
+        fretsTab,
+        fingersTab
+    };
+    const notes = chordToTabNotes(shapeForNotes, 0, 0.85, {
+        strumDirection: dir,
+        playStyle: "strum",
+        chordSymbol: resolvedSymbol,
+        strings: activeTabStrings.length >= 2 ? activeTabStrings : undefined
+    });
+
+    const quality = baseShape.quality || "maj";
+    return {
+        instrument: "ukulele",
+        symbol: resolvedSymbol,
+        displayName: _formatUkuleleDisplayName(resolvedSymbol, quality),
+        quality,
+        qualityLabel: UKULELE_QUALITY_LABELS[quality] || "Chord",
+        difficulty,
+        baseFret,
+        frets: fretsGCEA,
+        fingers: fingersGCEA,
+        fretsTab,
+        fingersTab,
+        stringNames: GCEA_STRING_NAMES.slice(),
+        fullStringNames: UKULELE_GCEA_FULL_NAMES.slice(),
+        barre,
+        mutedStrings,
+        openStrings,
+        activeStrings,
+        activeTabStrings,
+        strumDirection: dir,
+        strumLabel,
+        strumArrow,
+        strumSweepText,
+        fingerSteps,
+        fingerPlacements,
+        openSummary,
+        muteSummary: "",
+        tip,
+        notes
+    };
+}
+
+/**
+ * Alias matching engine/popup naming convenience: `describeUkuleleChordHowTo(chordSymbol, fallbackNotes, strumDirection)`.
+ */
+export function describeUkuleleChordHowTo(chordSymbol, fallbackNotes = null, strumDirection = "down") {
+    return getUkuleleChordGuide(chordSymbol, strumDirection, fallbackNotes);
 }

@@ -280,6 +280,11 @@ const FALLBACK_CSS = `
 .uku-open-cell.is-target .uku-fret-marker,
 .uku-open-cell.is-active .uku-fret-marker,
 .uku-open-cell.hit-correct .uku-fret-marker,
+.uku-open-cell.hit-perfect .uku-fret-marker,
+.uku-open-cell.hit-good .uku-fret-marker,
+.uku-open-cell.hit-early .uku-fret-marker,
+.uku-open-cell.hit-late .uku-fret-marker,
+.uku-open-cell.hit-missed .uku-fret-marker,
 .uku-open-cell.hit-wrong .uku-fret-marker {
     opacity: 1;
     transform: scale(1);
@@ -296,14 +301,35 @@ const FALLBACK_CSS = `
     box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.24), 0 2px 10px rgba(0, 0, 0, 0.45);
 }
 .uku-fret-cell.hit-correct .uku-fret-marker,
-.uku-open-cell.hit-correct .uku-fret-marker {
-    background: linear-gradient(180deg, #84D9AE 0%, #52B788 56%, #358762 100%) !important;
-    box-shadow: 0 0 10px rgba(110, 231, 183, 0.38) !important;
+.uku-open-cell.hit-correct .uku-fret-marker,
+.uku-fret-cell.hit-perfect .uku-fret-marker,
+.uku-open-cell.hit-perfect .uku-fret-marker {
+    background: linear-gradient(180deg, #76C99E 0%, #5EB88A 56%, #3F8F68 100%) !important;
+    box-shadow: 0 0 10px rgba(94, 184, 138, 0.34) !important;
+    color: #FFFFFF !important;
 }
 .uku-fret-cell.hit-good .uku-fret-marker,
 .uku-open-cell.hit-good .uku-fret-marker {
-    background: linear-gradient(180deg, #F2E2B8 0%, #E2C98A 56%, #B89D58 100%) !important;
-    box-shadow: 0 0 10px rgba(226, 201, 138, 0.34) !important;
+    background: linear-gradient(180deg, #B7E3CA 0%, #9FD6B7 56%, #6EA989 100%) !important;
+    box-shadow: 0 0 10px rgba(159, 214, 183, 0.30) !important;
+    color: #10241B !important;
+    text-shadow: none !important;
+}
+.uku-fret-cell.hit-early .uku-fret-marker,
+.uku-open-cell.hit-early .uku-fret-marker,
+.uku-fret-cell.hit-late .uku-fret-marker,
+.uku-open-cell.hit-late .uku-fret-marker {
+    background: linear-gradient(180deg, #E6CC8C 0%, #D9B86C 56%, #AE8E46 100%) !important;
+    box-shadow: 0 0 10px rgba(217, 184, 108, 0.30) !important;
+    color: #1F180A !important;
+    text-shadow: none !important;
+}
+.uku-fret-cell.hit-missed .uku-fret-marker,
+.uku-open-cell.hit-missed .uku-fret-marker {
+    background: linear-gradient(180deg, #D8969A 0%, #C97A7E 56%, #9A555A 100%) !important;
+    border-color: rgba(216, 150, 154, 0.45) !important;
+    box-shadow: 0 0 9px rgba(201, 122, 126, 0.28) !important;
+    color: #F8E8E9 !important;
 }
 .uku-fret-cell.hit-wrong .uku-fret-marker,
 .uku-open-cell.hit-wrong .uku-fret-marker {
@@ -787,7 +813,17 @@ export class UkuleleFretboard {
         const spec = this.tuning[stringIdx] || UKULELE_STRINGS[0];
         const defaultNoteName = _formatNoteName(spec.openMidi + fret);
 
-        cellEl.classList.remove("is-active", "is-target", "hit-correct", "hit-good", "hit-wrong");
+        cellEl.classList.remove(
+            "is-active",
+            "is-target",
+            "hit-correct",
+            "hit-perfect",
+            "hit-good",
+            "hit-early",
+            "hit-late",
+            "hit-missed",
+            "hit-wrong"
+        );
         markerEl.classList.remove("visible");
 
         if (active) {
@@ -802,9 +838,15 @@ export class UkuleleFretboard {
                 cellEl.classList.add("is-active");
             }
             if (active.status === "correct" || active.status === "perfect") {
-                cellEl.classList.add("hit-correct");
+                cellEl.classList.add("hit-perfect", "hit-correct");
             } else if (active.status === "good") {
                 cellEl.classList.add("hit-good");
+            } else if (active.status === "early") {
+                cellEl.classList.add("hit-early");
+            } else if (active.status === "late") {
+                cellEl.classList.add("hit-late");
+            } else if (active.status === "missed") {
+                cellEl.classList.add("hit-missed");
             } else if (active.status === "wrong") {
                 cellEl.classList.add("hit-wrong");
             }
@@ -1004,20 +1046,51 @@ export class UkuleleFretboard {
         this.setTargetNotes(notes);
     }
 
-    flashHit(midi, status = "perfect", meta = null) {
+    flashHit(midi, quality = "perfect", meta = null) {
+        let resolvedQuality = quality;
+        let resolvedMeta = meta;
+        if (typeof quality === "object" && quality !== null && meta === null) {
+            resolvedMeta = quality;
+            resolvedQuality = resolvedMeta.hitQuality || resolvedMeta.quality || resolvedMeta.status || "perfect";
+        }
+
         const hasExplicitPos = Boolean(
-            meta &&
-            Number.isInteger(meta.string) && meta.string >= 0 && meta.string <= 3 &&
-            Number.isInteger(meta.fret) && meta.fret >= 0 && meta.fret <= this.numFrets
+            resolvedMeta &&
+            Number.isInteger(resolvedMeta.string) && resolvedMeta.string >= 0 && resolvedMeta.string <= 3 &&
+            Number.isInteger(resolvedMeta.fret) && resolvedMeta.fret >= 0 && resolvedMeta.fret <= this.numFrets
         );
         const positions = hasExplicitPos
-            ? [{ string: meta.string, fret: meta.fret }]
+            ? [{ string: resolvedMeta.string, fret: resolvedMeta.fret }]
             : (this._resolveTargetCellsForMidi(midi).length > 0
                 ? this._resolveTargetCellsForMidi(midi)
-                : [this.resolveTabPosition(midi, meta)]);
+                : [this.resolveTabPosition(midi, resolvedMeta)]);
 
-        const upper = String(status || "perfect").toUpperCase();
-        const isPerfect = upper === "PERFECT" || upper === "CORRECT";
+        const upper = String(resolvedQuality || "perfect").trim().toUpperCase();
+        let tier = "perfect";
+        let primary = "#5EB88A";
+        let light = "#76C99E";
+        let dark = "#3F8F68";
+        if (upper === "GOOD" || upper === "ALMOST") {
+            tier = "good";
+            primary = "#9FD6B7";
+            light = "#B7E3CA";
+            dark = "#6EA989";
+        } else if (upper.includes("EARLY")) {
+            tier = "early";
+            primary = "#D9B86C";
+            light = "#E6CC8C";
+            dark = "#AE8E46";
+        } else if (upper.includes("LATE")) {
+            tier = "late";
+            primary = "#D9B86C";
+            light = "#E6CC8C";
+            dark = "#AE8E46";
+        } else if (upper.includes("MISS")) {
+            tier = "missed";
+            primary = "#C97A7E";
+            light = "#D8969A";
+            dark = "#9A555A";
+        }
 
         for (let i = 0; i < positions.length; i++) {
             const pos = positions[i];
@@ -1025,13 +1098,13 @@ export class UkuleleFretboard {
 
             this._clearFlashTimer(key);
             this.setActiveNote(midi, true, {
-                ...(meta || {}),
+                ...(resolvedMeta || {}),
                 string: pos.string,
                 fret: pos.fret,
-                status: isPerfect ? "correct" : "good",
-                color: isPerfect ? "#52B788" : "#E2C98A",
-                lightColor: isPerfect ? "#84D9AE" : "#F2E2B8",
-                darkColor: isPerfect ? "#358762" : "#B89D58"
+                status: tier,
+                color: primary,
+                lightColor: light,
+                darkColor: dark
             });
 
             if (typeof setTimeout === "function") {

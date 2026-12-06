@@ -53,6 +53,7 @@ val syncWebAssets by tasks.registering(Sync::class) {
         into("audio_dataset")
         include("calibrated_profile.json")
         include("ukulele/calibrated_profile.json")
+        include("guitar/calibrated_profile.json")
         include("vocal/calibrated_profile.json")
     }
 }

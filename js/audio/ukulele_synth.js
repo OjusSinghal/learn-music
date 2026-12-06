@@ -364,6 +364,9 @@ export class UkuleleSynthesizer {
 
         const sources = [];
         let maxEndTime = t0 + 0.35;
+        const brightness = (typeof options.brightness === "number" && Number.isFinite(options.brightness))
+            ? Math.max(0.7, Math.min(1.4, options.brightness))
+            : 1.0;
 
         // 1. Filtered noise pluck transient (8–15ms fleshy nylon finger attack)
         const noiseBuf = this._getPluckNoiseBuffer();
@@ -372,14 +375,14 @@ export class UkuleleSynthesizer {
                 const noiseSrc = this.ctx.createBufferSource();
                 noiseSrc.buffer = noiseBuf;
                 const nGain = this.ctx.createGain();
-                const pluckLevel = 0.22 * vel;
+                const pluckLevel = 0.22 * vel * brightness;
                 this._setParam(nGain.gain, Math.max(0.0001, pluckLevel), t0);
                 this._expRamp(nGain.gain, 0.0001, t0 + 0.014);
 
                 if (typeof this.ctx.createBiquadFilter === "function") {
                     const bp = this.ctx.createBiquadFilter();
                     bp.type = "bandpass";
-                    this._setParam(bp.frequency, Math.min(3200, Math.max(1200, freq * 3.8)), t0);
+                    this._setParam(bp.frequency, Math.min(3600, Math.max(1200, freq * 3.8 * brightness)), t0);
                     this._setParam(bp.Q, 1.4, t0);
                     noiseSrc.connect(bp);
                     bp.connect(nGain);
@@ -397,9 +400,9 @@ export class UkuleleSynthesizer {
         const ringScale = Math.min(1.85, Math.max(0.45, dur * 1.35));
         const harmonics = [
             { mult: 1, type: "sine",     gain: 0.72 * vel, decay: Math.max(0.35, ringScale * 1.05) },
-            { mult: 2, type: "triangle", gain: 0.31 * vel, decay: Math.max(0.22, ringScale * 0.58) },
-            { mult: 3, type: "sine",     gain: 0.13 * vel, decay: Math.max(0.14, ringScale * 0.32) },
-            { mult: 4, type: "sine",     gain: 0.05 * vel, decay: Math.max(0.09, ringScale * 0.19) }
+            { mult: 2, type: "triangle", gain: 0.31 * vel * (0.9 + 0.1 * brightness), decay: Math.max(0.22, ringScale * 0.58) },
+            { mult: 3, type: "sine",     gain: 0.13 * vel * brightness, decay: Math.max(0.14, ringScale * 0.32) },
+            { mult: 4, type: "sine",     gain: 0.05 * vel * brightness, decay: Math.max(0.09, ringScale * 0.19) }
         ];
 
         for (let i = 0; i < harmonics.length; i++) {
@@ -445,13 +448,15 @@ export class UkuleleSynthesizer {
 
     /**
      * Strums an array of ukulele notes (`[{ pitch, string, fret }]` or `[midi, ...]`)
-     * with authentic 14ms arpeggiated brush stagger in `"down"` (G->C->E->A) or `"up"` (A->E->C->G) order.
+     * with authentic arpeggiated brush stagger in `"down"` (G->C->E->A, warm 15ms sweep)
+     * or `"up"` (A->E->C->G, crisp treble-led 11ms sweep) order.
      */
     playStrum(notesArray, durationSec = 0.75, strumDir = "down", options = {}) {
-        if (!this.ctx || this.muted || !Array.isArray(notesArray) || notesArray.length === 0) return;
+        if (!this.ctx || (this.muted && !options.ignoreMute) || !Array.isArray(notesArray) || notesArray.length === 0) return;
 
-        const dir = strumDir === "up" ? "up" : "down";
-        const staggerSec = typeof options.staggerSec === "number" ? Math.max(0, options.staggerSec) : 0.014;
+        const dir = (options.strumDirection || options.strumDir || strumDir) === "up" ? "up" : "down";
+        const defaultStagger = dir === "up" ? 0.011 : 0.015;
+        const staggerSec = typeof options.staggerSec === "number" ? Math.max(0, options.staggerSec) : defaultStagger;
         const baseVel = typeof options.velocity === "number" ? options.velocity : 0.72;
         const now = this.ctx.currentTime || 0;
         const baseTime = typeof options.startTime === "number" ? Math.max(now, options.startTime) : now;
@@ -479,18 +484,30 @@ export class UkuleleSynthesizer {
             return dir === "down" ? (sb - sa) : (sa - sb);
         });
 
-        // Natural strum dynamics: slight gain scaling so 4 simultaneous strings stay balanced
+        // Natural directional strum dynamics & subtle timbre nuance:
+        // Down-strum: warm full thumb/index sweep; Up-strum: lighter crisp treble-leading brush
         const perStringGainScale = normalized.length >= 3 ? 0.82 : 0.92;
+        const brightness = dir === "up" ? 1.14 : 0.96;
         for (let i = 0; i < normalized.length; i++) {
             const n = normalized[i];
-            const velShade = baseVel * perStringGainScale * (dir === "down" ? (1.0 - i * 0.04) : (0.9 + i * 0.03));
+            const sweepShade = dir === "down"
+                ? (1.04 - i * 0.045)
+                : (0.98 - i * 0.065);
+            const velShade = baseVel * perStringGainScale * Math.max(0.55, sweepShade);
             this.playNote(n.pitch, n.duration || durationSec, Math.min(1.0, velShade), {
                 startTime: baseTime + i * staggerSec,
                 string: n.string,
-                fret: n.fret
+                fret: n.fret,
+                brightness,
+                ignoreMute: Boolean(options.ignoreMute)
             });
         }
         this.playStrumCount++;
+    }
+
+    playChord(notesArray, durationSec = 0.75, velocity = 0.72, options = {}) {
+        const dir = options.strumDirection || options.strumDir || "down";
+        this.playStrum(notesArray, durationSec, dir, { ...options, velocity });
     }
 
     /**

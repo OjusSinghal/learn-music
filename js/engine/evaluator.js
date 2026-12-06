@@ -3,7 +3,7 @@
  * Evaluates single notes, intervals, two-hand strikes, full chords, and continuous Hindustani vocal pitch
  * against the active song score.
  * Supports:
- * - Piano & Ukulele Flow/Wait discrete onset evaluation (preserved 100%)
+ * - Piano, Ukulele & Acoustic Guitar Flow/Wait discrete onset evaluation (preserved 100%)
  * - Vocal Flow Mode: Continuous pitch hold-coverage scoring with attack/release grace, tiered cents windows,
  *   fast taan 2-frame dwell, meend/andolan/gamak ornament awareness, and zero unvoiced/breath spam
  * - Vocal Wait Mode: Steady pitch-lock dwell (180ms sustained / 85ms short) exposing waitLockProgress (0..1)
@@ -26,6 +26,19 @@ const VOCAL_JUST_RATIOS = [
 
 const VOCAL_12TET_CUSHION_SWARAS = new Set([1, 3, 4, 8, 9, 11]); // r, g, G, d, D, N
 
+/**
+ * Canonical subtle 4-tier conservatory feedback colors (Studio Obsidian & Acoustic Ivory).
+ * Zero harsh neon or saturated reds.
+ */
+export const FEEDBACK_COLORS = Object.freeze({
+    perfect: Object.freeze({ primary: "#5EB88A", light: "#76C99E", dark: "#418E67" }),
+    good:    Object.freeze({ primary: "#9FD6B7", light: "#B7E3CA", dark: "#76B091" }),
+    early:   Object.freeze({ primary: "#D9B86C", light: "#E6CC8C", dark: "#AE8F49" }),
+    late:    Object.freeze({ primary: "#D9B86C", light: "#E6CC8C", dark: "#AE8F49" }),
+    missed:  Object.freeze({ primary: "#C97A7E", light: "#D8969A", dark: "#9B575B" }),
+    wrong:   Object.freeze({ primary: "#94A3B8", light: "#A6B0BF", dark: "#647082" })
+});
+
 function _midiTo12TetHz(midi) {
     return 440.0 * Math.pow(2, (midi - 69) / 12);
 }
@@ -40,10 +53,12 @@ function _medianNumeric(arr) {
 export class NoteEvaluator {
     constructor(options = {}) {
         this.mode = options.mode || "flow"; // "flow" | "wait"
-        this.perfectWindowSec = 0.14; // +/- 140ms
-        this.goodWindowSec = 0.28;    // +/- 280ms
-        // Ukulele multi-string strum arpeggio stagger tolerance (95ms across strings of one strum)
+        this.perfectWindowSec = 0.14; // +/- 140ms (Perfect: muted sage-emerald #5EB88A)
+        this.goodWindowSec = 0.28;    // +/- 280ms (Good: soft mist-mint #9FD6B7)
+        this.offTimeWindowSec = 0.42; // +/- 420ms (Early/Late: warm ochre #D9B86C)
+        // Multi-string strum arpeggio stagger tolerance (95ms Ukulele 4-string; 125ms Acoustic Guitar 6-string)
         this.strumStaggerToleranceSec = 0.095;
+        this.guitarStrumStaggerToleranceSec = 0.125;
 
         // Independent Left Hand (lower / bass / ukulele chords) & Right Hand (upper / treble / ukulele melody) toggles
         this.activeHands = {
@@ -75,7 +90,7 @@ export class NoteEvaluator {
         this._lastVocalFrameTime = null;
 
         // Callbacks
-        this.onHit = options.onHit || null;
+        this.onHit = options.onHit || options.onNoteHit || null;
         this.onMiss = options.onMiss || null;
         this.onScoreUpdate = options.onScoreUpdate || null;
         this.onWaitTargetChange = options.onWaitTargetChange || null;
@@ -84,7 +99,43 @@ export class NoteEvaluator {
         this.score = 0;
         this.streak = 0;
         this.multiplier = 1;
-        this.noteStats = { perfect: 0, good: 0, wrong: 0, missed: 0 };
+        this.noteStats = { perfect: 0, good: 0, early: 0, late: 0, earlyLate: 0, wrong: 0, missed: 0 };
+    }
+
+    get perfectCount() {
+        return this.noteStats.perfect || 0;
+    }
+
+    get goodCount() {
+        return this.noteStats.good || 0;
+    }
+
+    get earlyCount() {
+        return this.noteStats.early || 0;
+    }
+
+    get lateCount() {
+        return this.noteStats.late || 0;
+    }
+
+    get earlyLateCount() {
+        return this.noteStats.earlyLate || 0;
+    }
+
+    get missedCount() {
+        return this.noteStats.missed || 0;
+    }
+
+    get wrongCount() {
+        return this.noteStats.wrong || 0;
+    }
+
+    get hits() {
+        return this.perfectCount + this.goodCount + this.earlyLateCount;
+    }
+
+    get misses() {
+        return this.missedCount;
     }
 
     /**
@@ -106,6 +157,28 @@ export class NoteEvaluator {
      */
     isUkuleleSong() {
         return Boolean(this.song && this.song.instrument === "ukulele");
+    }
+
+    /**
+     * Returns true when the loaded piece is a 6-string Acoustic Guitar song/arrangement.
+     */
+    isGuitarSong() {
+        return Boolean(this.song && this.song.instrument === "guitar");
+    }
+
+    /**
+     * Returns true for fretted plucked-string instruments (Ukulele or Acoustic Guitar).
+     */
+    isPluckedStringSong() {
+        return this.isUkuleleSong() || this.isGuitarSong();
+    }
+
+    /**
+     * Active multi-string strum arpeggio stagger tolerance in seconds
+     * (0.125s for 6-string Guitar strums; 0.095s for 4-string Ukulele strums).
+     */
+    _getStrumStaggerToleranceSec() {
+        return this.isGuitarSong() ? this.guitarStrumStaggerToleranceSec : this.strumStaggerToleranceSec;
     }
 
     /**
@@ -231,27 +304,44 @@ export class NoteEvaluator {
     }
 
     /**
-     * Returns true if `note` belongs to a multi-string ukulele strum/chord cluster.
+     * Returns true if `note` belongs to a multi-string Ukulele or Acoustic Guitar chord strum.
+     * Explicit `playStyle === "arpeggio"` or `"melody"` notes ALWAYS return false so arpeggios
+     * and single-note melodies are scored strictly per individual pluck without strum-stagger grace.
      */
-    _isUkuleleStrumNote(note) {
-        if (!this.isUkuleleSong() || !note) return false;
+    _isStrumNote(note) {
+        if (!this.isPluckedStringSong() || !note) return false;
+        if (note.playStyle === "strum") return true;
+        if (note.playStyle === "arpeggio" || note.playStyle === "melody") return false;
         if (note.chordGroupId || note.isChordNote) return true;
         for (let i = 0; i < this.notes.length; i++) {
             const other = this.notes[i];
-            if (other !== note && Math.abs(other.time - note.time) <= 0.055) {
+            if (
+                other !== note &&
+                other.playStyle !== "arpeggio" &&
+                other.playStyle !== "melody" &&
+                Math.abs(other.time - note.time) <= 0.055
+            ) {
                 return true;
             }
         }
         return false;
     }
 
+    _isUkuleleStrumNote(note) {
+        return this._isStrumNote(note);
+    }
+
     /**
      * Finds simultaneous pending enabled-hand sibling notes sharing the exact same pitch
-     * (e.g., High-G ukulele unison chords like F [2,0,1,0], Am [2,0,0,0], G [0,2,3,2], D [2,2,2,0]
-     * where two physical strings ring the same MIDI pitch on one strum).
+     * (e.g., High-G ukulele unison chords like F [2,0,1,0], double-string unisons on guitar,
+     * or Combined Part 3 where a melody/arpeggio note aligns onto the exact same pitch/beat
+     * as a simultaneous chord strum note).
+     * Never auto-credits between two non-strum (pure arpeggio / solo melody) notes.
      */
-    _findUkuleleUnisonSiblings(matchedNote) {
-        if (!this.isUkuleleSong() || !matchedNote) return [];
+    _findUnisonSiblings(matchedNote) {
+        if (!this.isPluckedStringSong() || !matchedNote) return [];
+        const matchedIsStrum = this._isStrumNote(matchedNote);
+        const matchedHand = NoteEvaluator.getNoteHand(matchedNote);
         const siblings = [];
         for (let i = 0; i < this.notes.length; i++) {
             const sib = this.notes[i];
@@ -263,7 +353,10 @@ export class NoteEvaluator {
             ) {
                 continue;
             }
-            const sameGroup = Boolean(matchedNote.chordGroupId && sib.chordGroupId === matchedNote.chordGroupId);
+            const sibIsStrum = this._isStrumNote(sib);
+            const crossLane = NoteEvaluator.getNoteHand(sib) !== matchedHand;
+            if (!matchedIsStrum && !sibIsStrum && !crossLane) continue;
+            const sameGroup = Boolean((matchedIsStrum || sibIsStrum) && matchedNote.chordGroupId && sib.chordGroupId === matchedNote.chordGroupId);
             const simultaneous = Math.abs(sib.time - matchedNote.time) <= 0.055;
             if (sameGroup || simultaneous) {
                 siblings.push(sib);
@@ -272,16 +365,22 @@ export class NoteEvaluator {
         return siblings;
     }
 
+    _findUkuleleUnisonSiblings(matchedNote) {
+        return this._findUnisonSiblings(matchedNote);
+    }
+
     /**
-     * Returns the earliest hit timestamp of an already-hit sibling string in the same ukulele strum cluster.
+     * Returns the earliest hit timestamp of an already-hit sibling string in the same strum cluster.
+     * Strictly scoped to strum notes so arpeggio/melody plucks never leak strum-stagger windows.
      */
     _getStrumAnchorHitTime(cand) {
-        if (!this.isUkuleleSong() || !cand) return null;
+        if (!this.isPluckedStringSong() || !cand || !this._isStrumNote(cand)) return null;
         const candHand = NoteEvaluator.getNoteHand(cand);
         let earliestHit = null;
         for (let i = 0; i < this.notes.length; i++) {
             const n = this.notes[i];
             if (n === cand || n.state !== "correct" || typeof n.hitTime !== "number") continue;
+            if (!this._isStrumNote(n)) continue;
             const sameGroup = Boolean(cand.chordGroupId && n.chordGroupId === cand.chordGroupId);
             const simultaneousSameHand = Math.abs(n.time - cand.time) <= 0.055 && NoteEvaluator.getNoteHand(n) === candHand;
             if (sameGroup || simultaneousSameHand) {
@@ -319,10 +418,11 @@ export class NoteEvaluator {
         }
 
         if (!this.isVocalSong() && typeof currentTime === "number" && Array.isArray(this.notes)) {
-            const pastCutoff = this.mode === "wait" ? 0.055 : this.goodWindowSec;
+            const pastCutoff = this.mode === "wait" ? 0.055 : this.offTimeWindowSec;
             this.notes.forEach((n) => {
                 if (n.state === "pending" && currentTime - n.time > pastCutoff) {
                     n.state = "skipped";
+                    n.status = "skipped";
                 }
             });
         }
@@ -365,15 +465,17 @@ export class NoteEvaluator {
             ...n,
             index: idx,
             state: "pending", // "pending" | "correct" | "wrong" | "skipped"
+            status: "pending", // "pending" | "hit" | "missed" | "skipped"
             hitTime: null,
-            hitQuality: null
+            hitQuality: null, // "perfect" | "good" | "early" | "late" | "missed" | null
+            timingDeltaSec: null
         }));
         this.unhitNotes = [...this.notes];
         this._computeHandPitchBounds();
         this.score = 0;
         this.streak = 0;
         this.multiplier = 1;
-        this.noteStats = { perfect: 0, good: 0, wrong: 0, missed: 0 };
+        this.noteStats = { perfect: 0, good: 0, early: 0, late: 0, earlyLate: 0, wrong: 0, missed: 0 };
         this._resetVocalTracking();
 
         this._refreshWaitTargets();
@@ -416,7 +518,7 @@ export class NoteEvaluator {
             if (this.notes[i].time < firstTime) firstTime = this.notes[i].time;
         }
         if (!Number.isFinite(firstTime)) return false;
-        return currentTime < firstTime - this.goodWindowSec;
+        return currentTime < firstTime - this.offTimeWindowSec;
     }
 
     /**
@@ -445,18 +547,19 @@ export class NoteEvaluator {
             const active = this.notes.filter((n) => {
                 if (n.state !== "pending") return false;
                 const dur = Math.max(0.14, Number.isFinite(n.duration) ? n.duration : 0.45);
-                return currentTime >= n.time - 0.32 && currentTime <= n.time + dur + 0.14;
+                return currentTime >= n.time - 0.36 && currentTime <= n.time + dur + 0.14;
             });
             if (active.length === 0) return null;
             return Array.from(new Set(active.map((n) => n.pitch)));
         }
 
-        // Flow Mode: look within +/- 320ms of playhead on enabled hands
+        // Flow Mode: look within outer timing acceptance window of playhead on enabled hands
+        const lookahead = Math.max(0.32, this.offTimeWindowSec);
         const nearby = this.notes.filter(
             (n) =>
                 n.state === "pending" &&
                 this.isNoteHandEnabled(n) &&
-                Math.abs(currentTime - n.time) <= 0.32
+                Math.abs(currentTime - n.time) <= lookahead
         );
         if (nearby.length === 0) return null;
         return Array.from(new Set(nearby.map((n) => n.pitch)));
@@ -503,6 +606,7 @@ export class NoteEvaluator {
             const n = this.notes[i];
             if (n.state === "pending" && !this.isNoteHandEnabled(n) && currentTime - n.time > 0.055) {
                 n.state = "skipped";
+                n.status = "skipped";
             }
         }
 
@@ -538,8 +642,10 @@ export class NoteEvaluator {
     }
 
     /**
-     * Checks whether a solo ukulele pluck clearly came from a different physical string than
-     * the target tab note (e.g. Open G4 vs E-string Fret 3, both MIDI 67).
+     * Checks whether a solo Ukulele or Acoustic Guitar pluck clearly came from a different physical
+     * string than the target tab note (e.g., Ukulele Open G4 vs E-string Fret 3, or Guitar E2·f5
+     * vs Open A2 [45], A2·f5 vs Open D3 [50], D3·f5 vs Open G3 [55], G3·f4 vs Open B3 [59],
+     * B3·f5 vs Open E4 [64]).
      * Never rejects multi-note chords or uncalibrated low-confidence estimates.
      */
     _resolveInputMeta(playedMidi, inputMetaByMidi) {
@@ -549,8 +655,8 @@ export class NoteEvaluator {
     }
 
     _isStringPositionMismatch(match, playedMidi, playedCount, inputMetaByMidi) {
-        if (!this.isUkuleleSong() || !match || playedCount !== 1) return false;
-        if (!Number.isInteger(match.string) || this._isUkuleleStrumNote(match)) return false;
+        if (!this.isPluckedStringSong() || !match || playedCount !== 1) return false;
+        if (!Number.isInteger(match.string) || this._isStrumNote(match)) return false;
         const meta = this._resolveInputMeta(playedMidi, inputMetaByMidi);
         if (!meta) return false;
 
@@ -627,15 +733,15 @@ export class NoteEvaluator {
             (n) =>
                 !this.isNoteHandEnabled(n) &&
                 n.pitch === midi &&
-                currentTime >= n.time - (this.goodWindowSec + 0.12) &&
+                currentTime >= n.time - (this.offTimeWindowSec + 0.12) &&
                 currentTime <= n.time + (n.duration || 0.45) + 0.35
         );
         if (matchesDisabledScoreNote) {
             return true;
         }
 
-        // 2. Register guard when practicing a single hand individually (Piano only — Ukulele melody & chords share C4–A5)
-        if (!this.isUkuleleSong()) {
+        // 2. Register guard when practicing a single hand individually (Piano only — Ukulele & Guitar melody & chords share overlapping registers)
+        if (!this.isPluckedStringSong()) {
             if (this.activeHands.left && !this.activeHands.right) {
                 const rightRegisterStart = Math.max(62, (this._maxLeftPitch ?? 59) + 5);
                 if (midi >= rightRegisterStart) return true;
@@ -679,8 +785,8 @@ export class NoteEvaluator {
 
             if (matchedNote) {
                 const toCredit = [matchedNote];
-                if (this.isUkuleleSong()) {
-                    const unisonSiblings = this._findUkuleleUnisonSiblings(matchedNote);
+                if (this.isPluckedStringSong()) {
+                    const unisonSiblings = this._findUnisonSiblings(matchedNote);
                     for (let s = 0; s < unisonSiblings.length; s++) {
                         toCredit.push(unisonSiblings[s]);
                     }
@@ -689,8 +795,10 @@ export class NoteEvaluator {
                 for (let k = 0; k < toCredit.length; k++) {
                     const hitNote = toCredit[k];
                     hitNote.state = "correct";
+                    hitNote.status = "hit";
                     hitNote.hitTime = currentTime;
-                    hitNote.hitQuality = "PERFECT";
+                    hitNote.hitQuality = "perfect";
+                    hitNote.timingDeltaSec = 0;
 
                     this.streak++;
                     this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
@@ -699,15 +807,18 @@ export class NoteEvaluator {
 
                     const itemRes = {
                         status: "PERFECT",
-                        color: "#6EE7B7",
+                        quality: "perfect",
+                        judgment: "perfect",
+                        color: FEEDBACK_COLORS.perfect.primary,
                         note: hitNote,
                         playedMidi,
+                        timingDeltaSec: 0,
                         isCorrect: true
                     };
                     results.push(itemRes);
                     if (k === 0) hitMidis.push(playedMidi);
 
-                    if (this.onHit) this.onHit(hitNote, "PERFECT", "#6EE7B7", 0);
+                    if (this.onHit) this.onHit(hitNote, "PERFECT", FEEDBACK_COLORS.perfect.primary, 0, "perfect");
                 }
             } else {
                 // Ignore if already hit at this chord beat, ringing from previous hit, or belonging to a disabled hand
@@ -735,7 +846,9 @@ export class NoteEvaluator {
 
                 const itemRes = {
                     status: "WRONG NOTE",
-                    color: "#94A3B8",
+                    quality: "wrong",
+                    judgment: "wrong",
+                    color: FEEDBACK_COLORS.wrong.primary,
                     playedMidi,
                     playedString: wrongString,
                     playedFret: wrongFret,
@@ -745,7 +858,7 @@ export class NoteEvaluator {
                 results.push(itemRes);
                 wrongMidis.push(playedMidi);
 
-                if (this.onMiss) this.onMiss(playedMidi, "WRONG NOTE", "#94A3B8", null, { string: wrongString, fret: wrongFret });
+                if (this.onMiss) this.onMiss(playedMidi, "WRONG NOTE", FEEDBACK_COLORS.wrong.primary, null, { string: wrongString, fret: wrongFret });
             }
         }
 
@@ -757,6 +870,7 @@ export class NoteEvaluator {
             this.notes.forEach((n) => {
                 if (n.state === "pending" && !this.isNoteHandEnabled(n) && Math.abs(n.time - targetTime) <= 0.055) {
                     n.state = "skipped";
+                    n.status = "skipped";
                 }
             });
         }
@@ -786,7 +900,8 @@ export class NoteEvaluator {
         const results = [];
         const hitMidis = [];
         const wrongMidis = [];
-        const isUku = this.isUkuleleSong();
+        const isPlucked = this.isPluckedStringSong();
+        const strumStaggerSec = this._getStrumStaggerToleranceSec();
         const isVocal = this.isVocalSong();
 
         for (const playedMidi of playedMidis) {
@@ -795,31 +910,31 @@ export class NoteEvaluator {
                 if (n.state !== "pending") return false;
                 if (!this.isNoteHandEnabled(n)) return false;
                 const absDiff = Math.abs(currentTime - n.time);
-                if (absDiff <= this.goodWindowSec) return true;
+                if (absDiff <= this.offTimeWindowSec) return true;
 
                 // Vocal mode Swara Board click: allow matching any sustained swara currently crossing the playhead
                 if (isVocal) {
                     const dur = Math.max(0.14, Number.isFinite(n.duration) ? n.duration : 0.45);
-                    if (currentTime >= n.time - this.goodWindowSec && currentTime <= n.time + dur + 0.08) {
+                    if (currentTime >= n.time - this.offTimeWindowSec && currentTime <= n.time + dur + 0.08) {
                         return true;
                     }
                 }
 
-                // Ukulele strum stagger tolerance (<= 95ms across strings of a strummed chord cluster)
-                if (isUku && this._isUkuleleStrumNote(n)) {
+                // Plucked-string strum stagger tolerance (95ms Ukulele / 125ms Acoustic Guitar)
+                if (isPlucked && this._isStrumNote(n)) {
                     const anchorHit = this._getStrumAnchorHitTime(n);
                     if (
                         anchorHit !== null &&
-                        Math.abs(currentTime - anchorHit) <= this.strumStaggerToleranceSec &&
-                        absDiff <= this.goodWindowSec + this.strumStaggerToleranceSec
+                        Math.abs(currentTime - anchorHit) <= strumStaggerSec &&
+                        absDiff <= this.offTimeWindowSec + strumStaggerSec
                     ) {
                         return true;
                     }
                     // Allow slight late strum-aggregation margin on trailing arpeggio strings
                     if (
                         anchorHit === null &&
-                        currentTime >= n.time - this.goodWindowSec &&
-                        currentTime <= n.time + this.goodWindowSec + 0.045
+                        currentTime >= n.time - this.offTimeWindowSec &&
+                        currentTime <= n.time + this.offTimeWindowSec + 0.045
                     ) {
                         return true;
                     }
@@ -848,26 +963,39 @@ export class NoteEvaluator {
             if (match) {
                 const timeDiff = currentTime - match.time;
                 let absDiff = Math.abs(timeDiff);
-                if (isUku && this._isUkuleleStrumNote(match)) {
+                if (isPlucked && this._isStrumNote(match)) {
                     const anchorHit = this._getStrumAnchorHitTime(match);
-                    if (anchorHit !== null && Math.abs(currentTime - anchorHit) <= this.strumStaggerToleranceSec) {
+                    if (anchorHit !== null && Math.abs(currentTime - anchorHit) <= strumStaggerSec) {
                         absDiff = Math.min(absDiff, Math.abs(anchorHit - match.time));
                     }
                 }
 
+                // 3-tier hit grading: Perfect (<=140ms) | Good (140..280ms) | Early/Late (280..420ms)
+                let quality = "perfect";
                 let hitStatus = "PERFECT";
-                let hitColor = "#6EE7B7";
+                let hitColor = FEEDBACK_COLORS.perfect.primary;
                 let points = 100;
 
-                if (absDiff > this.perfectWindowSec) {
+                if (absDiff <= this.perfectWindowSec) {
+                    quality = "perfect";
+                    hitStatus = "PERFECT";
+                    hitColor = FEEDBACK_COLORS.perfect.primary;
+                    points = 100;
+                } else if (absDiff <= this.goodWindowSec) {
+                    quality = "good";
+                    hitStatus = "GOOD";
+                    hitColor = FEEDBACK_COLORS.good.primary;
+                    points = 75;
+                } else {
+                    quality = timeDiff < 0 ? "early" : "late";
                     hitStatus = timeDiff < 0 ? "EARLY" : "LATE";
-                    hitColor = "#E2C98A";
-                    points = 60;
+                    hitColor = FEEDBACK_COLORS[quality].primary;
+                    points = 50;
                 }
 
                 const toCredit = [match];
-                if (isUku) {
-                    const unisonSiblings = this._findUkuleleUnisonSiblings(match);
+                if (isPlucked) {
+                    const unisonSiblings = this._findUnisonSiblings(match);
                     for (let s = 0; s < unisonSiblings.length; s++) {
                         toCredit.push(unisonSiblings[s]);
                     }
@@ -876,13 +1004,19 @@ export class NoteEvaluator {
                 for (let k = 0; k < toCredit.length; k++) {
                     const hitNote = toCredit[k];
                     hitNote.state = "correct";
+                    hitNote.status = "hit";
                     hitNote.hitTime = currentTime;
-                    hitNote.hitQuality = hitStatus;
+                    hitNote.hitQuality = quality;
+                    hitNote.timingDeltaSec = timeDiff;
 
-                    if (hitStatus === "PERFECT") {
+                    if (quality === "perfect") {
                         this.noteStats.perfect++;
-                    } else {
+                    } else if (quality === "good") {
                         this.noteStats.good++;
+                    } else {
+                        if (quality === "early") this.noteStats.early++;
+                        else this.noteStats.late++;
+                        this.noteStats.earlyLate++;
                     }
 
                     this.streak++;
@@ -891,16 +1025,19 @@ export class NoteEvaluator {
 
                     const itemRes = {
                         status: hitStatus,
+                        quality,
+                        judgment: quality,
                         color: hitColor,
                         note: hitNote,
                         playedMidi,
                         deltaMs: Math.round(timeDiff * 1000),
+                        timingDeltaSec: timeDiff,
                         isCorrect: true
                     };
                     results.push(itemRes);
                     if (k === 0) hitMidis.push(playedMidi);
 
-                    if (this.onHit) this.onHit(hitNote, hitStatus, hitColor, timeDiff);
+                    if (this.onHit) this.onHit(hitNote, hitStatus, hitColor, timeDiff, quality);
                 }
             } else {
                 // Ignore sustained notes from earlier hits, duplicate chord detections, or disabled-hand notes
@@ -926,7 +1063,9 @@ export class NoteEvaluator {
 
                 const itemRes = {
                     status: "WRONG NOTE",
-                    color: "#94A3B8",
+                    quality: "wrong",
+                    judgment: "wrong",
+                    color: FEEDBACK_COLORS.wrong.primary,
                     playedMidi,
                     playedString: wrongString,
                     playedFret: wrongFret,
@@ -935,7 +1074,7 @@ export class NoteEvaluator {
                 results.push(itemRes);
                 wrongMidis.push(playedMidi);
 
-                if (this.onMiss) this.onMiss(playedMidi, "WRONG NOTE", "#94A3B8", null, { string: wrongString, fret: wrongFret });
+                if (this.onMiss) this.onMiss(playedMidi, "WRONG NOTE", FEEDBACK_COLORS.wrong.primary, null, { string: wrongString, fret: wrongFret });
             }
         }
 
@@ -971,7 +1110,7 @@ export class NoteEvaluator {
             const isSustained = dur >= 0.45;
             const endCutoff = isSustained
                 ? (note.time + dur + 0.08)
-                : (note.time + Math.max(0.32, dur + 0.12));
+                : (note.time + Math.max(0.42, dur + 0.14));
 
             if (currentTime < endCutoff) continue;
 
@@ -999,12 +1138,30 @@ export class NoteEvaluator {
                 const medianAbsCents = _medianNumeric(note._absCentsSamples);
 
                 const perfectHoldMin = isMeend ? 0.50 : 0.65;
-                const goodHoldMin = isMeend ? 0.30 : 0.35;
+                const goodHoldMin = isMeend ? 0.30 : 0.38;
+                const earlyLateHoldMin = isMeend ? 0.18 : 0.22;
 
-                if (holdRatio >= perfectHoldMin && (perfectRatio >= 0.45 || medianAbsCents <= tol.perfectCents || isMeend)) {
+                const voicedWeight = Number(note._voicedWeightSum) || 0;
+                const noteMid = note.time + dur * 0.5;
+                const meanVoicedTime = voicedWeight > 1e-4
+                    ? (Number(note._voicedTimeSum) || 0) / voicedWeight
+                    : noteMid;
+                const timingDelta = meanVoicedTime - noteMid;
+                const shiftedSignificantly = voicedWeight > 1e-4 && Math.abs(timingDelta) >= Math.max(0.22, dur * 0.32);
+
+                const totalVoicedSec = inTuneSec + (Number(note._earlyVoicedSec) || 0) + (Number(note._lateVoicedSec) || 0);
+                const extendedRatio = denomSec > 1e-4 ? Math.min(1, totalVoicedSec / denomSec) : 0;
+
+                if (
+                    holdRatio >= perfectHoldMin &&
+                    !shiftedSignificantly &&
+                    (perfectRatio >= 0.45 || medianAbsCents <= tol.perfectCents || isMeend)
+                ) {
                     note.state = "correct";
+                    note.status = "hit";
                     note.hitTime = note.time + dur;
-                    note.hitQuality = "PERFECT";
+                    note.hitQuality = "perfect";
+                    note.timingDeltaSec = timingDelta;
                     note._vocalCoverage = holdRatio;
                     this.streak++;
                     this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
@@ -1013,41 +1170,82 @@ export class NoteEvaluator {
 
                     const res = {
                         status: "PERFECT",
-                        color: "#6EE7B7",
+                        quality: "perfect",
+                        judgment: "perfect",
+                        color: FEEDBACK_COLORS.perfect.primary,
                         note,
                         playedMidi: note.pitch,
                         holdRatio,
+                        timingDeltaSec: timingDelta,
                         medianAbsCents: Number.isFinite(medianAbsCents) ? Math.round(medianAbsCents * 10) / 10 : null,
                         isCorrect: true
                     };
                     finalized.push(res);
-                    if (this.onHit) this.onHit(note, "PERFECT", "#6EE7B7", 0);
+                    if (this.onHit) this.onHit(note, "PERFECT", FEEDBACK_COLORS.perfect.primary, timingDelta, "perfect");
                     if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
-                } else if (holdRatio >= goodHoldMin) {
+                } else if (holdRatio >= goodHoldMin && !shiftedSignificantly) {
                     note.state = "correct";
+                    note.status = "hit";
                     note.hitTime = note.time + dur;
-                    note.hitQuality = "GOOD";
+                    note.hitQuality = "good";
+                    note.timingDeltaSec = timingDelta;
                     note._vocalCoverage = holdRatio;
                     this.streak++;
                     this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
-                    this.score += 60 * this.multiplier;
+                    this.score += 75 * this.multiplier;
                     this.noteStats.good++;
 
                     const res = {
                         status: "GOOD",
-                        color: "#E2C98A",
+                        quality: "good",
+                        judgment: "good",
+                        color: FEEDBACK_COLORS.good.primary,
                         note,
                         playedMidi: note.pitch,
                         holdRatio,
+                        timingDeltaSec: timingDelta,
                         medianAbsCents: Number.isFinite(medianAbsCents) ? Math.round(medianAbsCents * 10) / 10 : null,
                         isCorrect: true
                     };
                     finalized.push(res);
-                    if (this.onHit) this.onHit(note, "GOOD", "#E2C98A", 0);
+                    if (this.onHit) this.onHit(note, "GOOD", FEEDBACK_COLORS.good.primary, timingDelta, "good");
+                    if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
+                } else if (holdRatio >= earlyLateHoldMin || extendedRatio >= earlyLateHoldMin) {
+                    const quality = timingDelta < 0 ? "early" : "late";
+                    const hitStatus = quality === "early" ? "EARLY" : "LATE";
+                    const hitColor = FEEDBACK_COLORS[quality].primary;
+                    note.state = "correct";
+                    note.status = "hit";
+                    note.hitTime = note.time + dur;
+                    note.hitQuality = quality;
+                    note.timingDeltaSec = timingDelta;
+                    note._vocalCoverage = Math.max(holdRatio, extendedRatio);
+                    this.streak++;
+                    this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
+                    this.score += 50 * this.multiplier;
+                    if (quality === "early") this.noteStats.early++;
+                    else this.noteStats.late++;
+                    this.noteStats.earlyLate++;
+
+                    const res = {
+                        status: hitStatus,
+                        quality,
+                        judgment: quality,
+                        color: hitColor,
+                        note,
+                        playedMidi: note.pitch,
+                        holdRatio: Math.max(holdRatio, extendedRatio),
+                        timingDeltaSec: timingDelta,
+                        medianAbsCents: Number.isFinite(medianAbsCents) ? Math.round(medianAbsCents * 10) / 10 : null,
+                        isCorrect: true
+                    };
+                    finalized.push(res);
+                    if (this.onHit) this.onHit(note, hitStatus, hitColor, timingDelta, quality);
                     if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
                 } else {
                     note.state = "wrong";
-                    note.hitQuality = "MISSED";
+                    note.status = "missed";
+                    note.hitQuality = "missed";
                     note._vocalCoverage = holdRatio;
                     this.streak = 0;
                     this.multiplier = 1;
@@ -1055,53 +1253,74 @@ export class NoteEvaluator {
 
                     const res = {
                         status: "MISSED",
-                        color: "#64748B",
+                        quality: "missed",
+                        judgment: "missed",
+                        color: FEEDBACK_COLORS.missed.primary,
                         note,
                         playedMidi: note.pitch,
                         holdRatio,
                         isCorrect: false
                     };
                     finalized.push(res);
-                    if (this.onMiss) this.onMiss(note.pitch, "MISSED", "#64748B", note);
+                    if (this.onMiss) this.onMiss(note.pitch, "MISSED", FEEDBACK_COLORS.missed.primary, note);
                     if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
                 }
             } else {
                 // Fast taan note (< 0.45s) that didn't hit 2-frame dwell
                 if ((note._fastDwellFrames || 0) >= 1 && (note._fastBestAbsCents ?? Infinity) <= tol.goodCents) {
+                    const lastDelta = Number.isFinite(note._fastLastDelta) ? note._fastLastDelta : 0;
+                    const isOffTime = Math.abs(lastDelta) > this.goodWindowSec;
+                    const quality = isOffTime ? (lastDelta < 0 ? "early" : "late") : "good";
+                    const hitStatus = isOffTime ? (lastDelta < 0 ? "EARLY" : "LATE") : "GOOD";
+                    const hitColor = FEEDBACK_COLORS[quality].primary;
                     note.state = "correct";
+                    note.status = "hit";
                     note.hitTime = note.time + dur;
-                    note.hitQuality = "GOOD";
+                    note.hitQuality = quality;
+                    note.timingDeltaSec = lastDelta;
                     this.streak++;
                     this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
-                    this.score += 60 * this.multiplier;
-                    this.noteStats.good++;
+                    this.score += (isOffTime ? 50 : 75) * this.multiplier;
+                    if (isOffTime) {
+                        if (quality === "early") this.noteStats.early++;
+                        else this.noteStats.late++;
+                        this.noteStats.earlyLate++;
+                    } else {
+                        this.noteStats.good++;
+                    }
 
                     const res = {
-                        status: "GOOD",
-                        color: "#E2C98A",
+                        status: hitStatus,
+                        quality,
+                        judgment: quality,
+                        color: hitColor,
                         note,
                         playedMidi: note.pitch,
+                        timingDeltaSec: lastDelta,
                         isCorrect: true
                     };
                     finalized.push(res);
-                    if (this.onHit) this.onHit(note, "GOOD", "#E2C98A", 0);
+                    if (this.onHit) this.onHit(note, hitStatus, hitColor, lastDelta, quality);
                     if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
                 } else {
                     note.state = "wrong";
-                    note.hitQuality = "MISSED";
+                    note.status = "missed";
+                    note.hitQuality = "missed";
                     this.streak = 0;
                     this.multiplier = 1;
                     this.noteStats.missed++;
 
                     const res = {
                         status: "MISSED",
-                        color: "#64748B",
+                        quality: "missed",
+                        judgment: "missed",
+                        color: FEEDBACK_COLORS.missed.primary,
                         note,
                         playedMidi: note.pitch,
                         isCorrect: false
                     };
                     finalized.push(res);
-                    if (this.onMiss) this.onMiss(note.pitch, "MISSED", "#64748B", note);
+                    if (this.onMiss) this.onMiss(note.pitch, "MISSED", FEEDBACK_COLORS.missed.primary, note);
                     if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
                 }
             }
@@ -1240,8 +1459,10 @@ export class NoteEvaluator {
 
                 if (this._waitLockSec >= requiredHoldSec - 1e-6) {
                     target.state = "correct";
+                    target.status = "hit";
                     target.hitTime = nowSec;
-                    target.hitQuality = "PERFECT";
+                    target.hitQuality = "perfect";
+                    target.timingDeltaSec = 0;
                     target._vocalCoverage = 1;
                     target._vocalProgress = 1;
 
@@ -1252,14 +1473,16 @@ export class NoteEvaluator {
 
                     const itemRes = {
                         status: "PERFECT",
-                        color: "#6EE7B7",
+                        quality: "perfect",
+                        judgment: "perfect",
+                        color: FEEDBACK_COLORS.perfect.primary,
                         note: target,
                         playedMidi: target.pitch,
                         centsError: Math.round(centsError * 10) / 10,
                         isCorrect: true
                     };
 
-                    if (this.onHit) this.onHit(target, "PERFECT", "#6EE7B7", 0);
+                    if (this.onHit) this.onHit(target, "PERFECT", FEEDBACK_COLORS.perfect.primary, 0, "perfect");
                     if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
 
                     this._waitLockSec = 0;
@@ -1336,10 +1559,10 @@ export class NoteEvaluator {
 
             const dur = Math.max(0.14, Number.isFinite(note.duration) ? note.duration : 0.45);
             const isSustained = dur >= 0.45;
-            const winStart = note.time - 0.16;
+            const winStart = note.time - 0.32;
             const winEnd = isSustained
                 ? (note.time + dur + 0.08)
-                : (note.time + Math.max(0.32, dur + 0.12));
+                : (note.time + Math.max(0.42, dur + 0.14));
 
             if (nowSec < winStart || nowSec > winEnd) continue;
 
@@ -1370,6 +1593,10 @@ export class NoteEvaluator {
                     note._totalCoreSec = 0;
                     note._inTuneSec = 0;
                     note._perfectSec = 0;
+                    note._earlyVoicedSec = 0;
+                    note._lateVoicedSec = 0;
+                    note._voicedTimeSum = 0;
+                    note._voicedWeightSum = 0;
                     note._totalCoreFrames = 0;
                     note._inTuneFrames = 0;
                     note._perfectFrames = 0;
@@ -1380,6 +1607,7 @@ export class NoteEvaluator {
 
                 const insideCore = nowSec >= coreStart && nowSec <= coreEnd;
                 const inEarlyEntry = nowSec >= winStart && nowSec < coreStart;
+                const inLateTail = nowSec > coreEnd && nowSec <= winEnd;
                 const inMeendGlideHalf = isMeend && nowSec >= note.time && nowSec < coreStart;
 
                 if (insideCore) {
@@ -1418,6 +1646,8 @@ export class NoteEvaluator {
 
                     if (absCents <= effGoodCents) {
                         matchedInTuneThisFrame = true;
+                        note._voicedTimeSum += nowSec * dt;
+                        note._voicedWeightSum += dt;
                         if (insideCore) {
                             note._inTuneSec += dt;
                             note._inTuneFrames++;
@@ -1429,13 +1659,19 @@ export class NoteEvaluator {
                                 note._absCentsSamples.push(absCents);
                             }
                         } else if (inEarlyEntry && !isMeend) {
-                            // Early-entry gentle credit (capped so early lock rewards prompt breath without exceeding core)
-                            const maxEarlyBonus = Math.min(0.06, attackGrace * 0.6);
-                            note._earlyCreditSec = Math.min(maxEarlyBonus, (note._earlyCreditSec || 0) + dt * 0.5);
-                            note._inTuneSec = Math.min(expectedCoreSec, note._inTuneSec + dt * 0.5);
-                            if (absCents <= effPerfectCents) {
-                                note._perfectSec = Math.min(expectedCoreSec, note._perfectSec + dt * 0.5);
+                            if (nowSec >= note.time - 0.16) {
+                                // Gentle early-entry credit right before beat onset
+                                const maxEarlyBonus = Math.min(0.06, attackGrace * 0.6);
+                                note._earlyCreditSec = Math.min(maxEarlyBonus, (note._earlyCreditSec || 0) + dt * 0.5);
+                                note._inTuneSec = Math.min(expectedCoreSec, note._inTuneSec + dt * 0.5);
+                                if (absCents <= effPerfectCents) {
+                                    note._perfectSec = Math.min(expectedCoreSec, note._perfectSec + dt * 0.5);
+                                }
+                            } else {
+                                note._earlyVoicedSec += dt;
                             }
+                        } else if (inLateTail) {
+                            note._lateVoicedSec += dt;
                         }
                     } else if (inGlideCorridor) {
                         matchedInTuneThisFrame = true;
@@ -1464,25 +1700,47 @@ export class NoteEvaluator {
 
                     if (absCents <= effGoodCents) {
                         matchedInTuneThisFrame = true;
+                        const timeDiff = nowSec - note.time;
                         note._fastDwellFrames = (note._fastDwellFrames || 0) + 1;
                         note._fastDwellSec = (note._fastDwellSec || 0) + dt;
                         note._fastBestAbsCents = Math.min(note._fastBestAbsCents ?? Infinity, absCents);
+                        note._fastLastDelta = timeDiff;
 
                         if (note._fastDwellFrames >= 2 || note._fastDwellSec >= 0.038) {
-                            const timeDiff = nowSec - note.time;
-                            const isPerf = note._fastBestAbsCents <= effPerfectCents && Math.abs(timeDiff) <= 0.18;
-                            const hitStatus = isPerf ? "PERFECT" : (Math.abs(timeDiff) > 0.18 ? (timeDiff < 0 ? "EARLY" : "LATE") : "GOOD");
-                            const hitColor = isPerf ? "#6EE7B7" : "#E2C98A";
-                            const pts = isPerf ? 100 : 60;
+                            const absTimeDiff = Math.abs(timeDiff);
+                            let quality;
+                            let hitStatus;
+                            let pts;
+                            if (absTimeDiff <= this.perfectWindowSec && note._fastBestAbsCents <= effPerfectCents) {
+                                quality = "perfect";
+                                hitStatus = "PERFECT";
+                                pts = 100;
+                            } else if (absTimeDiff <= this.goodWindowSec) {
+                                quality = "good";
+                                hitStatus = "GOOD";
+                                pts = 75;
+                            } else {
+                                quality = timeDiff < 0 ? "early" : "late";
+                                hitStatus = timeDiff < 0 ? "EARLY" : "LATE";
+                                pts = 50;
+                            }
+                            const hitColor = FEEDBACK_COLORS[quality].primary;
 
                             note.state = "correct";
+                            note.status = "hit";
                             note.hitTime = nowSec;
-                            note.hitQuality = hitStatus;
+                            note.hitQuality = quality;
+                            note.timingDeltaSec = timeDiff;
                             note._vocalCoverage = 1;
                             note._liveLit = true;
 
-                            if (isPerf) this.noteStats.perfect++;
-                            else this.noteStats.good++;
+                            if (quality === "perfect") this.noteStats.perfect++;
+                            else if (quality === "good") this.noteStats.good++;
+                            else {
+                                if (quality === "early") this.noteStats.early++;
+                                else this.noteStats.late++;
+                                this.noteStats.earlyLate++;
+                            }
 
                             this.streak++;
                             this.multiplier = Math.min(4, Math.floor(this.streak / 4) + 1);
@@ -1490,17 +1748,20 @@ export class NoteEvaluator {
 
                             const itemRes = {
                                 status: hitStatus,
+                                quality,
+                                judgment: quality,
                                 color: hitColor,
                                 note,
                                 playedMidi: note.pitch,
                                 deltaMs: Math.round(timeDiff * 1000),
+                                timingDeltaSec: timeDiff,
                                 centsError: Math.round(centsError * 10) / 10,
                                 isCorrect: true
                             };
                             results.push(itemRes);
                             hitMidis.push(note.pitch);
 
-                            if (this.onHit) this.onHit(note, hitStatus, hitColor, timeDiff);
+                            if (this.onHit) this.onHit(note, hitStatus, hitColor, timeDiff, quality);
                             if (this.onScoreUpdate) this.onScoreUpdate(this.score, this.streak, this.multiplier);
                         }
                     } else {
@@ -1566,27 +1827,30 @@ export class NoteEvaluator {
             return;
         }
 
-        const isUku = this.isUkuleleSong();
+        const isPlucked = this.isPluckedStringSong();
+        const strumStaggerSec = this._getStrumStaggerToleranceSec();
 
         this.notes.forEach((note) => {
             if (note.state === "pending") {
-                const missWindow = (isUku && this._isUkuleleStrumNote(note))
-                    ? (this.goodWindowSec + this.strumStaggerToleranceSec)
-                    : this.goodWindowSec;
+                const missWindow = (isPlucked && this._isStrumNote(note))
+                    ? (this.offTimeWindowSec + strumStaggerSec)
+                    : this.offTimeWindowSec;
                 if (currentTime - note.time > missWindow) {
                     if (!this.isNoteHandEnabled(note)) {
                         note.state = "skipped";
+                        note.status = "skipped";
                         return;
                     }
 
                     note.state = "wrong";
-                    note.hitQuality = "MISSED";
+                    note.status = "missed";
+                    note.hitQuality = "missed";
                     this.streak = 0;
                     this.multiplier = 1;
                     this.noteStats.missed++;
 
                     if (this.onMiss) {
-                        this.onMiss(note.pitch, "MISSED", "#64748B", note);
+                        this.onMiss(note.pitch, "MISSED", FEEDBACK_COLORS.missed.primary, note);
                     }
                     if (this.onScoreUpdate) {
                         this.onScoreUpdate(this.score, this.streak, this.multiplier);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Practice Session Recording Analyzer (Piano, Ukulele & Vocal)
-============================================================
+Practice Session Recording Analyzer (Piano, Ukulele, Guitar & Vocal)
+====================================================================
 Inspects automatically saved last-completed-session recordings stored in
 `session_recordings/<instrument>/<session_id>.{wav,json}`.
 
@@ -9,6 +9,7 @@ Usage:
   python3 scripts/analyze_session.py                         # List all recorded sessions
   python3 scripts/analyze_session.py --latest                # Analyze most recent session
   python3 scripts/analyze_session.py ukulele uku_l1_1_p1     # Analyze specific session
+  python3 scripts/analyze_session.py guitar gtr_l1_1_p1      # Analyze guitar session
   python3 scripts/analyze_session.py vocal voc_l1_1_p1       # Analyze vocal session
 """
 
@@ -25,7 +26,13 @@ REC_DIR = BASE_DIR / "session_recordings"
 INDEX_PATH = REC_DIR / "index.json"
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 SWARA_NAMES = ["Sa", "re", "Re", "ga", "Ga", "Ma", "Ma#", "Pa", "dha", "Dha", "ni", "Ni"]
-VALID_INSTRUMENTS = ("piano", "ukulele", "vocal")
+VALID_INSTRUMENTS = ("piano", "ukulele", "guitar", "vocal")
+INSTRUMENT_LABELS = {
+    "piano": "PIANO",
+    "ukulele": "UKULELE",
+    "guitar": "GUITAR",
+    "vocal": "VOCAL",
+}
 
 
 def midi_name(m):
@@ -132,11 +139,15 @@ def analyze_session(instrument, session_id):
     vocal_cfg = pb.get("vocalConfig") if isinstance(pb.get("vocalConfig"), dict) else {}
     sa_midi = vocal_cfg.get("saMidi") or vocal_cfg.get("tonicSaMidi") or meta.get("saMidi") or 49
 
+    inst_label = INSTRUMENT_LABELS.get(instrument, instrument.upper())
     print("=" * 84)
-    print(f"SESSION REPORT: [{instrument.upper()}] {meta.get('pieceTitle', session_id)} ({session_id})")
+    print(f"SESSION REPORT: [{inst_label}] {meta.get('pieceTitle', session_id)} ({session_id})")
     print("=" * 84)
     print(f"  Completed:   {meta.get('completedAt', '?')}  | Mode: {pb.get('mode', '?')} | Tempo: {pb.get('bpm')} BPM × {pb.get('tempoMultiplier', 1.0)}")
     print(f"  Audio Flags: Play-Along={pb.get('referenceAudioEnabled')} | Backing={pb.get('backingAudioEnabled')} | Metronome={pb.get('metronomeEnabled')} | MicSens={pb.get('micSensitivity')}")
+    if instrument == "guitar":
+        g_tuning = pb.get("tuning") or meta.get("tuning") or "standard"
+        print(f"  Guitar Cfg:  Tuning={g_tuning} | 6-String Steel Acoustic (E2-A2-D3-G3-B3-E4)")
     if instrument == "vocal" or vocal_cfg:
         v_type = vocal_cfg.get("voiceType") or vocal_cfg.get("voiceProfile") or "auto"
         v_tuning = vocal_cfg.get("tuning") or vocal_cfg.get("tuningSystem") or "just"
@@ -225,7 +236,7 @@ def main():
     if len(args) >= 2:
         analyze_session(args[0].lower(), args[1])
         return
-    print("Usage: python3 scripts/analyze_session.py [--list | --latest | <piano|ukulele|vocal> <session_id>]")
+    print("Usage: python3 scripts/analyze_session.py [--list | --latest | <piano|ukulele|guitar|vocal> <session_id>]")
     sys.exit(2)
 
 

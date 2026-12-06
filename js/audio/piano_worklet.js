@@ -3,9 +3,21 @@
  * Buffers 128-sample Web Audio render quanta into a lock-free 4096-sample sliding window
  * and dispatches overlapping frames every 1024 samples (~21.3 ms @ 48 kHz) without blocking
  * the 60 FPS Canvas UI thread.
+ *
+ * Also supports raw 128-sample calibration pass-through mode (`setCalibrationMode`)
+ * stamped with `AudioWorkletGlobalScope.currentFrame` for sub-millisecond acoustic
+ * loopback latency measurement with zero overhead when disabled.
  */
 
-class PianoCaptureWorkletProcessor extends AudioWorkletProcessor {
+const _BaseAudioWorkletProcessor = typeof AudioWorkletProcessor !== "undefined"
+    ? AudioWorkletProcessor
+    : class {
+        constructor() {
+            this.port = { onmessage: null, postMessage() {} };
+        }
+    };
+
+export class PianoCaptureWorkletProcessor extends _BaseAudioWorkletProcessor {
     constructor(options) {
         super();
         const opts = (options && options.processorOptions) || {};
@@ -18,10 +30,25 @@ class PianoCaptureWorkletProcessor extends AudioWorkletProcessor {
         this.samplesSinceHop = 0;
         this.totalSamples = 0;
         this.isActive = true;
+        this.calibrationMode = Boolean(opts.calibrationMode);
+        this._fallbackFrame = 0;
 
         this.port.onmessage = (event) => {
-            if (event.data && event.data.type === "stop") {
+            const msg = event && event.data;
+            if (!msg) return;
+            if (msg.type === "stop") {
                 this.isActive = false;
+            } else if (msg.type === "setCalibrationMode") {
+                const nextMode = Boolean(msg.enabled);
+                if (this.calibrationMode !== nextMode) {
+                    this.calibrationMode = nextMode;
+                    if (!nextMode) {
+                        // Discard stale pre-calibration samples before resuming 4096-window detection
+                        this.writeIndex = 0;
+                        this.samplesSinceHop = 0;
+                        this.totalSamples = 0;
+                    }
+                }
             }
         };
     }
@@ -36,6 +63,24 @@ class PianoCaptureWorkletProcessor extends AudioWorkletProcessor {
         if (!channelData || channelData.length === 0) return true;
 
         const len = channelData.length;
+
+        if (this.calibrationMode) {
+            const frame = typeof currentFrame === "number" ? currentFrame : this._fallbackFrame;
+            this._fallbackFrame += len;
+            const samples = new Float32Array(channelData);
+            const sr = typeof sampleRate === "number" ? sampleRate : 48000;
+            this.port.postMessage(
+                {
+                    type: "calChunk",
+                    samples,
+                    frame,
+                    sampleRate: sr
+                },
+                [samples.buffer]
+            );
+            return true;
+        }
+
         const winSize = this.windowSize;
 
         for (let i = 0; i < len; i++) {
@@ -64,13 +109,14 @@ class PianoCaptureWorkletProcessor extends AudioWorkletProcessor {
                 sumSq += s * s;
             }
             const rms = Math.sqrt(sumSq / winSize);
+            const sr = typeof sampleRate === "number" ? sampleRate : 48000;
 
             this.port.postMessage(
                 {
                     type: "audio_frame",
                     frame,
                     rms,
-                    sampleRate
+                    sampleRate: sr
                 },
                 [frame.buffer]
             );
@@ -80,4 +126,6 @@ class PianoCaptureWorkletProcessor extends AudioWorkletProcessor {
     }
 }
 
-registerProcessor("piano-capture-worklet", PianoCaptureWorkletProcessor);
+if (typeof registerProcessor === "function") {
+    registerProcessor("piano-capture-worklet", PianoCaptureWorkletProcessor);
+}

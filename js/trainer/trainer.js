@@ -1,14 +1,20 @@
 /**
- * Acoustic Sound & Data Trainer Controller (61-Key Piano, G-C-E-A Ukulele & Hindustani Vocal)
- * ===========================================================================================
+ * Acoustic Sound & Data Trainer Controller (61-Key Piano, G-C-E-A Ukulele, Steel-String Guitar & Hindustani Vocal)
+ * =================================================================================================================
  * Guides the user step-by-step through acoustic WAV data collection with play-along
  * reference tones/strums/swaras, synchronized countdown metronome, instrument-aware mini
- * visualizer (61-key keyboard, 4-string ukulele diagram, OR Hindustani Swara guide),
- * live audio level meter, instant playback review, and live server recalibration.
+ * visualizer (61-key keyboard, 4-string ukulele diagram, 6-string guitar diagram, OR
+ * Hindustani Swara guide), live audio level meter, instant playback review, and live server recalibration.
  */
 
 import { DATASET_STEPS, CATEGORIES } from "./curriculum.js";
 import { UKULELE_TRAINING_CURRICULUM, UKULELE_DATASET_CATEGORIES } from "./ukulele_curriculum.js";
+import {
+    GUITAR_TRAINING_CURRICULUM,
+    GUITAR_DATASET_CATEGORIES,
+    GUITAR_SPEC,
+    GUITAR_PLAYER_VIEW_STRINGS
+} from "./guitar_curriculum.js";
 import {
     VOCAL_TRAINING_CURRICULUM,
     VOCAL_DATASET_CATEGORIES,
@@ -31,6 +37,11 @@ const UKULELE_FINGER_COLORS = {
     3: "#4090F8", // Ring — Azure
     4: "#E86078"  // Pinky — Muted Rose
 };
+
+// Canonical 5-finger palette shared identically across Piano, Ukulele, and Acoustic Guitar
+const GUITAR_FINGER_COLORS = UKULELE_FINGER_COLORS;
+
+const GUITAR_TAB_STRINGS = GUITAR_SPEC.strings;
 
 const UKULELE_TAB_STRINGS = [
     { tabIndex: 0, chordIndex: 3, name: "A4", letter: "A", openMidi: 69 },
@@ -171,6 +182,179 @@ function _injectUkuleleDiagramFallbackStyles() {
     document.head.appendChild(style);
 }
 
+function _injectGuitarDiagramFallbackStyles() {
+    if (typeof document === "undefined") return;
+    if (document.getElementById("gtr-trainer-diagram-styles")) return;
+    const style = document.createElement("style");
+    style.id = "gtr-trainer-diagram-styles";
+    style.textContent = `
+        .gtr-trainer-diagram {
+            width: 100%;
+            background: #0F131C;
+            border: 1px solid rgba(226, 201, 138, 0.18);
+            border-radius: 10px;
+            padding: 10px 12px 11px;
+            box-sizing: border-box;
+            color: #F1F5F9;
+        }
+        .gtr-trainer-diagram-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            margin-bottom: 6px;
+            font-size: 11px;
+            color: #94A3B8;
+        }
+        .gtr-trainer-diagram-badge {
+            font-weight: 600;
+            color: #E2C98A;
+            letter-spacing: 0.02em;
+        }
+        .gtr-trainer-diagram-strum {
+            font-size: 10.5px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            background: rgba(226, 201, 138, 0.10);
+            border: 1px solid rgba(226, 201, 138, 0.22);
+            color: #E9D5A1;
+        }
+        .gtr-trainer-side-caption {
+            font-size: 9.5px;
+            letter-spacing: 0.03em;
+            color: #94A3B8;
+            padding-left: 42px;
+        }
+        .gtr-trainer-side-caption.is-chin {
+            margin-bottom: 3px;
+            color: #D4B574;
+        }
+        .gtr-trainer-side-caption.is-floor {
+            margin-top: 5px;
+            color: #94A3B8;
+        }
+        .gtr-trainer-fret-header {
+            display: grid;
+            align-items: center;
+            margin-bottom: 3px;
+            padding-left: 42px;
+            font-size: 10px;
+            color: #64748B;
+            text-align: center;
+        }
+        .gtr-trainer-grid {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .gtr-trainer-barre-layer {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: 42px;
+            right: 0;
+            pointer-events: none;
+            z-index: 2;
+        }
+        .gtr-trainer-barre {
+            position: absolute;
+            width: 16px;
+            border-radius: 999px;
+            opacity: 0.88;
+            box-shadow: 0 1px 6px rgba(0, 0, 0, 0.48);
+            border: 1px solid rgba(255, 255, 255, 0.24);
+            box-sizing: border-box;
+        }
+        .gtr-trainer-string-row {
+            display: grid;
+            align-items: center;
+            position: relative;
+            height: 20px;
+        }
+        .gtr-trainer-string-label {
+            font-size: 10px;
+            font-weight: 600;
+            color: #CBD5E1;
+            width: 42px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: space-between;
+            padding-right: 5px;
+            box-sizing: border-box;
+        }
+        .gtr-trainer-nut-status {
+            font-size: 10px;
+            width: 14px;
+            text-align: center;
+            color: #64748B;
+        }
+        .gtr-trainer-nut-status.is-open {
+            color: #48A870;
+            font-weight: 700;
+        }
+        .gtr-trainer-nut-status.is-muted {
+            color: #94A3B8;
+            font-weight: 700;
+        }
+        .gtr-trainer-cells {
+            display: grid;
+            flex: 1;
+            position: relative;
+            height: 20px;
+            border-left: 3px solid rgba(226, 201, 138, 0.52);
+            background: linear-gradient(180deg, rgba(255,255,255,0.022), rgba(255,255,255,0.005));
+            border-radius: 0 4px 4px 0;
+        }
+        .gtr-trainer-string-wire {
+            position: absolute;
+            left: 0;
+            right: 0;
+            top: 50%;
+            transform: translateY(-50%);
+            pointer-events: none;
+        }
+        .gtr-trainer-string-wire.is-wound {
+            height: 2px;
+            background: linear-gradient(90deg, rgba(212, 168, 106, 0.46), rgba(186, 144, 88, 0.34));
+        }
+        .gtr-trainer-string-wire.is-plain {
+            height: 1.2px;
+            background: rgba(226, 232, 240, 0.38);
+        }
+        .gtr-trainer-cell {
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-right: 1px solid rgba(228, 224, 214, 0.14);
+            cursor: pointer;
+            z-index: 1;
+        }
+        .gtr-trainer-dot {
+            position: relative;
+            z-index: 3;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 9.5px;
+            font-weight: 700;
+            color: #0B0E14;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.48);
+        }
+        .gtr-trainer-silence-note {
+            text-align: center;
+            padding: 14px 8px;
+            font-size: 12px;
+            color: #94A3B8;
+        }
+    `;
+    document.head.appendChild(style);
+}
+
 export class SoundCollectionTrainer {
     constructor(synth, keyboard, mic, options = {}) {
         this.synth = synth;
@@ -181,7 +365,9 @@ export class SoundCollectionTrainer {
 
         this.instrument = options.instrument === "ukulele"
             ? "ukulele"
-            : (options.instrument === "vocal" ? "vocal" : "piano");
+            : (options.instrument === "guitar"
+                ? "guitar"
+                : (options.instrument === "vocal" ? "vocal" : "piano"));
         this.vocalConfig = {
             voiceType: options.vocalConfig?.voiceType === "female" ? "female" : "male",
             saMidi: Number.isFinite(Number(options.vocalConfig?.saMidi))
@@ -200,6 +386,8 @@ export class SoundCollectionTrainer {
         this.pianoCategories = [...CATEGORIES];
         this.ukuleleSteps = [...UKULELE_TRAINING_CURRICULUM];
         this.ukuleleCategories = [...UKULELE_DATASET_CATEGORIES];
+        this.guitarSteps = [...GUITAR_TRAINING_CURRICULUM];
+        this.guitarCategories = [...GUITAR_DATASET_CATEGORIES];
         this.vocalStepsRaw = Array.isArray(VOCAL_TRAINING_CURRICULUM) ? [...VOCAL_TRAINING_CURRICULUM] : [];
         this.vocalCategories = Array.isArray(VOCAL_DATASET_CATEGORIES) ? [...VOCAL_DATASET_CATEGORIES] : [];
         this.vocalSteps = this._resolveVocalSteps(this.vocalStepsRaw, this.vocalConfig);
@@ -207,10 +395,14 @@ export class SoundCollectionTrainer {
         // Active curriculum state
         this.steps = this.instrument === "ukulele"
             ? [...this.ukuleleSteps]
-            : (this.instrument === "vocal" ? [...this.vocalSteps] : [...this.pianoSteps]);
+            : (this.instrument === "guitar"
+                ? [...this.guitarSteps]
+                : (this.instrument === "vocal" ? [...this.vocalSteps] : [...this.pianoSteps]));
         this.categories = this.instrument === "ukulele"
             ? [...this.ukuleleCategories]
-            : (this.instrument === "vocal" ? [...this.vocalCategories] : [...this.pianoCategories]);
+            : (this.instrument === "guitar"
+                ? [...this.guitarCategories]
+                : (this.instrument === "vocal" ? [...this.vocalCategories] : [...this.pianoCategories]));
         this.activeCategory = "all";
         this.filteredSteps = [...this.steps];
         this.currentStepIdx = 0; // Index in filteredSteps
@@ -326,12 +518,15 @@ export class SoundCollectionTrainer {
 
     /**
      * Hot-swap between `"piano"` (61-key 28 steps), `"ukulele"` (G-C-E-A 31 steps),
-     * and `"vocal"` (Hindustani 18-step / Quick 8 voice & tonic calibration).
+     * `"guitar"` (6-string E-A-D-G-B-e 36 steps / Quick 16 Essential), and `"vocal"`
+     * (Hindustani 18-step / Quick 8 voice & tonic calibration).
      */
     setInstrument(instrument, { synth, keyboard, steps, categories, vocalConfig } = {}) {
         const nextMode = instrument === "ukulele"
             ? "ukulele"
-            : (instrument === "vocal" ? "vocal" : "piano");
+            : (instrument === "guitar"
+                ? "guitar"
+                : (instrument === "vocal" ? "vocal" : "piano"));
 
         this.stopAutoAdvanceTimer();
         this.abortRecording();
@@ -370,6 +565,8 @@ export class SoundCollectionTrainer {
             this.steps = [...steps];
         } else if (nextMode === "ukulele") {
             this.steps = [...this.ukuleleSteps];
+        } else if (nextMode === "guitar") {
+            this.steps = [...this.guitarSteps];
         } else if (nextMode === "vocal") {
             this.steps = [...this.vocalSteps];
         } else {
@@ -380,6 +577,8 @@ export class SoundCollectionTrainer {
             this.categories = [...categories];
         } else if (nextMode === "ukulele") {
             this.categories = [...this.ukuleleCategories];
+        } else if (nextMode === "guitar") {
+            this.categories = [...this.guitarCategories];
         } else if (nextMode === "vocal") {
             this.categories = [...this.vocalCategories];
         } else {
@@ -422,6 +621,14 @@ export class SoundCollectionTrainer {
                 subtitle: "Standard High-G 4-String Calibration (Open G4-C4-E4-A4 · Frets 0–12 · Chords & Unisons)",
                 recalBtn: "Recalibrate Ukulele Detector",
                 recalBusy: "Calibrating Ukulele…"
+            };
+        }
+        if (this.instrument === "guitar") {
+            return {
+                title: "Acoustic Guitar Data Trainer (E-A-D-G-B-e)",
+                subtitle: "6-String Steel-Bronze Calibration (Open E2–E4 · Frets 0–12 · Chords & 5 Unison Pairs · Quick 16 Essential)",
+                recalBtn: "Recalibrate Guitar Detector",
+                recalBusy: "Calibrating Guitar…"
             };
         }
         if (this.instrument === "vocal") {
@@ -799,15 +1006,22 @@ export class SoundCollectionTrainer {
                             );
                         }
                     } else {
-                        const polyF1 =
-                            activeInst === "ukulele"
-                                ? data.profile?.benchmarkSummary?.strummedChordsZeroShot?.f1
-                                : data.profile?.benchmarkSummary?.polyphonicSubset?.calibratedPolyZeroShot?.f1;
-                        const metricLabel = activeInst === "ukulele" ? "Chord F1" : "Poly F1";
+                        const isFretted = activeInst === "ukulele" || activeInst === "guitar";
+                        const polyF1 = isFretted
+                            ? (
+                                data.profile?.benchmarkSummary?.strummedChordsZeroShot?.f1 ??
+                                data.profile?.benchmarkSummary?.chordF1 ??
+                                data.profile?.benchmarkSummary?.singleNoteAccuracy
+                            )
+                            : data.profile?.benchmarkSummary?.polyphonicSubset?.calibratedPolyZeroShot?.f1;
+                        const metricLabel = isFretted ? "Chord F1" : "Poly F1";
+                        const instDisplay = activeInst === "ukulele"
+                            ? "Ukulele"
+                            : (activeInst === "guitar" ? "Guitar" : "Piano");
                         this.dom.btnRecalibrateDetector.innerHTML = `<span>✓ Calibrated (${polyF1 ?? 100}% ${metricLabel})</span>`;
                         if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
                             window.showAppToast(
-                                `${activeInst === "ukulele" ? "Ukulele" : "Piano"} detector calibrated (${polyF1 ?? 100}% ${metricLabel})`,
+                                `${instDisplay} detector calibrated (${polyF1 ?? 100}% ${metricLabel})`,
                                 "success"
                             );
                         }
@@ -841,7 +1055,9 @@ export class SoundCollectionTrainer {
         this.dom.btnResetDataset.addEventListener("click", async () => {
             const label = this.instrument === "ukulele"
                 ? "ukulele"
-                : (this.instrument === "vocal" ? "vocal" : "piano");
+                : (this.instrument === "guitar"
+                    ? "guitar"
+                    : (this.instrument === "vocal" ? "vocal" : "piano"));
             if (!this._resetConfirmPending) {
                 this._resetConfirmPending = true;
                 this.dom.btnResetDataset.classList.add("confirm-pending");
@@ -988,7 +1204,9 @@ export class SoundCollectionTrainer {
         this.dom.stepPill.textContent = `Step ${this.currentStepIdx + 1} of ${this.filteredSteps.length}`;
         const quickBadge = this.instrument === "vocal" && (step.quickEssential || step.essential)
             ? " · Quick 8"
-            : "";
+            : (this.instrument === "guitar" && (step.quickEssential || step.essential)
+                ? " · Quick 16"
+                : "");
         this.dom.targetCatTag.textContent = `${step.categoryLabel || step.category || "Step"}${quickBadge}`;
         this.dom.targetStepTitle.textContent = step.title;
         this.dom.targetStepSub.textContent = step.subtitle || "";
@@ -1014,6 +1232,14 @@ export class SoundCollectionTrainer {
                     <span class="capsule-clef">♪</span>
                     <span class="capsule-name">${step.rangeLabel || "NATURAL VOICE"}</span>
                     <span class="capsule-freq">Sing Comfortably · Auto-Detects Your Sa</span>
+                `;
+            } else if (this.instrument === "guitar" && step.strumType === "noise_negative") {
+                capsule.className = "target-note-capsule silence";
+                capsule.style.background = "#475569";
+                capsule.innerHTML = `
+                    <span class="capsule-clef">×</span>
+                    <span class="capsule-name">MUTED CHUCK &amp; SQUEAK</span>
+                    <span class="capsule-freq">Negative Gate · Zero Pitched Notes</span>
                 `;
             } else {
                 capsule.className = "target-note-capsule silence";
@@ -1049,6 +1275,22 @@ export class SoundCollectionTrainer {
                 `;
                 this.dom.targetNotesContainer.appendChild(capsule);
             });
+        } else if (this.instrument === "guitar") {
+            step.targetNotes.forEach((n) => {
+                const finger = typeof n.finger === "number" ? n.finger : (n.fret === 0 ? 0 : Math.min(4, n.fret || 1));
+                const bg = GUITAR_FINGER_COLORS[finger] || "#48A870";
+                const strMeta = GUITAR_TAB_STRINGS[n.string] || { letter: "?", name: "?", number: "" };
+                const fretLabel = n.fret === 0 ? "Open" : `Fret ${n.fret}`;
+                const capsule = document.createElement("div");
+                capsule.className = "target-note-capsule";
+                capsule.style.background = bg;
+                capsule.innerHTML = `
+                    <span class="capsule-clef">${strMeta.name}</span>
+                    <span class="capsule-name">${n.name}</span>
+                    <span class="capsule-freq">Str ${strMeta.number} (${strMeta.name}) · ${fretLabel} · ${Math.round(n.freq)} Hz</span>
+                `;
+                this.dom.targetNotesContainer.appendChild(capsule);
+            });
         } else {
             step.targetNotes.forEach((n) => {
                 const noteInfo =
@@ -1071,11 +1313,13 @@ export class SoundCollectionTrainer {
             });
         }
 
-        // Render mini visual preview (61-key piano, 4-string ukulele diagram, OR Hindustani Swara guide)
+        // Render mini visual preview (61-key piano, 4-string ukulele, 6-string guitar, OR Hindustani Swara guide)
         if (this.instrument === "vocal") {
             this.renderMiniVocalGuide(step);
         } else if (this.instrument === "ukulele") {
             this.renderMiniUkuleleDiagram(step);
+        } else if (this.instrument === "guitar") {
+            this.renderMiniGuitarDiagram(step);
         } else {
             this.renderMiniKeyboard(step);
         }
@@ -1098,7 +1342,7 @@ export class SoundCollectionTrainer {
                 detNote = ` · Detected: ${swTag}${stats.detectedNote || ""} (${Math.round(stats.dominantFreq)} Hz)`;
             } else if (stats.detectedNote) {
                 detNote =
-                    this.instrument === "ukulele"
+                    this.instrument === "ukulele" || this.instrument === "guitar"
                         ? ` · Detected: ${stats.detectedNote} (${stats.dominantFreq} Hz)`
                         : ` · Detected: ${stats.detectedNote} (Key #${stats.detectedKey61} · ${stats.dominantFreq} Hz)`;
             } else if (stats.dominantFreq) {
@@ -1383,6 +1627,214 @@ export class SoundCollectionTrainer {
     }
 
     /**
+     * Render a calm Studio Obsidian & Acoustic Ivory mini 6-string Guitar diagram in PLAYER'S VIEW
+     * (thick wound Low E2 on top "▲ Chin / Bass side" -> thin plain High E4 on bottom "▼ Floor / Treble side").
+     * Shows muted × nut badges, open O circles, finger-colored fret dots, barre span overlay,
+     * and clickable cells that audition via `this.synth.playNote`.
+     */
+    renderMiniGuitarDiagram(step) {
+        _injectGuitarDiagramFallbackStyles();
+        const container = this.dom.miniKeysPreview;
+        if (!container) return;
+        container.innerHTML = "";
+
+        const root = document.createElement("div");
+        root.className = "gtr-trainer-diagram";
+
+        const strumLabels = {
+            silence: "Silence Floor",
+            noise_negative: "Muted Chuck & Squeak",
+            pluck: "Single Pluck",
+            double_stop: "Double-Stop Pinch",
+            unison: "Unison Dual-String",
+            down_strum: "↓ Down-Strum (E2 → E4)",
+            up_strum: "↑ Up-Strum (E4 → E2)",
+            arpeggio: "↓ Slow Roll (~110 ms)"
+        };
+
+        const fretsEadgbe = Array.isArray(step.targetFrets) && step.targetFrets.length === 6
+            ? step.targetFrets
+            : [-1, -1, -1, -1, -1, -1];
+        const shapeStr = fretsEadgbe.map((f) => (f < 0 ? "X" : String(f))).join("-");
+        const headerBadge = step.chordSymbol
+            ? `${step.chordSymbol} · Shape [${shapeStr}]`
+            : step.category === "silence"
+                ? "Ambient Calibration · 6-String Quiet"
+                : step.strumType === "noise_negative"
+                    ? "Negative Calibration · All 6 Strings Muted"
+                    : `Tab Shape [${shapeStr}]`;
+
+        const head = document.createElement("div");
+        head.className = "gtr-trainer-diagram-head";
+        head.innerHTML = `
+            <span class="gtr-trainer-diagram-badge">${headerBadge}</span>
+            <span class="gtr-trainer-diagram-strum">${strumLabels[step.strumType] || "Pluck"}</span>
+        `;
+        root.appendChild(head);
+
+        if (step.category === "silence" || step.strumType === "noise_negative" || (!step.targetNotes || step.targetNotes.length === 0)) {
+            const msg = document.createElement("div");
+            msg.className = "gtr-trainer-silence-note";
+            msg.textContent = step.strumType === "noise_negative"
+                ? "Lightly rest your fretting palm across all 6 strings (× × × × × ×) — play 2 muted chucks & slide along wound E2/A2."
+                : "Keep all 6 steel strings (E2 · A2 · D3 · G3 · B3 · E4) quiet while the room noise floor is captured.";
+            root.appendChild(msg);
+            container.appendChild(root);
+            return;
+        }
+
+        // Determine visible 5-fret window (1..5 for open/low position, sliding window up to fret 12)
+        const positiveFrets = fretsEadgbe.filter((f) => f > 0);
+        const maxF = positiveFrets.length > 0 ? Math.max(...positiveFrets) : 4;
+        const minF = positiveFrets.length > 0 ? Math.min(...positiveFrets) : 1;
+        let startFret = 1;
+        let endFret = 5;
+        if (maxF > 5) {
+            startFret = Math.max(1, minF - 1);
+            endFret = Math.min(12, Math.max(maxF + 1, startFret + 4));
+            startFret = Math.max(1, endFret - 4);
+        }
+        const numCols = endFret - startFret + 1;
+
+        // Build lookup from tabString (0=E4 .. 5=E2) -> targetNote metadata
+        const noteByTabString = new Map();
+        (step.targetNotes || []).forEach((n) => {
+            if (typeof n.string === "number") {
+                noteByTabString.set(n.string, n);
+            }
+        });
+
+        const chinCaption = document.createElement("div");
+        chinCaption.className = "gtr-trainer-side-caption is-chin";
+        chinCaption.textContent = "▲ Chin / Bass side · thickest Low E2 string (String 6)";
+        root.appendChild(chinCaption);
+
+        // Fret number header
+        const fretHead = document.createElement("div");
+        fretHead.className = "gtr-trainer-fret-header";
+        fretHead.style.gridTemplateColumns = `repeat(${numCols}, 1fr)`;
+        for (let f = startFret; f <= endFret; f++) {
+            const span = document.createElement("span");
+            span.textContent = `F${f}`;
+            fretHead.appendChild(span);
+        }
+        root.appendChild(fretHead);
+
+        const grid = document.createElement("div");
+        grid.className = "gtr-trainer-grid";
+
+        // Optional barre span bar overlay (aligned over the fret cells column area)
+        if (
+            step.barre &&
+            typeof step.barre.fret === "number" &&
+            step.barre.fret >= startFret &&
+            step.barre.fret <= endFret
+        ) {
+            const colIdx = step.barre.fret - startFret;
+            const fromRow = Number.isInteger(step.barre.fromString)
+                ? step.barre.fromString
+                : (Number.isInteger(step.barre.fromTabString) ? 5 - step.barre.fromTabString : 0);
+            const toRow = Number.isInteger(step.barre.toString)
+                ? step.barre.toString
+                : (Number.isInteger(step.barre.toTabString) ? 5 - step.barre.toTabString : 5);
+            const minRow = Math.max(0, Math.min(5, Math.min(fromRow, toRow)));
+            const maxRow = Math.max(0, Math.min(5, Math.max(fromRow, toRow)));
+            const barreFinger = Number.isInteger(step.barre.finger) ? step.barre.finger : 1;
+
+            const barreLayer = document.createElement("div");
+            barreLayer.className = "gtr-trainer-barre-layer";
+
+            const barreBar = document.createElement("div");
+            barreBar.className = "gtr-trainer-barre";
+            const colCenterPct = ((colIdx + 0.5) / numCols) * 100;
+            barreBar.style.left = `calc(${colCenterPct}% - 8px)`;
+            barreBar.style.top = `${minRow * 24 + 2}px`;
+            barreBar.style.height = `${(maxRow - minRow) * 24 + 16}px`;
+            barreBar.style.background = GUITAR_FINGER_COLORS[barreFinger] || "#F0C830";
+            barreBar.title = `Barre Fret ${step.barre.fret} (Finger ${barreFinger})`;
+
+            barreLayer.appendChild(barreBar);
+            grid.appendChild(barreLayer);
+        }
+
+        // Render 6 strings in PLAYER'S VIEW: E2 (top) -> A2 -> D3 -> G3 -> B3 -> E4 (bottom)
+        GUITAR_PLAYER_VIEW_STRINGS.forEach((strInfo) => {
+            const fretVal = fretsEadgbe[strInfo.chordIndex];
+            const noteMeta = noteByTabString.get(strInfo.tabIndex) || null;
+
+            const row = document.createElement("div");
+            row.className = "gtr-trainer-string-row";
+            row.dataset.string = String(strInfo.tabIndex);
+            row.style.gridTemplateColumns = "42px 1fr";
+
+            const label = document.createElement("div");
+            label.className = "gtr-trainer-string-label";
+            const nutChar = fretVal === 0 ? "O" : fretVal < 0 ? "×" : "·";
+            const nutClass = fretVal === 0 ? "is-open" : (fretVal < 0 ? "is-muted" : "");
+            label.innerHTML = `<span>${strInfo.name}</span><span class="gtr-trainer-nut-status ${nutClass}">${nutChar}</span>`;
+            if (fretVal === 0) {
+                label.style.cursor = "pointer";
+                label.title = `Hear open ${strInfo.name} (String ${strInfo.number})`;
+                label.addEventListener("click", () => {
+                    if (this.synth) {
+                        if (typeof this.synth.init === "function") this.synth.init();
+                        if (typeof this.synth.resume === "function") this.synth.resume();
+                        this.synth.playNote(strInfo.openMidi, 1.0, 0.8, { string: strInfo.tabIndex, fret: 0 });
+                    }
+                });
+            }
+            row.appendChild(label);
+
+            const cellsWrap = document.createElement("div");
+            cellsWrap.className = "gtr-trainer-cells";
+            cellsWrap.style.gridTemplateColumns = `repeat(${numCols}, 1fr)`;
+
+            const wire = document.createElement("div");
+            wire.className = `gtr-trainer-string-wire ${strInfo.wound ? "is-wound" : "is-plain"}`;
+            cellsWrap.appendChild(wire);
+
+            for (let f = startFret; f <= endFret; f++) {
+                const cell = document.createElement("div");
+                cell.className = "gtr-trainer-cell";
+                cell.dataset.string = String(strInfo.tabIndex);
+                cell.dataset.fret = String(f);
+                if (fretVal === f) {
+                    const finger =
+                        noteMeta && typeof noteMeta.finger === "number"
+                            ? noteMeta.finger
+                            : Math.min(4, Math.max(1, f - startFret + 1));
+                    const dot = document.createElement("span");
+                    dot.className = "gtr-trainer-dot";
+                    dot.style.background = GUITAR_FINGER_COLORS[finger] || "#F0C830";
+                    dot.textContent = String(finger);
+                    dot.title = `${strInfo.name} (String ${strInfo.number}) Fret ${f}${noteMeta ? ` · ${noteMeta.name}` : ""}`;
+                    cell.appendChild(dot);
+                }
+                cell.addEventListener("click", () => {
+                    if (this.synth) {
+                        if (typeof this.synth.init === "function") this.synth.init();
+                        if (typeof this.synth.resume === "function") this.synth.resume();
+                        this.synth.playNote(strInfo.openMidi + f, 1.0, 0.8, { string: strInfo.tabIndex, fret: f });
+                    }
+                });
+                cellsWrap.appendChild(cell);
+            }
+
+            row.appendChild(cellsWrap);
+            grid.appendChild(row);
+        });
+
+        root.appendChild(grid);
+
+        const floorCaption = document.createElement("div");
+        floorCaption.className = "gtr-trainer-side-caption is-floor";
+        floorCaption.textContent = "▼ Floor / Treble side · thinnest High E4 string (String 1)";
+        root.appendChild(floorCaption);
+
+        container.appendChild(root);
+    }
+
+    /**
      * Render a full 61-key visual keyboard (C2 to C7, Keys #1 to #61) in the target card
      */
     renderMiniKeyboard(step) {
@@ -1460,15 +1912,17 @@ export class SoundCollectionTrainer {
             return;
         }
 
-        if (this.instrument === "ukulele" && typeof this.keyboard.setTargetNotes === "function") {
+        if ((this.instrument === "ukulele" || this.instrument === "guitar") && typeof this.keyboard.setTargetNotes === "function") {
+            const palette = this.instrument === "guitar" ? GUITAR_FINGER_COLORS : UKULELE_FINGER_COLORS;
             const targets = step.targetNotes.map((n) => ({
                 pitch: n.midi,
                 midi: n.midi,
                 string: n.string,
                 fret: n.fret,
                 finger: typeof n.finger === "number" ? n.finger : (n.fret === 0 ? 0 : 1),
-                fingerColor: UKULELE_FINGER_COLORS[typeof n.finger === "number" ? n.finger : 0] || "#48A870",
-                chordSymbol: step.chordSymbol || null
+                fingerColor: palette[typeof n.finger === "number" ? n.finger : 0] || "#48A870",
+                chordSymbol: step.chordSymbol || null,
+                barre: step.barre || null
             }));
             this.keyboard.setTargetNotes(targets);
             return;
@@ -1554,7 +2008,7 @@ export class SoundCollectionTrainer {
         }
 
         if (
-            this.instrument === "ukulele" &&
+            (this.instrument === "ukulele" || this.instrument === "guitar") &&
             step.targetNotes.length > 1 &&
             typeof this.synth.playStrum === "function"
         ) {
@@ -1566,13 +2020,13 @@ export class SoundCollectionTrainer {
                 fret: n.fret,
                 velocity
             }));
-            this.synth.playStrum(strumNotes, 1.5, dir, { velocity });
+            this.synth.playStrum(strumNotes, this.instrument === "guitar" ? 1.8 : 1.5, dir, { velocity });
             return;
         }
 
         step.targetNotes.forEach((n) => {
-            if (this.instrument === "ukulele") {
-                this.synth.playNote(n.midi, 1.4, velocity, { string: n.string, fret: n.fret });
+            if (this.instrument === "ukulele" || this.instrument === "guitar") {
+                this.synth.playNote(n.midi, this.instrument === "guitar" ? 1.7 : 1.4, velocity, { string: n.string, fret: n.fret });
             } else {
                 this.synth.playNote(n.midi, 1.4, velocity);
             }
@@ -1643,11 +2097,13 @@ export class SoundCollectionTrainer {
         this.dom.countdownNumber.textContent = "●";
         this.dom.countdownStatus.textContent = step.category === "silence"
             ? "STAY SILENT"
-            : this.instrument === "vocal"
-                ? "SING & HOLD"
-                : this.instrument === "ukulele" && step.category === "chords"
-                    ? "STRUM & LET RING"
-                    : "PLAY & HOLD";
+            : step.strumType === "noise_negative"
+                ? "MUTE & SLIDE"
+                : this.instrument === "vocal"
+                    ? "SING & HOLD"
+                    : (this.instrument === "ukulele" || this.instrument === "guitar") && step.category === "chords"
+                        ? "STRUM & LET RING"
+                        : "PLAY & HOLD";
         this.dom.countdownStage.classList.add("recording");
 
         if (this.synth) {
@@ -1665,7 +2121,7 @@ export class SoundCollectionTrainer {
                         swaraOffset: n.swaraOffset
                     });
                 } else if (
-                    this.instrument === "ukulele" &&
+                    (this.instrument === "ukulele" || this.instrument === "guitar") &&
                     step.targetNotes.length > 1 &&
                     typeof this.synth.playStrum === "function"
                 ) {
@@ -1677,7 +2133,11 @@ export class SoundCollectionTrainer {
                     );
                 } else {
                     step.targetNotes.forEach((n) => {
-                        this.synth.playNote(n.midi, dur, 0.75);
+                        if (this.instrument === "ukulele" || this.instrument === "guitar") {
+                            this.synth.playNote(n.midi, dur, 0.75, { string: n.string, fret: n.fret });
+                        } else {
+                            this.synth.playNote(n.midi, dur, 0.75);
+                        }
                     });
                 }
             }
@@ -1728,9 +2188,13 @@ export class SoundCollectionTrainer {
         const result = await this.recorder.stopRecording();
         const stats = result.stats;
 
-        const minRmsGate = this.instrument === "vocal" ? 0.005 : (this.instrument === "ukulele" ? 0.006 : 0.008);
+        const minRmsGate = this.instrument === "vocal"
+            ? 0.005
+            : (this.instrument === "guitar"
+                ? 0.0055
+                : (this.instrument === "ukulele" ? 0.006 : 0.008));
         let isQuiet = stats.rms < minRmsGate;
-        if (step.category === "silence") {
+        if (step.category === "silence" || step.strumType === "noise_negative") {
             isQuiet = false;
         }
 
@@ -1744,6 +2208,8 @@ export class SoundCollectionTrainer {
             targetNotes: step.targetNotes,
             targetFrets: step.targetFrets || null,
             expectedMidis: step.expectedMidis || (step.targetNotes || []).map((n) => n.midi),
+            chordSymbol: step.chordSymbol || null,
+            barre: step.barre || null,
             strumType: step.strumType || null,
             expectedDynamic: step.expectedDynamic || "normal",
             tonicSaMidi: this.instrument === "vocal" ? this.vocalConfig.saMidi : null,
@@ -1773,7 +2239,7 @@ export class SoundCollectionTrainer {
             const swTag = sw ? `${sw.displayLabel} (${sw.devanagari}) · ` : "";
             detSummary = `Detected: ${swTag}${stats.detectedNote || ""} (${Math.round(stats.dominantFreq)} Hz)`;
         } else if (stats.detectedNote) {
-            detSummary = this.instrument === "ukulele"
+            detSummary = (this.instrument === "ukulele" || this.instrument === "guitar")
                 ? `Detected: ${stats.detectedNote} (${stats.dominantFreq} Hz)`
                 : `Detected: ${stats.detectedNote} (Key #${stats.detectedKey61} · ${stats.dominantFreq} Hz)`;
         }

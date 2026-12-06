@@ -17,6 +17,7 @@ import java.util.zip.ZipOutputStream
  *   - songs_data/ JSON files (seeded from bundled APK assets/www/songs_data/)
  *   - audio_dataset/ (Piano 61-key samples, manifest.json, calibrated_profile.json)
  *   - audio_dataset/ukulele/ (Ukulele G-C-E-A samples, manifest.json, calibrated_profile.json)
+ *   - audio_dataset/guitar/ (Steel-string Acoustic Guitar E-A-D-G-B-E samples, manifest.json, calibrated_profile.json)
  *   - audio_dataset/vocal/ (Hindustani Vocal samples, manifest.json, calibrated_profile.json)
  */
 class AppDataStore(
@@ -35,6 +36,11 @@ class AppDataStore(
     val ukuleleManifestFile = File(ukuleleDatasetDir, "manifest.json")
     val ukuleleProfileFile = File(ukuleleDatasetDir, "calibrated_profile.json")
 
+    val guitarDatasetDir = File(pianoDatasetDir, "guitar")
+    val guitarSamplesDir = File(guitarDatasetDir, "samples")
+    val guitarManifestFile = File(guitarDatasetDir, "manifest.json")
+    val guitarProfileFile = File(guitarDatasetDir, "calibrated_profile.json")
+
     val vocalDatasetDir = File(pianoDatasetDir, "vocal")
     val vocalSamplesDir = File(vocalDatasetDir, "samples")
     val vocalManifestFile = File(vocalDatasetDir, "manifest.json")
@@ -49,6 +55,7 @@ class AppDataStore(
         songsDir.mkdirs()
         pianoSamplesDir.mkdirs()
         ukuleleSamplesDir.mkdirs()
+        guitarSamplesDir.mkdirs()
         vocalSamplesDir.mkdirs()
         sessionRecordingsDir.mkdirs()
         seedBundledSongs()
@@ -70,30 +77,35 @@ class AppDataStore(
 
     private fun normalizeInstrument(instrument: String?): String = when (instrument?.trim()?.lowercase()) {
         "ukulele" -> "ukulele"
+        "guitar" -> "guitar"
         "vocal" -> "vocal"
         else -> "piano"
     }
 
     private fun datasetDir(instrument: String): File = when (normalizeInstrument(instrument)) {
         "ukulele" -> ukuleleDatasetDir
+        "guitar" -> guitarDatasetDir
         "vocal" -> vocalDatasetDir
         else -> pianoDatasetDir
     }
 
     private fun samplesDir(instrument: String): File = when (normalizeInstrument(instrument)) {
         "ukulele" -> ukuleleSamplesDir
+        "guitar" -> guitarSamplesDir
         "vocal" -> vocalSamplesDir
         else -> pianoSamplesDir
     }
 
     private fun manifestFile(instrument: String): File = when (normalizeInstrument(instrument)) {
         "ukulele" -> ukuleleManifestFile
+        "guitar" -> guitarManifestFile
         "vocal" -> vocalManifestFile
         else -> pianoManifestFile
     }
 
     private fun profileFile(instrument: String): File = when (normalizeInstrument(instrument)) {
         "ukulele" -> ukuleleProfileFile
+        "guitar" -> guitarProfileFile
         "vocal" -> vocalProfileFile
         else -> pianoProfileFile
     }
@@ -153,6 +165,7 @@ class AppDataStore(
 
             val defaultPrefix = when (inst) {
                 "ukulele" -> "uku_"
+                "guitar" -> "gtr_"
                 "vocal" -> "voc_"
                 else -> ""
             }
@@ -177,6 +190,7 @@ class AppDataStore(
             val nowIso = Instant.now().toString()
             val audioUrl = when (inst) {
                 "ukulele" -> "/audio_dataset/ukulele/samples/$filename"
+                "guitar" -> "/audio_dataset/guitar/samples/$filename"
                 "vocal" -> "/audio_dataset/vocal/samples/$filename"
                 else -> "/audio_dataset/samples/$filename"
             }
@@ -250,6 +264,7 @@ class AppDataStore(
         val manifest = readManifestOrEmpty(mFile, inst)
         val profile = when (inst) {
             "ukulele" -> AcousticCalibrator.calibrateUkulele(sDir, manifest)
+            "guitar" -> AcousticCalibrator.calibrateGuitar(sDir, manifest)
             "vocal" -> AcousticCalibrator.calibrateVocal(sDir, manifest)
             else -> AcousticCalibrator.calibratePiano(sDir, manifest)
         }
@@ -288,6 +303,7 @@ class AppDataStore(
 
         val message = when (inst) {
             "ukulele" -> "Ukulele dataset reset successfully."
+            "guitar" -> "Guitar dataset reset successfully."
             "vocal" -> "Vocal dataset reset successfully."
             else -> "Dataset reset successfully."
         }

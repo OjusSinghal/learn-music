@@ -174,6 +174,167 @@ class AcousticCalibratorTest {
         AcousticCalibrator.calibrateUkulele(emptyDir, JSONObject().put("samples", JSONArray()))
     }
 
+    private fun synthesizeGuitarWavFile(
+        file: File,
+        sampleRate: Int,
+        durationSec: Double,
+        midi: Int?,
+        weakFundamental: Boolean = false,
+        inharmonicityB: Double = 0.00008,
+        amplitudeScale: Double = 1.0
+    ) {
+        val numSamples = (sampleRate * durationSec).toInt()
+        val pcm = ShortArray(numSamples)
+        if (midi == null) {
+            var seed = 88L
+            for (i in 0 until numSamples) {
+                seed = (seed * 1103515245L + 12345L) and 0x7FFFFFFFL
+                val noise = ((seed.toDouble() / 0x7FFFFFFFL) * 2.0 - 1.0) * 0.0014
+                pcm[i] = (noise * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+            }
+        } else {
+            val f0 = 440.0 * 2.0.pow((midi - 69.0) / 12.0)
+            val harms = if (weakFundamental) {
+                doubleArrayOf(0.05, 0.36, 0.28, 0.18, 0.12, 0.08, 0.05, 0.03)
+            } else {
+                doubleArrayOf(0.30, 0.22, 0.15, 0.10, 0.06, 0.04, 0.025, 0.015)
+            }
+            for (i in 0 until numSamples) {
+                val t = i.toDouble() / sampleRate
+                val env = (t / 0.008).coerceAtMost(1.0) * exp(-t * 1.1)
+                var v = 0.0
+                for (hIdx in harms.indices) {
+                    val h = hIdx + 1
+                    val fh = h * f0 * sqrt(1.0 + inharmonicityB * h * h)
+                    if (fh >= sampleRate * 0.42) break
+                    v += harms[hIdx] * sin(2.0 * PI * fh * t)
+                }
+                pcm[i] = (v * env * amplitudeScale * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+            }
+        }
+
+        val dataBytes = numSamples * 2
+        val baos = ByteArrayOutputStream(44 + dataBytes)
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
+        header.putInt(36 + dataBytes)
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
+        header.putInt(16)
+        header.putShort(1) // PCM
+        header.putShort(1) // Mono
+        header.putInt(sampleRate)
+        header.putInt(sampleRate * 2)
+        header.putShort(2)
+        header.putShort(16)
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(dataBytes)
+        baos.write(header.array())
+
+        val sampleBuf = ByteBuffer.allocate(dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+        for (s in pcm) sampleBuf.putShort(s)
+        baos.write(sampleBuf.array())
+        file.writeBytes(baos.toByteArray())
+    }
+
+    @Test
+    fun calibratesSteelStringGuitarFromRecordedWavs() {
+        val workDir = tempFolder.newFolder("gtr_samples")
+        val manifestSamples = JSONArray()
+
+        fun addStep(
+            fname: String,
+            cat: String,
+            midi: Int?,
+            weakH1: Boolean = false,
+            bVal: Double = 0.00008,
+            ampScale: Double = 1.0
+        ) {
+            synthesizeGuitarWavFile(File(workDir, fname), 48000, 1.0, midi, weakH1, bVal, ampScale)
+            val exp = if (midi != null) listOf(midi) else emptyList()
+            manifestSamples.put(
+                JSONObject()
+                    .put("id", fname.removeSuffix(".wav"))
+                    .put("filename", fname)
+                    .put("category", cat)
+                    .put("expectedMidis", JSONArray(exp))
+            )
+        }
+
+        addStep("gtr_step_01_silence.wav", "silence", null)
+        addStep("gtr_step_02_open_e2.wav", "open_strings", 40, weakH1 = true, bVal = 0.000045)
+        addStep("gtr_step_03_open_a2.wav", "open_strings", 45, weakH1 = true, bVal = 0.000050)
+        addStep("gtr_step_04_open_d3.wav", "open_strings", 50, bVal = 0.000065)
+        addStep("gtr_step_05_open_g3.wav", "open_strings", 55, bVal = 0.000090)
+        addStep("gtr_step_06_open_b3.wav", "open_strings", 59, bVal = 0.000085)
+        addStep("gtr_step_07_open_e4.wav", "open_strings", 64, bVal = 0.000105)
+        addStep("gtr_step_18_fret_e5.wav", "fretboard_anchors", 76, bVal = 0.000420)
+        addStep("gtr_step_19_dyn_soft.wav", "dynamics_noise", 45, ampScale = 0.25)
+        addStep("gtr_step_35_g3_fret4_b3.wav", "string_positions", 59, bVal = 0.000215)
+
+        val profile = AcousticCalibrator.calibrateGuitar(workDir, JSONObject().put("samples", manifestSamples))
+
+        assertTrue(profile.getBoolean("calibrated"))
+        val inst = profile.getJSONObject("instrument")
+        assertEquals("guitar", inst.getString("type"))
+        assertEquals(38, inst.getInt("minMidi"))
+        assertEquals(79, inst.getInt("maxMidi"))
+        assertEquals(42, inst.getInt("numPitches"))
+        assertEquals(6, inst.getInt("numStrings"))
+        assertEquals(6, inst.getJSONObject("tunings").length())
+
+        val dsp = profile.getJSONObject("dsp")
+        assertEquals(4096, dsp.getInt("windowSize"))
+        assertEquals(8192, dsp.getInt("fftSize"))
+        assertEquals(1024, dsp.getInt("hopSize"))
+        assertEquals(12, dsp.getInt("numHarmonics"))
+        assertEquals(145, dsp.getInt("strumWindowMs"))
+        assertEquals(0.46, dsp.getDouble("pluckFlatnessGate"), 1e-6)
+        assertEquals(0.08, dsp.getDouble("lowBandRatioGate"), 1e-6)
+        assertEquals(0.08, dsp.getDouble("squeakLowBandRatioMin"), 1e-6)
+        assertEquals(0.70, dsp.getDouble("windowEdgeRatioGate"), 1e-6)
+        assertEquals(58.0, dsp.getDouble("hpfHzStandard"), 1e-6)
+        assertEquals(48.0, dsp.getDouble("hpfHzDropD"), 1e-6)
+
+        val silence = profile.getJSONObject("silenceProfile")
+        assertEquals(400, silence.getJSONArray("noiseBands").length())
+        assertTrue(silence.getDouble("recommendedRmsGate") >= 0.0045)
+
+        val templates = profile.getJSONObject("templates")
+        val inharm = profile.getJSONObject("inharmonicity")
+        assertEquals(42, templates.length())
+        assertEquals(42, inharm.length())
+        for (midi in 38..79) {
+            val tArr = templates.getJSONArray(midi.toString())
+            assertEquals(12, tArr.length())
+            var normSq = 0.0
+            for (h in 0 until 12) {
+                val w = tArr.getDouble(h)
+                normSq += w * w
+            }
+            assertEquals("Expected unit L2 norm for guitar MIDI $midi", 1.0, sqrt(normSq), 0.02)
+        }
+
+        // Only the 7 open/fretboard anchor steps should be in anchors (not silence, dynamics, or string_positions)
+        assertEquals(7, profile.getJSONObject("benchmarkSummary").getInt("anchorsCalibrated"))
+        assertEquals(7, profile.getJSONObject("anchors").length())
+
+        // Verify all 5 canonical same-pitch stringProfiles exist and pair 59 (B3·O vs G3·f4) is calibrated
+        val sp = profile.getJSONObject("stringProfiles")
+        assertEquals(5, sp.length())
+        for (k in listOf("45", "50", "55", "59", "64")) {
+            assertTrue("Missing guitar stringProfile for MIDI $k", sp.has(k))
+            assertEquals(2, sp.getJSONObject(k).getJSONArray("positions").length())
+        }
+        assertTrue(sp.getJSONObject("59").getBoolean("calibrated"))
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun guitarCalibrationFailsCleanlyWithZeroWavs() {
+        val emptyDir = tempFolder.newFolder("empty_gtr")
+        AcousticCalibrator.calibrateGuitar(emptyDir, JSONObject().put("samples", JSONArray()))
+    }
+
     private fun synthesizeVocalWavFile(
         file: File,
         sampleRate: Int,

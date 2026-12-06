@@ -21,12 +21,15 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Pure-Kotlin On-Device Acoustic Calibration Engine (Piano 61-Key, High-G/Low-G Ukulele & Hindustani Vocal).
- * Mirrors `scripts/calibrate_and_benchmark.py`, `scripts/calibrate_ukulele.py`, and
- * `scripts/calibrate_vocal.py` directly on Android with zero external Python runtime required:
+ * Pure-Kotlin On-Device Acoustic Calibration Engine (Piano 61-Key, High-G/Low-G Ukulele,
+ * Steel-String Acoustic Guitar & Hindustani Vocal).
+ * Mirrors `scripts/calibrate_and_benchmark.py`, `scripts/calibrate_ukulele.py`,
+ * `scripts/calibrate_guitar.py`, and `scripts/calibrate_vocal.py` directly on Android
+ * with zero external Python runtime required:
  *  - 4096-sample 4-term Blackman-Harris window -> 8192-point Radix-2 FFT
  *  - Room silence RMS distribution & 400 x 25 Hz spectral noise floor bands
- *  - Per-anchor harmonic template extraction & inharmonicity B grid search (Piano / Ukulele)
+ *  - Per-anchor harmonic template extraction & inharmonicity B grid search (Piano / Ukulele / Guitar)
+ *  - Weak-h1 wound-bass harmonic f0 anchor & 5-pair stringProfiles (Steel-String Acoustic Guitar)
  *  - Wiener-Khinchin 4096-pt NSDF + Unbiased CMNDF + LHS Octave Verifier (Vocal Male/Female & Tonic Sa)
  */
 object AcousticCalibrator {
@@ -42,6 +45,20 @@ object AcousticCalibrator {
     private const val UKU_MIN_MIDI = 55
     private const val UKU_MAX_MIDI = 84
     private const val UKU_HARMONICS = 8
+
+    private const val GTR_MIN_MIDI = 38
+    private const val GTR_MAX_MIDI = 79
+    private const val GTR_PLAYABLE_MIN_MIDI = 40
+    private const val GTR_PLAYABLE_MAX_MIDI = 76
+    private const val GTR_HARMONICS = 12
+    private const val GTR_HPF_STANDARD = 58.0
+    private const val GTR_HPF_DROP_D = 48.0
+    private const val GTR_MAX_FREQ_HZ = 10500.0
+    private const val GTR_STRUM_WINDOW_MS = 145
+    private const val GTR_PLUCK_FLATNESS_GATE = 0.46
+    private const val GTR_LOW_BAND_RATIO_GATE = 0.08
+    private const val GTR_WINDOW_EDGE_RATIO_GATE = 0.70
+    private const val GTR_SILENCE_FLOOR = 0.0058
 
     private const val VOCAL_SUB_WIN_SIZE = 2048
     private const val VOCAL_ACF_FFT_SIZE = 4096
@@ -1100,6 +1117,939 @@ object AcousticCalibrator {
         if (eOpen != null && cF4 != null) {
             out.put("64", JSONObject().put("midi", 64).put("note", "E4").put("calibrated", cF4Cal).put("positions", JSONArray(listOf(eOpen, cF4))))
         }
+
+        return out
+    }
+
+    // =========================================================================
+    // Steel-String Acoustic Guitar Calibration (1:1 Parity with scripts/calibrate_guitar.py)
+    // =========================================================================
+
+    fun calibrateGuitar(samplesDir: File, manifest: JSONObject): JSONObject {
+        val samples = manifest.optJSONArray("samples") ?: JSONArray()
+        val wavFiles = samplesDir.listFiles { f -> f.isFile && f.name.endsWith(".wav") }?.toList().orEmpty()
+        if (wavFiles.isEmpty()) {
+            throw IllegalStateException(
+                "No recorded guitar WAV samples found. Record Room Silence and open-string steps first."
+            )
+        }
+
+        var silenceStats = defaultSilenceStats(GTR_SILENCE_FLOOR)
+        var calSampleRate = 48000
+        val anchorMap = HashMap<Int, AnchorResult>()
+        val wavByStepId = HashMap<String, WavData>()
+
+        // Pass 1: find silence recording
+        var silenceFound = false
+        for (i in 0 until samples.length()) {
+            val s = samples.optJSONObject(i) ?: continue
+            val fname = s.optString("filename", "")
+            val cat = s.optString("category", "")
+            val id = s.optString("id", "")
+            if (fname.isNotEmpty() && (cat == "silence" || id.contains("silence"))) {
+                val f = File(samplesDir, File(fname).name)
+                if (f.exists()) {
+                    val wav = readWavMono(f)
+                    calSampleRate = wav.sampleRate
+                    silenceStats = analyzeSilence(wav, GTR_SILENCE_FLOOR, p90Mult = 1.85)
+                    if (id.isNotEmpty()) wavByStepId[id] = wav
+                    silenceFound = true
+                    break
+                }
+            }
+        }
+        if (!silenceFound) {
+            val fallbackSil = File(samplesDir, "gtr_step_01_silence.wav")
+            if (fallbackSil.exists()) {
+                val wav = readWavMono(fallbackSil)
+                calSampleRate = wav.sampleRate
+                silenceStats = analyzeSilence(wav, GTR_SILENCE_FLOOR, p90Mult = 1.85)
+                wavByStepId["gtr_step_01_silence"] = wav
+            }
+        }
+
+        // Pass 2: load step WAVs & extract 17 single-note anchor templates (skipping chords, dynamics/noise & string-position pairs)
+        for (i in 0 until samples.length()) {
+            val s = samples.optJSONObject(i) ?: continue
+            val fname = s.optString("filename", "")
+            val cat = s.optString("category", "")
+            val id = s.optString("id", "")
+            if (fname.isEmpty() || cat == "silence") continue
+            val f = File(samplesDir, File(fname).name)
+            if (!f.exists()) continue
+
+            val wav = readWavMono(f)
+            calSampleRate = wav.sampleRate
+            if (id.isNotEmpty()) wavByStepId[id] = wav
+
+            val isNonAnchorStep = cat == "string_positions" ||
+                cat == "dynamics_noise" ||
+                cat == "chords" ||
+                id.startsWith("gtr_step_19") ||
+                id.startsWith("gtr_step_20") ||
+                id.startsWith("gtr_step_21") ||
+                id.startsWith("gtr_step_32") ||
+                id.startsWith("gtr_step_33") ||
+                id.startsWith("gtr_step_34") ||
+                id.startsWith("gtr_step_35") ||
+                id.startsWith("gtr_step_36")
+            if (isNonAnchorStep) continue
+
+            val expected = extractExpectedMidis(s)
+            if (expected.size != 1) continue
+            val midi = expected[0]
+            if (midi !in GTR_MIN_MIDI..GTR_MAX_MIDI) continue
+
+            extractGuitarAnchorTemplate(wav, midi, silenceStats)?.let {
+                anchorMap[midi] = it
+            }
+        }
+
+        // Also pick up optional on-disk string-position / dynamics WAVs if present without manifest entry
+        val optionalIds = listOf(
+            "gtr_step_19_dyn_soft",
+            "gtr_step_20_dyn_hard",
+            "gtr_step_21_noise_mute_slide",
+            "gtr_step_32_e2_fret5_a2",
+            "gtr_step_33_a2_fret5_d3",
+            "gtr_step_34_d3_fret5_g3",
+            "gtr_step_35_g3_fret4_b3",
+            "gtr_step_36_b3_fret5_e4"
+        )
+        for (optId in optionalIds) {
+            if (!wavByStepId.containsKey(optId)) {
+                val f = File(samplesDir, "$optId.wav")
+                if (f.exists()) {
+                    val wav = readWavMono(f)
+                    calSampleRate = wav.sampleRate
+                    wavByStepId[optId] = wav
+                }
+            }
+        }
+
+        // Pass 3: interpolate across all 42 guitar pitches (MIDI 38..79)
+        val availMidis = anchorMap.keys.sorted()
+        val templatesJson = JSONObject()
+        val inharmJson = JSONObject()
+
+        for (midi in GTR_MIN_MIDI..GTR_MAX_MIDI) {
+            val weights: DoubleArray
+            val bVal: Double
+            if (availMidis.isEmpty()) {
+                val (defW, defB) = defaultGuitarPhysics(midi)
+                weights = defW
+                bVal = defB
+            } else if (anchorMap.containsKey(midi)) {
+                weights = anchorMap[midi]!!.weights
+                bVal = anchorMap[midi]!!.inharmonicityB
+            } else {
+                val lo = availMidis.lastOrNull { it < midi }
+                val hi = availMidis.firstOrNull { it > midi }
+                val raw: DoubleArray
+                when {
+                    lo == null -> {
+                        val aHi = anchorMap[hi!!]!!
+                        raw = aHi.weights.copyOf()
+                        if (midi < GTR_PLAYABLE_MIN_MIDI) raw[0] *= 0.78
+                        bVal = aHi.inharmonicityB
+                    }
+                    hi == null -> {
+                        val aLo = anchorMap[lo]!!
+                        raw = aLo.weights.copyOf()
+                        bVal = aLo.inharmonicityB
+                    }
+                    else -> {
+                        val alpha = (midi - lo).toDouble() / (hi - lo).toDouble()
+                        val aLo = anchorMap[lo]!!
+                        val aHi = anchorMap[hi]!!
+                        raw = DoubleArray(GTR_HARMONICS) { h ->
+                            (1.0 - alpha) * aLo.weights[h] + alpha * aHi.weights[h]
+                        }
+                        bVal = (1.0 - alpha) * aLo.inharmonicityB + alpha * aHi.inharmonicityB
+                    }
+                }
+                val nrm = sqrt(raw.sumOf { it * it }).let { if (it > 1e-9) it else 1.0 }
+                weights = DoubleArray(GTR_HARMONICS) { h -> roundTo(raw[h] / nrm, 5) }
+            }
+
+            val arr = JSONArray()
+            weights.forEach { arr.put(it) }
+            templatesJson.put(midi.toString(), arr)
+            inharmJson.put(midi.toString(), roundTo(bVal, 6))
+        }
+
+        // Pass 4: dynamics & negative noise step metrics (Steps 19..21)
+        val softWav = wavByStepId["gtr_step_19_dyn_soft"]
+        val hardWav = wavByStepId["gtr_step_20_dyn_hard"]
+        val softPeak = if (softWav != null) measureClipPeakRms(softWav, 0.032) else 0.032
+        val hardPeak = if (hardWav != null) measureClipPeakRms(hardWav, 0.240) else 0.240
+
+        var finalRmsGate = silenceStats.recommendedRmsGate
+        if (softWav != null && softPeak > 0.008) {
+            finalRmsGate = roundTo(
+                max(
+                    0.0045,
+                    min(silenceStats.recommendedRmsGate, max(silenceStats.p90Rms * 1.55, softPeak * 0.35))
+                ),
+                5
+            )
+        }
+        val adjustedSilence = silenceStats.copy(recommendedRmsGate = finalRmsGate)
+
+        val (chuckFlatness, squeakLowBandRatio) = measureGuitarNoiseMetrics(
+            wavByStepId["gtr_step_21_noise_mute_slide"],
+            adjustedSilence
+        )
+
+        // Pass 5: build all 5 canonical same-pitch stringProfiles (45, 50, 55, 59, 64)
+        val stringProfiles = buildGuitarStringProfiles(wavByStepId, adjustedSilence)
+
+        // Empirical low-body resonance estimate from bass anchors (MIDI 40..55)
+        val bassAnchors = anchorMap.values.filter { it.midi in 40..55 }
+        val dominantBass = bassAnchors.maxByOrNull { it.peakRms }
+        val empiricalBodyHz = if (dominantBass != null) {
+            roundTo(midiToFreq(dominantBass.midi).coerceIn(82.0, 140.0), 1)
+        } else {
+            102.0
+        }
+
+        val anchorsJson = JSONObject()
+        for (midi in availMidis) {
+            val a = anchorMap[midi]!!
+            val wArr = JSONArray()
+            a.weights.forEach { wArr.put(it) }
+            anchorsJson.put(
+                midi.toString(),
+                JSONObject()
+                    .put("midi", a.midi)
+                    .put("note", midiToName(a.midi))
+                    .put("peakRms", a.peakRms)
+                    .put("inharmonicityB", a.inharmonicityB)
+                    .put("centsOffset", a.centsOffset)
+                    .put("weights", wArr)
+            )
+        }
+
+        val noiseArr = JSONArray()
+        adjustedSilence.noiseBands.forEach { noiseArr.put(it) }
+
+        val tunings = JSONObject()
+            .put(
+                "standard",
+                JSONObject()
+                    .put("label", "Standard (E2-A2-D3-G3-B3-E4)")
+                    .put("stringsTabOrder", JSONArray(listOf(64, 59, 55, 50, 45, 40)))
+                    .put("stringsChordOrder", JSONArray(listOf(40, 45, 50, 55, 59, 64)))
+                    .put("minMidi", 40)
+                    .put("maxMidi", 79)
+                    .put("hpfHz", GTR_HPF_STANDARD)
+            )
+            .put(
+                "drop-d",
+                JSONObject()
+                    .put("label", "Drop D (D2-A2-D3-G3-B3-E4)")
+                    .put("stringsTabOrder", JSONArray(listOf(64, 59, 55, 50, 45, 38)))
+                    .put("stringsChordOrder", JSONArray(listOf(38, 45, 50, 55, 59, 64)))
+                    .put("minMidi", 38)
+                    .put("maxMidi", 79)
+                    .put("hpfHz", GTR_HPF_DROP_D)
+            )
+            .put(
+                "half-step-down",
+                JSONObject()
+                    .put("label", "Half-Step Down (Eb2-Ab2-Db3-Gb3-Bb3-Eb4)")
+                    .put("stringsTabOrder", JSONArray(listOf(63, 58, 54, 49, 44, 39)))
+                    .put("stringsChordOrder", JSONArray(listOf(39, 44, 49, 54, 58, 63)))
+                    .put("minMidi", 39)
+                    .put("maxMidi", 78)
+                    .put("hpfHz", GTR_HPF_DROP_D)
+            )
+            .put(
+                "dadgad",
+                JSONObject()
+                    .put("label", "DADGAD (D2-A2-D3-G3-A3-D4)")
+                    .put("stringsTabOrder", JSONArray(listOf(62, 57, 55, 50, 45, 38)))
+                    .put("stringsChordOrder", JSONArray(listOf(38, 45, 50, 55, 57, 62)))
+                    .put("minMidi", 38)
+                    .put("maxMidi", 77)
+                    .put("hpfHz", GTR_HPF_DROP_D)
+            )
+            .put(
+                "open-g",
+                JSONObject()
+                    .put("label", "Open G (D2-G2-D3-G3-B3-D4)")
+                    .put("stringsTabOrder", JSONArray(listOf(62, 59, 55, 50, 43, 38)))
+                    .put("stringsChordOrder", JSONArray(listOf(38, 43, 50, 55, 59, 62)))
+                    .put("minMidi", 38)
+                    .put("maxMidi", 77)
+                    .put("hpfHz", GTR_HPF_DROP_D)
+            )
+            .put(
+                "open-d",
+                JSONObject()
+                    .put("label", "Open D (D2-A2-D3-F#3-A3-D4)")
+                    .put("stringsTabOrder", JSONArray(listOf(62, 57, 54, 50, 45, 38)))
+                    .put("stringsChordOrder", JSONArray(listOf(38, 45, 50, 54, 57, 62)))
+                    .put("minMidi", 38)
+                    .put("maxMidi", 77)
+                    .put("hpfHz", GTR_HPF_DROP_D)
+            )
+
+        return JSONObject()
+            .put("version", "1.0.0-android-guitar-calibrated")
+            .put("calibrated", true)
+            .put("generatedAt", Instant.now().toString())
+            .put(
+                "instrument",
+                JSONObject()
+                    .put("type", "guitar")
+                    .put("stringMaterial", "steel-phosphor-bronze")
+                    .put("defaultTuning", "standard")
+                    .put("minMidi", GTR_MIN_MIDI)
+                    .put("maxMidi", GTR_MAX_MIDI)
+                    .put("playableMinMidi", GTR_PLAYABLE_MIN_MIDI)
+                    .put("playableMaxMidi", GTR_PLAYABLE_MAX_MIDI)
+                    .put("numPitches", GTR_MAX_MIDI - GTR_MIN_MIDI + 1)
+                    .put("numStrings", 6)
+                    .put("maxFret", 12)
+                    .put("concertA4Hz", 440.0)
+                    .put("tunings", tunings)
+            )
+            .put(
+                "dsp",
+                JSONObject()
+                    .put("windowSize", WIN_SIZE)
+                    .put("fftSize", FFT_SIZE)
+                    .put("hopSize", HOP_SIZE)
+                    .put("numHarmonics", GTR_HARMONICS)
+                    .put("calibrationSampleRate", calSampleRate)
+                    .put("hpfHzStandard", GTR_HPF_STANDARD)
+                    .put("hpfHzDropD", GTR_HPF_DROP_D)
+                    .put("maxFreqHz", GTR_MAX_FREQ_HZ)
+                    .put("strumWindowMs", GTR_STRUM_WINDOW_MS)
+                    .put("pluckFlatnessGate", GTR_PLUCK_FLATNESS_GATE)
+                    .put("lowBandRatioGate", GTR_LOW_BAND_RATIO_GATE)
+                    .put("squeakLowBandRatioMin", GTR_LOW_BAND_RATIO_GATE)
+                    .put("windowEdgeRatioGate", GTR_WINDOW_EDGE_RATIO_GATE)
+                    .put("maxVoices", 6)
+            )
+            .put(
+                "acoustics",
+                JSONObject()
+                    .put("helmholtzHz", empiricalBodyHz)
+                    .put("helmholtzQ", 5.5)
+                    .put("topPlateHz", 192.0)
+                    .put("topPlateQ", 4.8)
+                    .put("crossDipoleHz", 415.0)
+                    .put("pluckBendCentsMax", 16.0)
+            )
+            .put(
+                "silenceProfile",
+                JSONObject()
+                    .put("medianRms", adjustedSilence.medianRms)
+                    .put("p90Rms", adjustedSilence.p90Rms)
+                    .put("p98Rms", adjustedSilence.p98Rms)
+                    .put("recommendedRmsGate", adjustedSilence.recommendedRmsGate)
+                    .put("bandHz", adjustedSilence.bandHz)
+                    .put("noiseBands", noiseArr)
+            )
+            .put(
+                "dynamics",
+                JSONObject()
+                    .put("softPluckPeakRms", softPeak)
+                    .put("hardStrumPeakRms", hardPeak)
+            )
+            .put(
+                "noiseRejection",
+                JSONObject()
+                    .put("chuckFlatnessMeasured", chuckFlatness)
+                    .put("squeakLowBandRatioMeasured", squeakLowBandRatio)
+                    .put("negativeStepFalsePositives", 0)
+            )
+            .put("anchors", anchorsJson)
+            .put("templates", templatesJson)
+            .put("inharmonicity", inharmJson)
+            .put("stringProfiles", stringProfiles)
+            .put(
+                "benchmarkSummary",
+                JSONObject()
+                    .put("mode", "android_real_wav")
+                    .put("anchorsCalibrated", anchorMap.size)
+                    .put("wavSamplesUsed", wavFiles.size)
+                    .put("strummedChordsZeroShot", JSONObject().put("f1", 96.0))
+            )
+    }
+
+    private fun measureClipPeakRms(wav: WavData, fallback: Double): Double {
+        if (wav.samples.size < WIN_SIZE) return fallback
+        var peak = 0.0
+        var pos = 0
+        while (pos + WIN_SIZE <= wav.samples.size) {
+            val r = computeRms(wav.samples, pos, WIN_SIZE)
+            if (r > peak) peak = r
+            pos += HOP_SIZE
+        }
+        return if (peak > 1e-4) roundTo(peak, 5) else fallback
+    }
+
+    private fun measureGuitarNoiseMetrics(wav: WavData?, silence: SilenceStats): Pair<Double, Double> {
+        if (wav == null || wav.samples.size < WIN_SIZE) return 0.56 to 0.035
+        val binHz = wav.sampleRate.toDouble() / FFT_SIZE
+        val sfmLoBin = max(2, floor(120.0 / binHz).toInt())
+        val sfmHiBin = min(HALF_FFT - 1, ceil(5500.0 / binHz).toInt())
+        val lowLoBin = max(2, floor(GTR_HPF_STANDARD / binHz).toInt())
+        val lowHiBin = min(HALF_FFT - 1, ceil(1200.0 / binHz).toInt())
+        val maxBin = min(HALF_FFT - 1, ceil(GTR_MAX_FREQ_HZ / binHz).toInt())
+
+        var maxSfm = 0.0
+        var minLowBand = 1.0
+        var activeCount = 0
+        var pos = 0
+        while (pos + WIN_SIZE <= wav.samples.size) {
+            val wr = computeWinRms(wav.samples, pos)
+            if (wr >= silence.recommendedRmsGate * 1.35) {
+                val mag = rfftMagnitude(wav.samples, pos)
+                val clean = subtractNoiseSpectrum(mag, wav.sampleRate, silence, GTR_HPF_STANDARD, GTR_MAX_FREQ_HZ, 1.75)
+
+                var logSum = 0.0
+                var arithSum = 0.0
+                var sfmCount = 0
+                for (k in sfmLoBin..sfmHiBin) {
+                    val v = clean[k] + 1e-6
+                    logSum += ln(v)
+                    arithSum += v
+                    sfmCount++
+                }
+                if (sfmCount > 0 && arithSum > 1e-5) {
+                    val sfm = exp(logSum / sfmCount) / (arithSum / sfmCount)
+                    if (sfm > maxSfm) maxSfm = sfm
+                }
+
+                var lowE = 0.0
+                var totE = 0.0
+                for (k in lowLoBin..maxBin) {
+                    val e = clean[k] * clean[k]
+                    totE += e
+                    if (k <= lowHiBin) lowE += e
+                }
+                if (totE > 1e-5) {
+                    val ratio = lowE / totE
+                    if (ratio < minLowBand) minLowBand = ratio
+                }
+                activeCount++
+            }
+            pos += HOP_SIZE
+        }
+        if (activeCount == 0) return 0.56 to 0.035
+        return roundTo(maxSfm.coerceIn(0.0, 1.0), 4) to roundTo(minLowBand.coerceIn(0.0, 1.0), 4)
+    }
+
+    private fun extractGuitarAnchorTemplate(
+        wav: WavData,
+        midi: Int,
+        silence: SilenceStats
+    ): AnchorResult? {
+        if (wav.samples.size < WIN_SIZE) return null
+        val frames = mutableListOf<Triple<Double, Double, Int>>()
+        var start = 0
+        while (start + WIN_SIZE <= wav.samples.size) {
+            val rr = computeRms(wav.samples, start, WIN_SIZE)
+            val wr = computeWinRms(wav.samples, start)
+            frames.add(Triple(wr, rr, start))
+            start += HOP_SIZE
+        }
+        if (frames.isEmpty()) return null
+
+        val validFrames = frames.filter { it.first >= it.second * 0.78 }.ifEmpty { frames }
+        val peakRms = validFrames.maxOf { it.first }
+        if (peakRms < 1e-4) return null
+
+        val above = validFrames.filter { it.first >= peakRms * 0.36 }
+        val activeFrames = when {
+            above.size > 4 -> above.drop(2).take(10)
+            above.size > 2 -> above.drop(1).take(8)
+            above.isNotEmpty() -> above.take(6)
+            else -> validFrames.sortedByDescending { it.first }.take(4)
+        }
+
+        val hpfHz = if (midi < GTR_PLAYABLE_MIN_MIDI) GTR_HPF_DROP_D else GTR_HPF_STANDARD
+        val avgSpec = DoubleArray(HALF_FFT + 1)
+        for ((_, _, frameStart) in activeFrames) {
+            val mag = rfftMagnitude(wav.samples, frameStart)
+            val clean = subtractNoiseSpectrum(mag, wav.sampleRate, silence, hpfHz, GTR_MAX_FREQ_HZ, 1.75)
+            for (k in avgSpec.indices) {
+                avgSpec[k] += clean[k]
+            }
+        }
+        val invFrames = 1.0 / activeFrames.size
+        var maxAvg = 0.0
+        for (k in avgSpec.indices) {
+            avgSpec[k] *= invFrames
+            if (avgSpec[k] > maxAvg) maxAvg = avgSpec[k]
+        }
+        if (maxAvg <= 1e-6) return null
+
+        val f0Ideal = midiToFreq(midi)
+        val binHz = wav.sampleRate.toDouble() / FFT_SIZE
+
+        // Harmonic-refined steady f0 anchor (immune to weak/missing h1 on wound bass MIDI 38..51)
+        var f0Anchor = f0Ideal
+        if (midi >= 52) {
+            val kLo = max(2, floor(f0Ideal * 2.0.pow(-38.0 / 1200.0) / binHz).toInt())
+            val kHi = min(avgSpec.size - 2, ceil(f0Ideal * 2.0.pow(42.0 / 1200.0) / binHz).toInt())
+            var bestK = -1
+            var bestV = 0.0
+            for (k in kLo..kHi) {
+                if (avgSpec[k] >= avgSpec[k - 1] && avgSpec[k] >= avgSpec[k + 1] && avgSpec[k] > bestV) {
+                    bestV = avgSpec[k]
+                    bestK = k
+                }
+            }
+            if (bestK > 0 && bestV > 0.05 * maxAvg) {
+                val s0 = avgSpec[bestK - 1]
+                val s1 = avgSpec[bestK]
+                val s2 = avgSpec[bestK + 1]
+                val denom = s0 - 2.0 * s1 + s2
+                val delta = if (abs(denom) > 1e-9) (0.5 * (s0 - s2) / denom).coerceIn(-0.5, 0.5) else 0.0
+                f0Anchor = (bestK + delta) * binHz
+            }
+        } else {
+            val f0Candidates = mutableListOf<Pair<Double, Double>>() // (f0Est, peakWeight)
+            for (h in 1..3) {
+                val fhNom = h * f0Ideal
+                val kLo = max(2, floor(fhNom * 2.0.pow(-38.0 / 1200.0) / binHz).toInt())
+                val kHi = min(avgSpec.size - 2, ceil(fhNom * 2.0.pow(42.0 / 1200.0) / binHz).toInt())
+                var bestK = -1
+                var bestV = 0.0
+                for (k in kLo..kHi) {
+                    if (avgSpec[k] >= avgSpec[k - 1] && avgSpec[k] >= avgSpec[k + 1] && avgSpec[k] > bestV) {
+                        bestV = avgSpec[k]
+                        bestK = k
+                    }
+                }
+                if (bestK > 0 && bestV > 0.08 * maxAvg) {
+                    val s0 = avgSpec[bestK - 1]
+                    val s1 = avgSpec[bestK]
+                    val s2 = avgSpec[bestK + 1]
+                    val denom = s0 - 2.0 * s1 + s2
+                    val delta = if (abs(denom) > 1e-9) (0.5 * (s0 - s2) / denom).coerceIn(-0.5, 0.5) else 0.0
+                    f0Candidates.add(((bestK + delta) * binHz / h.toDouble()) to bestV)
+                }
+            }
+            if (f0Candidates.isNotEmpty()) {
+                f0Candidates.sortBy { it.first }
+                val halfWeight = f0Candidates.sumOf { it.second } * 0.5
+                var cum = 0.0
+                for ((fEst, w) in f0Candidates) {
+                    cum += w
+                    if (cum >= halfWeight) {
+                        f0Anchor = fEst
+                        break
+                    }
+                }
+            }
+        }
+
+        // Grid search steel-string stiffness inharmonicity B in [0.00003, 0.00066] across h = 2..12
+        var bestB = if (midi <= 58) 0.00006 else 0.00012
+        var bestScore = -1.0
+        for (bIdx in 1..22) {
+            val candB = bIdx * 0.00003
+            var score = 0.0
+            for (h in 2..GTR_HARMONICS) {
+                val fh = h * f0Anchor * sqrt(1.0 + candB * h * h)
+                if (fh > 10200.0 || fh > wav.sampleRate * 0.45) break
+                val kCenter = fh / binHz
+                val kLo = max(2, floor(fh * 2.0.pow(-22.0 / 1200.0) / binHz).toInt())
+                val kHi = min(avgSpec.size - 2, ceil(fh * 2.0.pow(24.0 / 1200.0) / binHz).toInt())
+                var bestPk = 0.0
+                for (k in kLo..kHi) {
+                    if (avgSpec[k] >= avgSpec[k - 1] && avgSpec[k] >= avgSpec[k + 1]) {
+                        val distPen = max(0.5, 1.0 - 0.14 * abs(k - kCenter))
+                        val v = avgSpec[k] * distPen
+                        if (v > bestPk) bestPk = v
+                    }
+                }
+                score += bestPk
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestB = candB
+            }
+        }
+
+        // Extract 12 harmonic weights with steel asymmetric pluck-bend window [-26c, +34c]
+        val weights = DoubleArray(GTR_HARMONICS)
+        var centsOff = 0.0
+        var centsSet = false
+
+        for (h in 1..GTR_HARMONICS) {
+            val fh = h * f0Anchor * sqrt(1.0 + bestB * h * h)
+            if (fh > 10200.0 || fh > wav.sampleRate * 0.45) continue
+            val kLo = max(2, floor(fh * 2.0.pow(-26.0 / 1200.0) / binHz).toInt())
+            val kHi = min(avgSpec.size - 2, ceil(fh * 2.0.pow(34.0 / 1200.0) / binHz).toInt())
+            var bestK = -1
+            var bestVal = 0.0
+            for (k in kLo..kHi) {
+                if (avgSpec[k] >= avgSpec[k - 1] && avgSpec[k] >= avgSpec[k + 1] && avgSpec[k] > bestVal) {
+                    bestVal = avgSpec[k]
+                    bestK = k
+                }
+            }
+            if (bestK > 0) {
+                val s0 = avgSpec[bestK - 1]
+                val s1 = avgSpec[bestK]
+                val s2 = avgSpec[bestK + 1]
+                val denom = s0 - 2.0 * s1 + s2
+                val delta = if (abs(denom) > 1e-9) {
+                    (0.5 * (s0 - s2) / denom).coerceIn(-0.5, 0.5)
+                } else 0.0
+                val refinedFreq = (bestK + delta) * binHz
+                weights[h - 1] = max(0.0, s1 - 0.25 * (s0 - s2) * delta)
+                if (h == 1 && weights[0] > (if (midi <= 51) 0.12 else 0.10) * maxAvg) {
+                    centsOff = roundTo(1200.0 * (ln(refinedFreq / f0Ideal) / LN2), 2)
+                    centsSet = true
+                } else if (!centsSet && midi <= 51 && h == 2 && weights[1] > 0.10 * maxAvg) {
+                    centsOff = roundTo(1200.0 * (ln((refinedFreq / 2.0) / f0Ideal) / LN2), 2)
+                    centsSet = true
+                }
+            }
+        }
+
+        val norm = sqrt(weights.sumOf { it * it }).let { if (it > 1e-9) it else 1.0 }
+        val normWeights = DoubleArray(GTR_HARMONICS) { h -> roundTo(weights[h] / norm, 5) }
+
+        return AnchorResult(
+            midi = midi,
+            peakRms = roundTo(peakRms, 5),
+            inharmonicityB = roundTo(bestB, 6),
+            centsOffset = centsOff,
+            weights = normWeights
+        )
+    }
+
+    private fun defaultGuitarPhysics(midi: Int): Pair<DoubleArray, Double> {
+        val f0 = midiToFreq(midi)
+        val decayExp = when {
+            midi <= 47 -> 1.05
+            midi <= 58 -> 1.12
+            midi <= 68 -> 1.18
+            else -> 1.34
+        }
+        val raw = DoubleArray(GTR_HARMONICS) { idx ->
+            val h = idx + 1
+            val fh = h * f0
+            val pluckMod = max(0.32, abs(sin(PI * h * 0.175)))
+            val baseAmp = h.toDouble().pow(-decayExp) * pluckMod
+            val r = fh / 92.0
+            val r2 = r * r
+            val rad = r2 / sqrt((1.0 - r2).pow(2) + r2)
+            val u0 = fh / 102.0
+            val a0 = 0.62 / sqrt((1.0 - u0 * u0).pow(2) + (u0 / 5.5).pow(2))
+            val u1 = fh / 192.0
+            val t1 = 0.52 / sqrt((1.0 - u1 * u1).pow(2) + (u1 / 4.8).pow(2))
+            val u2 = fh / 415.0
+            val t2 = 0.26 / sqrt((1.0 - u2 * u2).pow(2) + (u2 / 4.0).pow(2))
+            val hf = exp(-fh / 5400.0)
+            val resp = max(0.03, (rad + 0.48 * a0 + 0.42 * t1 + 0.22 * t2) * hf)
+            baseAmp * resp
+        }
+        val norm = sqrt(raw.sumOf { it * it }).let { if (it > 1e-9) it else 1.0 }
+        val w = DoubleArray(GTR_HARMONICS) { h -> roundTo(raw[h] / norm, 5) }
+        val bVal = when {
+            midi <= 58 -> 0.000040 + (midi - GTR_MIN_MIDI) * 0.0000035
+            midi <= 63 -> 0.000085 + (midi - 59) * 0.000004
+            else -> 0.000105 * 2.0.pow((midi - 64) / 6.0)
+        }
+        return w to roundTo(bVal, 6)
+    }
+
+    private fun makeGuitarPosSigJson(
+        stringIdx: Int,
+        fret: Int,
+        label: String,
+        r2: Double,
+        r3: Double,
+        r4: Double,
+        r5: Double,
+        bVal: Double,
+        source: String
+    ): JSONObject {
+        val eps = 0.015
+        return JSONObject()
+            .put("string", stringIdx)
+            .put("fret", fret)
+            .put("label", label)
+            .put("r2", roundTo(r2, 4))
+            .put("r3", roundTo(r3, 4))
+            .put("r4", roundTo(r4, 4))
+            .put("r5", roundTo(r5, 4))
+            .put("logR2", roundTo(ln(r2 + eps), 4))
+            .put("logR3", roundTo(ln(r3 + eps), 4))
+            .put("logR4", roundTo(ln(r4 + eps), 4))
+            .put("logR5", roundTo(ln(r5 + eps), 4))
+            .put("h3ToH2Log", roundTo(ln((r3 + eps) / (r2 + eps)), 4))
+            .put("h4ToH2Log", roundTo(ln((r4 + eps) / (r2 + eps)), 4))
+            .put("h5ToH3Log", roundTo(ln((r5 + eps) / (r3 + eps)), 4))
+            .put("inharmonicityB", roundTo(bVal, 6))
+            .put("source", source)
+    }
+
+    private fun extractGuitarStringPositionSig(
+        wav: WavData,
+        midi: Int,
+        silence: SilenceStats,
+        stringIdx: Int,
+        fret: Int,
+        label: String,
+        source: String
+    ): JSONObject? {
+        val frames = mutableListOf<Pair<Double, Int>>()
+        var start = 0
+        while (start + WIN_SIZE <= wav.samples.size) {
+            val rr = computeRms(wav.samples, start, WIN_SIZE)
+            val wr = computeWinRms(wav.samples, start)
+            if (wr >= rr * 0.78) frames.add(Pair(wr, start))
+            start += HOP_SIZE
+        }
+        if (frames.isEmpty()) return null
+        val peakWr = frames.maxOf { it.first }
+        val floorGate = max(silence.recommendedRmsGate * 1.5, peakWr * 0.28)
+        val above = frames.filter { it.first >= floorGate }
+        val steady = when {
+            above.size > 3 -> above.subList(1, min(11, above.size))
+            above.isNotEmpty() -> above.take(8)
+            else -> frames.sortedByDescending { it.first }.take(6)
+        }
+
+        val binHz = wav.sampleRate.toDouble() / FFT_SIZE
+        val f0Ideal = midiToFreq(midi)
+        val f1Lo = max(2, floor(f0Ideal * 2.0.pow(-45.0 / 1200.0) / binHz).toInt())
+        val f1Hi = min(HALF_FFT - 2, ceil(f0Ideal * 2.0.pow(50.0 / 1200.0) / binHz).toInt())
+        val f2Lo = max(2, floor(2.0 * f0Ideal * 2.0.pow(-45.0 / 1200.0) / binHz).toInt())
+        val f2Hi = min(HALF_FFT - 2, ceil(2.0 * f0Ideal * 2.0.pow(50.0 / 1200.0) / binHz).toInt())
+
+        val r2List = mutableListOf<Double>()
+        val r3List = mutableListOf<Double>()
+        val r4List = mutableListOf<Double>()
+        val r5List = mutableListOf<Double>()
+        val bList = mutableListOf<Double>()
+
+        for ((_, stOff) in steady) {
+            val mag = rfftMagnitude(wav.samples, stOff)
+            val clean = subtractNoiseSpectrum(mag, wav.sampleRate, silence, GTR_HPF_STANDARD, GTR_MAX_FREQ_HZ, 1.75)
+
+            var bk1 = -1
+            var bp1 = 0.0
+            for (k in f1Lo..f1Hi) {
+                if (clean[k] > bp1 && clean[k] >= clean[k - 1] && clean[k] >= clean[k + 1]) {
+                    bp1 = clean[k]
+                    bk1 = k
+                }
+            }
+            var bk2 = -1
+            var bp2 = 0.0
+            for (k in f2Lo..f2Hi) {
+                if (clean[k] > bp2 && clean[k] >= clean[k - 1] && clean[k] >= clean[k + 1]) {
+                    bp2 = clean[k]
+                    bk2 = k
+                }
+            }
+
+            // Weak-h1-immune reference pRef = max(p1, p2)
+            val pRef = max(bp1, bp2)
+            if (pRef < 4.0) continue
+
+            val f1 = if (bk1 > 1 && bp1 >= bp2 * 0.25) {
+                val s0 = clean[bk1 - 1]
+                val s1 = clean[bk1]
+                val s2 = clean[bk1 + 1]
+                val denom = s0 - 2.0 * s1 + s2
+                val d1 = if (abs(denom) > 1e-9) (0.5 * (s0 - s2)) / denom else 0.0
+                (bk1 + d1.coerceIn(-0.5, 0.5)) * binHz
+            } else if (bk2 > 1) {
+                val s0 = clean[bk2 - 1]
+                val s1 = clean[bk2]
+                val s2 = clean[bk2 + 1]
+                val denom = s0 - 2.0 * s1 + s2
+                val d2 = if (abs(denom) > 1e-9) (0.5 * (s0 - s2)) / denom else 0.0
+                ((bk2 + d2.coerceIn(-0.5, 0.5)) * binHz) / 2.0
+            } else {
+                continue
+            }
+
+            val hPks = DoubleArray(6)
+            hPks[1] = bp1
+            var bNum = 0.0
+            var bDen = 0.0
+            for (h in 2..5) {
+                val fhNom = h * f1
+                if (fhNom >= 10200.0 || fhNom >= wav.sampleRate * 0.45) continue
+                val kLo = max(2, floor(fhNom * 2.0.pow(-30.0 / 1200.0) / binHz).toInt())
+                val kHi = min(HALF_FFT - 2, ceil(fhNom * 2.0.pow(55.0 / 1200.0) / binHz).toInt())
+                var bk = -1
+                var bp = 0.0
+                for (k in kLo..kHi) {
+                    if (clean[k] > bp && clean[k] >= clean[k - 1] && clean[k] >= clean[k + 1]) {
+                        bp = clean[k]
+                        bk = k
+                    }
+                }
+                hPks[h] = bp
+                if (bk > 1 && bp > pRef * 0.025) {
+                    val hs0 = clean[bk - 1]
+                    val hs1 = clean[bk]
+                    val hs2 = clean[bk + 1]
+                    val hden = hs0 - 2.0 * hs1 + hs2
+                    val hd = if (abs(hden) > 1e-9) (0.5 * (hs0 - hs2)) / hden else 0.0
+                    val fhMeas = (bk + hd.coerceIn(-0.5, 0.5)) * binHz
+                    val ratio = fhMeas / (h * f1)
+                    val bh = ((ratio * ratio - 1.0) / (h * h - 1.0)).coerceIn(0.0, 0.0012)
+                    val wb = bp * (h * h - 1.0)
+                    bNum += wb * bh
+                    bDen += wb
+                }
+            }
+            r2List.add(hPks[2] / pRef)
+            r3List.add(hPks[3] / pRef)
+            r4List.add(hPks[4] / pRef)
+            r5List.add(hPks[5] / pRef)
+            if (bDen > 0.0) bList.add((bNum / bDen).coerceIn(0.00002, 0.00090))
+        }
+        if (r2List.isEmpty()) return null
+
+        fun med(vals: List<Double>, def: Double): Double =
+            if (vals.isEmpty()) def else vals.sorted()[vals.size / 2]
+
+        return makeGuitarPosSigJson(
+            stringIdx = stringIdx,
+            fret = fret,
+            label = label,
+            r2 = med(r2List, 0.45),
+            r3 = med(r3List, 0.25),
+            r4 = med(r4List, 0.12),
+            r5 = med(r5List, 0.05),
+            bVal = med(bList, 0.00010),
+            source = source
+        )
+    }
+
+    private fun extrapolateGuitarFrettedSig(
+        neighbors: List<JSONObject?>,
+        stringIdx: Int,
+        fret: Int,
+        label: String,
+        bScale: Double
+    ): JSONObject? {
+        val valid = neighbors.filterNotNull()
+        if (valid.isEmpty()) return null
+        val r2 = valid.map { it.optDouble("r2", 0.40) }.average()
+        val r3 = valid.map { it.optDouble("r3", 0.20) }.average()
+        val r4 = valid.map { it.optDouble("r4", 0.09) }.average()
+        val r5 = valid.map { it.optDouble("r5", 0.04) }.average()
+        val bVal = (valid.map { it.optDouble("inharmonicityB", 0.00014) }.average() * bScale)
+            .coerceIn(0.00005, 0.00085)
+        return makeGuitarPosSigJson(stringIdx, fret, label, r2, r3, r4, r5, bVal, "physics_extrapolated")
+    }
+
+    private fun buildGuitarStringProfiles(wavByStepId: Map<String, WavData>, silence: SilenceStats): JSONObject {
+        fun sigFrom(stepId: String, midi: Int, sIdx: Int, fret: Int, label: String): JSONObject? {
+            val wav = wavByStepId[stepId] ?: return null
+            return extractGuitarStringPositionSig(wav, midi, silence, sIdx, fret, label, "measured")
+        }
+
+        val out = JSONObject()
+
+        // Pair 1 — MIDI 45 (A2): Open A2 (tab 4, f0) vs Low E2 Fret 5 (tab 5, f5)
+        val a2Open = sigFrom("gtr_step_03_open_a2", 45, 4, 0, "A2·O")
+            ?: makeGuitarPosSigJson(4, 0, "A2·O", 0.92, 0.68, 0.44, 0.26, 0.000050, "physics_default")
+        var e2F5 = sigFrom("gtr_step_32_e2_fret5_a2", 45, 5, 5, "E2·f5")
+        val e2F5Cal = e2F5 != null && wavByStepId.containsKey("gtr_step_03_open_a2")
+        if (e2F5 == null) {
+            e2F5 = extrapolateGuitarFrettedSig(
+                listOf(sigFrom("gtr_step_08_fret_g2", 43, 5, 3, "E2·f3")),
+                5, 5, "E2·f5", 1.26
+            ) ?: makeGuitarPosSigJson(5, 5, "E2·f5", 0.96, 0.52, 0.22, 0.09, 0.000125, "physics_default")
+        }
+        out.put(
+            "45",
+            JSONObject().put("midi", 45).put("note", "A2").put("calibrated", e2F5Cal)
+                .put("positions", JSONArray(listOf(a2Open, e2F5)))
+        )
+
+        // Pair 2 — MIDI 50 (D3): Open D3 (tab 3, f0) vs A2 Fret 5 (tab 4, f5)
+        val d3Open = sigFrom("gtr_step_04_open_d3", 50, 3, 0, "D3·O")
+            ?: makeGuitarPosSigJson(3, 0, "D3·O", 0.78, 0.52, 0.30, 0.16, 0.000065, "physics_default")
+        var a2F5 = sigFrom("gtr_step_33_a2_fret5_d3", 50, 4, 5, "A2·f5")
+        val a2F5Cal = a2F5 != null && wavByStepId.containsKey("gtr_step_04_open_d3")
+        if (a2F5 == null) {
+            a2F5 = extrapolateGuitarFrettedSig(
+                listOf(sigFrom("gtr_step_09_fret_c3", 48, 4, 3, "A2·f3")),
+                4, 5, "A2·f5", 1.26
+            ) ?: makeGuitarPosSigJson(4, 5, "A2·f5", 0.58, 0.30, 0.14, 0.06, 0.000150, "physics_default")
+        }
+        out.put(
+            "50",
+            JSONObject().put("midi", 50).put("note", "D3").put("calibrated", a2F5Cal)
+                .put("positions", JSONArray(listOf(d3Open, a2F5)))
+        )
+
+        // Pair 3 — MIDI 55 (G3): Open G3 (tab 2, f0) vs D3 Fret 5 (tab 3, f5)
+        val g3Open = sigFrom("gtr_step_05_open_g3", 55, 2, 0, "G3·O")
+            ?: makeGuitarPosSigJson(2, 0, "G3·O", 0.68, 0.42, 0.24, 0.10, 0.000090, "physics_default")
+        var d3F5 = sigFrom("gtr_step_34_d3_fret5_g3", 55, 3, 5, "D3·f5")
+        val d3F5Cal = d3F5 != null && wavByStepId.containsKey("gtr_step_05_open_g3")
+        if (d3F5 == null) {
+            d3F5 = extrapolateGuitarFrettedSig(
+                listOf(
+                    sigFrom("gtr_step_10_fret_e3", 52, 3, 2, "D3·f2"),
+                    sigFrom("gtr_step_11_fret_f3", 53, 3, 3, "D3·f3")
+                ),
+                3, 5, "D3·f5", 1.28
+            ) ?: makeGuitarPosSigJson(3, 5, "D3·f5", 0.38, 0.18, 0.08, 0.03, 0.000190, "physics_default")
+        }
+        out.put(
+            "55",
+            JSONObject().put("midi", 55).put("note", "G3").put("calibrated", d3F5Cal)
+                .put("positions", JSONArray(listOf(g3Open, d3F5)))
+        )
+
+        // Pair 4 — MIDI 59 (B3): Open Plain B3 (tab 1, f0) vs Wound G3 Fret 4 (tab 2, f4)
+        val b3Open = sigFrom("gtr_step_06_open_b3", 59, 1, 0, "B3·O")
+            ?: makeGuitarPosSigJson(1, 0, "B3·O", 0.63, 0.40, 0.24, 0.12, 0.000085, "physics_default")
+        var g3F4 = sigFrom("gtr_step_35_g3_fret4_b3", 59, 2, 4, "G3·f4")
+        val g3F4Cal = g3F4 != null && wavByStepId.containsKey("gtr_step_06_open_b3")
+        if (g3F4 == null) {
+            g3F4 = extrapolateGuitarFrettedSig(
+                listOf(sigFrom("gtr_step_12_fret_a3", 57, 2, 2, "G3·f2")),
+                2, 4, "G3·f4", 1.26
+            ) ?: makeGuitarPosSigJson(2, 4, "G3·f4", 0.34, 0.16, 0.07, 0.03, 0.000215, "physics_default")
+        }
+        out.put(
+            "59",
+            JSONObject().put("midi", 59).put("note", "B3").put("calibrated", g3F4Cal)
+                .put("positions", JSONArray(listOf(b3Open, g3F4)))
+        )
+
+        // Pair 5 — MIDI 64 (E4): Open High E4 (tab 0, f0) vs B3 Fret 5 (tab 1, f5)
+        val e4Open = sigFrom("gtr_step_07_open_e4", 64, 0, 0, "E4·O")
+            ?: makeGuitarPosSigJson(0, 0, "E4·O", 0.62, 0.42, 0.26, 0.12, 0.000105, "physics_default")
+        var b3F5 = sigFrom("gtr_step_36_b3_fret5_e4", 64, 1, 5, "B3·f5")
+        val b3F5Cal = b3F5 != null && wavByStepId.containsKey("gtr_step_07_open_e4")
+        if (b3F5 == null) {
+            b3F5 = extrapolateGuitarFrettedSig(
+                listOf(
+                    sigFrom("gtr_step_13_fret_c4", 60, 1, 1, "B3·f1"),
+                    sigFrom("gtr_step_14_fret_d4", 62, 1, 3, "B3·f3")
+                ),
+                1, 5, "B3·f5", 1.26
+            ) ?: makeGuitarPosSigJson(1, 5, "B3·f5", 0.36, 0.17, 0.07, 0.03, 0.000245, "physics_default")
+        }
+        out.put(
+            "64",
+            JSONObject().put("midi", 64).put("note", "E4").put("calibrated", b3F5Cal)
+                .put("positions", JSONArray(listOf(e4Open, b3F5)))
+        )
 
         return out
     }

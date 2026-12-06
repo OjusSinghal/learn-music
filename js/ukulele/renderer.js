@@ -81,6 +81,84 @@ const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", 
 const CHORD_WINDOW_SEC = 0.055;
 const MAX_FRET = 12;
 
+// Subtle Studio Obsidian & Acoustic Ivory 4-Tier Conservatory Feedback Palette (ZERO harsh red)
+export const FEEDBACK_TIER_PALETTE = {
+    perfect: {
+        primary: "#5EB88A",
+        light: "#76C99E",
+        dark: "#3F8F68",
+        text: "#FFFFFF",
+        whisper: "#76C99E",
+        stroke: "rgba(183, 227, 202, 0.50)",
+        glowRgb: "94, 184, 138",
+        label: "Perfect"
+    },
+    good: {
+        primary: "#9FD6B7",
+        light: "#B7E3CA",
+        dark: "#6EA989",
+        text: "#10241B",
+        whisper: "#B7E3CA",
+        stroke: "rgba(215, 242, 226, 0.56)",
+        glowRgb: "159, 214, 183",
+        label: "Good"
+    },
+    early: {
+        primary: "#D9B86C",
+        light: "#E6CC8C",
+        dark: "#AE8E46",
+        text: "#1F180A",
+        whisper: "#E6CC8C",
+        stroke: "rgba(236, 215, 162, 0.54)",
+        glowRgb: "217, 184, 108",
+        label: "Early"
+    },
+    late: {
+        primary: "#D9B86C",
+        light: "#E6CC8C",
+        dark: "#AE8E46",
+        text: "#1F180A",
+        whisper: "#E6CC8C",
+        stroke: "rgba(236, 215, 162, 0.54)",
+        glowRgb: "217, 184, 108",
+        label: "Late"
+    },
+    missed: {
+        primary: "#C97A7E",
+        light: "#D8969A",
+        dark: "#9A555A",
+        text: "#F8E8E9",
+        whisper: "#D8969A",
+        stroke: "rgba(216, 150, 154, 0.44)",
+        glowRgb: "201, 122, 126",
+        label: "Missed"
+    }
+};
+
+function _normalizeFeedbackTier(rawQuality, note = null) {
+    const raw = rawQuality ?? note?.hitQuality ?? note?.quality ?? null;
+    if (typeof raw === "string" && raw.trim()) {
+        const up = raw.trim().toUpperCase();
+        if (up === "PERFECT" || up === "CORRECT") return "perfect";
+        if (up === "GOOD" || up === "ALMOST") return "good";
+        if (up.includes("EARLY")) return "early";
+        if (up.includes("LATE")) return "late";
+        if (up.includes("MISS")) return "missed";
+        if (up === "WRONG" || up === "OFF") return "wrong";
+    }
+    if (note) {
+        if (note.status === "missed" || note.state === "missed" || note.state === "wrong") {
+            return "missed";
+        }
+        if (note.status === "hit" || note.state === "hit" || note.state === "correct") {
+            return "perfect";
+        }
+    }
+    return null;
+}
+
+const _TIER_PRECEDENCE = { perfect: 1, good: 2, early: 3, late: 3 };
+
 function _nowMs() {
     return (typeof performance !== "undefined" && typeof performance.now === "function")
         ? performance.now()
@@ -212,19 +290,26 @@ export class UkuleleTabRenderer {
         this.onToggleHand = options.onToggleHand || null;
         this._disabledBadgeRects = [];
 
+        // Visible continuous strum brick hit-test geometry & paused chord-help highlight state
+        this._visibleStrumBricks = [];
+        this._hoveredBrickId = null;
+        this._pinnedBrickId = null;
+
         // Non-punitive visual feedback buffers
         this.ripples = [];
         this.particles = [];
         this.hitTexts = [];
         this.ghostMarks = [];
         this._stringGlowUntil = [0, 0, 0, 0];
+        this._stringGlowRgb = ["94, 184, 138", "94, 184, 138", "94, 184, 138", "94, 184, 138"];
         this._lastLayout = null;
 
         // Live acoustic pitch/tuner overlay state
         this.tunerState = null;
 
-        // Cached chronological onset events for O(log N) parabolic ball physics
+        // Cached chronological onset events for O(log N) parabolic ball physics & brick clamping
         this._eventsCache = new WeakMap();
+        this._clampTimelineCache = new WeakMap();
 
         this.width = 0;
         this.height = 0;
@@ -254,7 +339,7 @@ export class UkuleleTabRenderer {
 
         this._boundMouseMove = (e) => {
             if (!this._disabledBadgeRects || this._disabledBadgeRects.length === 0) {
-                if (this.canvas.style && this.canvas.style.cursor === "pointer") {
+                if (!this._hoveredBrickId && this.canvas.style && this.canvas.style.cursor === "pointer") {
                     this.canvas.style.cursor = "default";
                 }
                 return;
@@ -265,7 +350,11 @@ export class UkuleleTabRenderer {
                 (b) => pt.x >= b.x && pt.x <= b.x + b.w && pt.y >= b.y && pt.y <= b.y + b.h
             );
             if (this.canvas.style) {
-                this.canvas.style.cursor = hit ? "pointer" : "default";
+                if (hit) {
+                    this.canvas.style.cursor = "pointer";
+                } else if (!this._hoveredBrickId) {
+                    this.canvas.style.cursor = "default";
+                }
             }
         };
 
@@ -495,6 +584,63 @@ export class UkuleleTabRenderer {
         this.hitTexts = [];
         this.ghostMarks = [];
         this._stringGlowUntil = [0, 0, 0, 0];
+        this._stringGlowRgb = ["94, 184, 138", "94, 184, 138", "94, 184, 138", "94, 184, 138"];
+        this._hoveredBrickId = null;
+        this._pinnedBrickId = null;
+    }
+
+    /* ======================================================================
+       Paused Strum Brick Hit-Testing & Hover/Pin Highlight APIs
+       ====================================================================== */
+
+    getVisibleStrumBricks() {
+        return Array.isArray(this._visibleStrumBricks) ? this._visibleStrumBricks.slice() : [];
+    }
+
+    hitTestStrumBrick(canvasX, canvasY) {
+        if (!Array.isArray(this._visibleStrumBricks) || this._visibleStrumBricks.length === 0) {
+            return null;
+        }
+        let px = canvasX;
+        let py = canvasY;
+        if (canvasX && typeof canvasX === "object") {
+            px = Number.isFinite(canvasX.x) ? canvasX.x : canvasX.canvasX;
+            py = Number.isFinite(canvasX.y) ? canvasX.y : canvasX.canvasY;
+        }
+        if (!Number.isFinite(px) || !Number.isFinite(py)) return null;
+
+        for (let i = this._visibleStrumBricks.length - 1; i >= 0; i--) {
+            const b = this._visibleStrumBricks[i];
+            if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
+                return b;
+            }
+        }
+        return null;
+    }
+
+    setHoveredBrickId(chordGroupId) {
+        const next = (chordGroupId !== null && chordGroupId !== undefined && String(chordGroupId).length > 0)
+            ? String(chordGroupId)
+            : null;
+        const changed = this._hoveredBrickId !== next;
+        this._hoveredBrickId = next;
+        return changed;
+    }
+
+    setPinnedBrickId(chordGroupId) {
+        const next = (chordGroupId !== null && chordGroupId !== undefined && String(chordGroupId).length > 0)
+            ? String(chordGroupId)
+            : null;
+        const changed = this._pinnedBrickId !== next;
+        this._pinnedBrickId = next;
+        return changed;
+    }
+
+    setHighlightedBrick(chordGroupId, options = null) {
+        if (options && options.mode === "hover") {
+            return this.setHoveredBrickId(chordGroupId);
+        }
+        return this.setPinnedBrickId(chordGroupId);
     }
 
     clearWrongHints() {
@@ -503,11 +649,11 @@ export class UkuleleTabRenderer {
 
     triggerHitEffect(note, status = "PERFECT", label = null) {
         const hand = this.getNoteHand(note);
-        const upper = String(status || "PERFECT").toUpperCase();
-        const kind = upper === "PERFECT" ? "perfect" : (upper.includes("MISS") ? "missed" : "good");
-        const color = kind === "perfect" ? "#6EE7B7" : "#E2C98A";
-        this.addHitFeedback(label || status || "Perfect", color, hand === "right", {
-            kind,
+        const tier = _normalizeFeedbackTier(status, note) || "perfect";
+        const pal = FEEDBACK_TIER_PALETTE[tier] || FEEDBACK_TIER_PALETTE.perfect;
+        this.addHitFeedback(label || pal.label || status || "Perfect", pal.whisper, hand === "right", {
+            kind: tier,
+            hitQuality: tier,
             note,
             pitch: note && Number.isFinite(note.pitch) ? note.pitch : null,
             string: note && Number.isInteger(note.string) ? note.string : null,
@@ -536,12 +682,12 @@ export class UkuleleTabRenderer {
         if (meta && meta.note && !this.isNoteLaneEnabled(meta.note)) return;
 
         const now = _nowMs();
-        const upper = String(text || "").toUpperCase();
-        const kind = (meta && meta.kind)
-            ? meta.kind
-            : (upper.includes("MISS") ? "missed" : (upper.includes("WRONG") ? "wrong" : (upper === "PERFECT" ? "perfect" : "good")));
+        const kind = _normalizeFeedbackTier(
+            (meta && (meta.kind || meta.hitQuality || meta.quality)) || text,
+            meta && meta.note ? meta.note : null
+        ) || "good";
 
-        // 1. Missed notes: zero banners/particles — note pill quietly dims into desaturated ghost capsule
+        // 1. Missed notes: zero banners/particles — tab pill softly tints into muted dusty-rose #C97A7E
         if (kind === "missed") {
             return;
         }
@@ -560,7 +706,7 @@ export class UkuleleTabRenderer {
             stringIdx = 0;
         }
 
-        // 2. Off-target pluck: 380ms calm hollow ghost ring on the played string height, ZERO red!
+        // 2. Off-target pluck: 380ms calm hollow ghost ring on the played string height, ZERO harsh red!
         if (kind === "wrong") {
             this.ghostMarks.push({
                 stringIdx,
@@ -575,19 +721,20 @@ export class UkuleleTabRenderer {
             return;
         }
 
-        // 3. Positive hit ("perfect" | "good"): calm concentric water ripples + deduplicated whisper micro-label
+        // 3. Subtle 4-tier hit feedback ("perfect" #5EB88A | "good" #9FD6B7 | "early"/"late" #D9B86C)
         const rippleY = layout.stringYs[stringIdx];
-        const isPerfect = kind === "perfect";
-        const subtleColor = isPerfect ? "#6EE7B7" : "#E2C98A";
+        const tierPal = FEEDBACK_TIER_PALETTE[kind] || FEEDBACK_TIER_PALETTE.good;
+        const subtleColor = tierPal.whisper;
 
         this._stringGlowUntil[stringIdx] = now + 260;
+        this._stringGlowRgb[stringIdx] = tierPal.glowRgb;
 
         this.ripples.push({
             x: playheadX,
             y: rippleY,
             stringIdx,
             hand,
-            color: subtleColor,
+            color: tierPal.primary,
             createdAt: now,
             duration: 460
         });
@@ -613,15 +760,15 @@ export class UkuleleTabRenderer {
         }
 
         // Deduplicate per-beat chord micro-labels so 4-string strums show ONE poised whisper
-        const formattedLabel = upper === "PERFECT"
-            ? "Perfect"
-            : (upper === "EARLY" ? "Early" : (upper === "LATE" ? "Late" : (upper === "GOOD" ? "Good" : String(text || "Good"))));
+        const formattedLabel = tierPal.label || String(text || "Good");
+        const tierRank = _TIER_PRECEDENCE[kind] || 1;
 
         const recentWhisper = this.hitTexts.find((ht) => (now - ht.createdAt) < 95);
         if (recentWhisper) {
-            if (!isPerfect && recentWhisper.text === "Perfect") {
+            if (tierRank > (recentWhisper.tierRank || 1)) {
                 recentWhisper.text = formattedLabel;
                 recentWhisper.color = subtleColor;
+                recentWhisper.tierRank = tierRank;
             }
             return;
         }
@@ -630,6 +777,7 @@ export class UkuleleTabRenderer {
         this.hitTexts.push({
             text: formattedLabel,
             color: subtleColor,
+            tierRank,
             x: playheadX,
             y: labelY,
             hand,
@@ -708,17 +856,58 @@ export class UkuleleTabRenderer {
         return events;
     }
 
+    _isStrumCandidateNote(note) {
+        if (!note) return false;
+        if (note.playStyle === "strum") return true;
+        if (note.playStyle === "arpeggio" || note.playStyle === "melody") return false;
+        return Boolean(note.isChordNote || note.lane === "chords");
+    }
+
     _resolveEventContactY(event, layout) {
         let topNoteY = Infinity;
+        let topStrumY = Infinity;
+        const strumEntries = [];
+        const nonStrumEntries = [];
+
         for (let i = 0; i < event.notes.length; i++) {
-            const tab = this.resolveNoteTabPosition(event.notes[i]);
+            const n = event.notes[i];
+            const tab = this.resolveNoteTabPosition(n);
             const ny = layout.stringYs[tab.string];
-            if (ny < topNoteY) topNoteY = ny;
+            if (this._isStrumCandidateNote(n)) {
+                strumEntries.push({ note: n, tab, ny });
+                if (ny < topStrumY) topStrumY = ny;
+                if (ny < topNoteY) topNoteY = ny;
+            } else {
+                nonStrumEntries.push({ note: n, tab, ny });
+            }
         }
+
+        const hasStrumBrick = strumEntries.length >= 2;
+        let hasVisibleNonStrumAboveOrOnBrick = false;
+        for (let i = 0; i < nonStrumEntries.length; i++) {
+            const e = nonStrumEntries[i];
+            // Ignore non-strum pills suppressed by a simultaneous multi-string strum brick
+            if (
+                hasStrumBrick &&
+                strumEntries.some(
+                    (se) => se.tab.pitch === e.tab.pitch || (se.tab.string === e.tab.string && se.tab.fret === e.tab.fret)
+                )
+            ) {
+                continue;
+            }
+            if (e.ny < topNoteY) topNoteY = e.ny;
+            if (hasStrumBrick && e.ny <= topStrumY + 0.5) {
+                hasVisibleNonStrumAboveOrOnBrick = true;
+            }
+        }
+
         if (!Number.isFinite(topNoteY)) {
             topNoteY = layout.stringYs[0];
         }
-        const rawContactY = topNoteY - layout.pillRadius - layout.ballRadius + 0.5;
+        const isStrumBrickTop = hasStrumBrick && !hasVisibleNonStrumAboveOrOnBrick && topStrumY <= topNoteY + 0.5;
+        const brickPadY = Math.min(12, layout.stringSpacing * 0.36);
+        const topOffset = isStrumBrickTop ? brickPadY : layout.pillRadius;
+        const rawContactY = topNoteY - topOffset - layout.ballRadius + 0.5;
         return _clamp(rawContactY, layout.minContactY, layout.maxContactY);
     }
 
@@ -987,6 +1176,7 @@ export class UkuleleTabRenderer {
             };
         }
         this._disabledBadgeRects = [];
+        this._visibleStrumBricks = [];
 
         const ctx = this.ctx;
         const w = this.width;
@@ -1239,8 +1429,9 @@ export class UkuleleTabRenderer {
 
             // Main satin silver-champagne nylon string
             const baseAlpha = spec.alpha || 0.34;
+            const glowRgb = this._stringGlowRgb[s] || "94, 184, 138";
             ctx.strokeStyle = glowFrac > 0.02
-                ? `rgba(110, 231, 183, ${(baseAlpha + glowFrac * 0.42).toFixed(3)})`
+                ? `rgba(${glowRgb}, ${(baseAlpha + glowFrac * 0.42).toFixed(3)})`
                 : (tunerMatch
                     ? "rgba(226, 201, 138, 0.54)"
                     : `rgba(228, 224, 214, ${baseAlpha.toFixed(3)})`);
@@ -1281,18 +1472,21 @@ export class UkuleleTabRenderer {
         // 2. Build chronological chord markers (prefer explicit note.chordSymbol changes; fallback to song.chords per measure)
         const chordMarkers = [];
         let lastChordSym = null;
-        let lastChordTime = -Infinity;
+        let lastChordMeasureIdx = -Infinity;
         for (let i = 0; i < allNotes.length; i++) {
             const n = allNotes[i];
             if (!n || !n.chordSymbol) continue;
             const sym = String(n.chordSymbol).trim();
             if (!sym) continue;
-            // Emit badge when chord changes OR at the start of a new measure
-            const isNewMeasure = Math.abs(n.time - lastChordTime) >= measureDuration * 0.85;
+            // Emit badge once on chord change OR at the first onset of a new measure (never duplicate on beat 3.5 up-strums)
+            const measureIdx = measureDuration > 1e-4
+                ? Math.floor((n.time + 0.02) / measureDuration)
+                : 0;
+            const isNewMeasure = measureIdx !== lastChordMeasureIdx;
             if (sym !== lastChordSym || isNewMeasure) {
                 chordMarkers.push({ time: n.time, symbol: sym });
                 lastChordSym = sym;
-                lastChordTime = n.time;
+                lastChordMeasureIdx = measureIdx;
             }
         }
 
@@ -1414,47 +1608,380 @@ export class UkuleleTabRenderer {
     }
 
     /* ======================================================================
-       4-String Fret Pills, Duration Tails & Strum Brackets
+       4-String Continuous Chord Strum Bricks, Arpeggios & Individual Fret Pills
        ====================================================================== */
 
-    _drawTabNotes(ctx, layout, allNotes, state) {
-        if (!Array.isArray(allNotes) || allNotes.length === 0) return;
+    _isPillSuppressedByStrumGroups(tab, time, strumGroups) {
+        if (!Array.isArray(strumGroups) || strumGroups.length === 0) return false;
+        const strFretKey = `${tab.string}:${tab.fret}`;
+        for (let i = 0; i < strumGroups.length; i++) {
+            const grp = strumGroups[i];
+            if (Math.abs(grp.time - time) <= CHORD_WINDOW_SEC) {
+                if (grp.pitches.has(tab.pitch) || grp.strFretKeys.has(strFretKey)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
 
-        const { w, railWidth, playheadX, pillRadius, stringYs, boardBottom } = layout;
-        const { currentTime, isWaiting, waitTargetNote, waitTargetChord } = state;
-        const now = _nowMs();
+    _getBrickClampTimeline(allNotes) {
+        if (!Array.isArray(allNotes) || allNotes.length === 0) {
+            return { activeStrumGroups: [], disabledStrumGroups: [], activeMarkers: [], allMarkers: [] };
+        }
 
-        // Separate visible notes into disabled-lane (drawn dimmed/blurred behind) and active-lane (crisp on top)
-        const disabledNotes = [];
-        const activeNotes = [];
+        const filterKey = `${this.activeHands.left ? "L" : "_"}${this.activeHands.right ? "R" : "_"}`;
+        const firstRef = allNotes[0];
+        const lastRef = allNotes[allNotes.length - 1];
+        let cached = this._clampTimelineCache.get(allNotes);
+        if (
+            cached &&
+            cached._len === allNotes.length &&
+            cached._first === firstRef &&
+            cached._last === lastRef &&
+            cached[filterKey]
+        ) {
+            return cached[filterKey];
+        }
+
+        const activeStrumCands = [];
+        const disabledStrumCands = [];
+        const activeNonStrums = [];
+        const disabledNonStrums = [];
 
         for (let i = 0; i < allNotes.length; i++) {
             const note = allNotes[i];
             if (!note || !Number.isFinite(note.time)) continue;
-            const dur = Math.max(0.15, Number.isFinite(note.duration) ? note.duration : 0.4);
-            const x = playheadX + (note.time - currentTime) * this.pixelsPerSecond;
-            const tailW = Math.max(pillRadius * 2, dur * this.pixelsPerSecond);
-
-            if (x + tailW < railWidth - 36 || x - pillRadius > w + 40) continue;
-
             const tab = this.resolveNoteTabPosition(note);
-            const item = { note, x, y: stringYs[tab.string], tab, dur, tailW };
-            if (this.isNoteLaneEnabled(note)) {
-                activeNotes.push(item);
+            const enabled = this.isNoteLaneEnabled(note);
+            const entry = { note, time: note.time, tab, hand: this.getNoteHand(note) };
+            if (this._isStrumCandidateNote(note)) {
+                (enabled ? activeStrumCands : disabledStrumCands).push(entry);
             } else {
-                disabledNotes.push(item);
+                (enabled ? activeNonStrums : disabledNonStrums).push(entry);
             }
         }
 
-        // Pass 1: Disabled-lane notes (soft muted frosted dim/blur so active lane stands out cleanly)
-        if (disabledNotes.length > 0) {
+        const clusterCandidates = (cands, fallbackPills) => {
+            if (cands.length === 0) return [];
+            const sorted = [...cands].sort((a, b) => a.time - b.time || a.tab.string - b.tab.string);
+            const rawGroups = [];
+            const byId = new Map();
+            for (let i = 0; i < sorted.length; i++) {
+                const it = sorted[i];
+                const gid = it.note.chordGroupId ? String(it.note.chordGroupId) : null;
+                if (gid && byId.has(gid)) {
+                    byId.get(gid).items.push(it);
+                    continue;
+                }
+                if (!gid && rawGroups.length > 0) {
+                    const prev = rawGroups[rawGroups.length - 1];
+                    if (
+                        !prev.hasExplicitId &&
+                        Math.abs(it.time - prev.time) <= CHORD_WINDOW_SEC &&
+                        it.hand === prev.hand
+                    ) {
+                        prev.items.push(it);
+                        continue;
+                    }
+                }
+                const grp = { hasExplicitId: Boolean(gid), time: it.time, hand: it.hand, items: [it] };
+                rawGroups.push(grp);
+                if (gid) byId.set(gid, grp);
+            }
+            const strumGroups = [];
+            for (let g = 0; g < rawGroups.length; g++) {
+                const grp = rawGroups[g];
+                if (grp.items.length < 2) {
+                    fallbackPills.push(grp.items[0]);
+                    continue;
+                }
+                const pitches = new Set();
+                const strFretKeys = new Set();
+                for (let j = 0; j < grp.items.length; j++) {
+                    const t = grp.items[j].tab;
+                    pitches.add(t.pitch);
+                    strFretKeys.add(`${t.string}:${t.fret}`);
+                }
+                strumGroups.push({ time: grp.time, pitches, strFretKeys });
+            }
+            strumGroups.sort((a, b) => a.time - b.time);
+            return strumGroups;
+        };
+
+        const activeStrumGroups = clusterCandidates(activeStrumCands, activeNonStrums);
+        const disabledStrumGroups = clusterCandidates(disabledStrumCands, disabledNonStrums);
+
+        const activeMarkers = [];
+        for (let i = 0; i < activeStrumGroups.length; i++) {
+            activeMarkers.push({ time: activeStrumGroups[i].time, kind: "brick", isTwoDigitFret: false });
+        }
+        for (let i = 0; i < activeNonStrums.length; i++) {
+            const p = activeNonStrums[i];
+            if (this._isPillSuppressedByStrumGroups(p.tab, p.time, activeStrumGroups)) continue;
+            activeMarkers.push({ time: p.time, kind: "pill", isTwoDigitFret: p.tab.fret >= 10 });
+        }
+        activeMarkers.sort((a, b) => a.time - b.time);
+
+        const allMarkers = activeMarkers.slice();
+        for (let i = 0; i < disabledStrumGroups.length; i++) {
+            allMarkers.push({ time: disabledStrumGroups[i].time, kind: "brick", isTwoDigitFret: false });
+        }
+        for (let i = 0; i < disabledNonStrums.length; i++) {
+            const p = disabledNonStrums[i];
+            if (this._isPillSuppressedByStrumGroups(p.tab, p.time, disabledStrumGroups)) continue;
+            allMarkers.push({ time: p.time, kind: "pill", isTwoDigitFret: p.tab.fret >= 10 });
+        }
+        allMarkers.sort((a, b) => a.time - b.time);
+
+        const timeline = { activeStrumGroups, disabledStrumGroups, activeMarkers, allMarkers };
+        if (!cached || cached._len !== allNotes.length || cached._first !== firstRef || cached._last !== lastRef) {
+            cached = { _len: allNotes.length, _first: firstRef, _last: lastRef };
+            this._clampTimelineCache.set(allNotes, cached);
+        }
+        cached[filterKey] = timeline;
+        return timeline;
+    }
+
+    _clampBricksToNextEvents(bricks, markers, layout, currentTime, leftInset) {
+        if (!Array.isArray(bricks) || bricks.length === 0) return;
+        const { playheadX, pillRadius } = layout;
+
+        for (let i = 0; i < bricks.length; i++) {
+            const cur = bricks[i];
+            const rawW = Math.max(34, cur.duration * this.pixelsPerSecond - 6);
+            if (!Array.isArray(markers) || markers.length === 0) {
+                cur.w = rawW;
+                continue;
+            }
+
+            // Binary search for earliest upcoming marker strictly after cur.time + CHORD_WINDOW_SEC
+            const cutoff = cur.time + CHORD_WINDOW_SEC;
+            let lo = 0;
+            let hi = markers.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if (markers[mid].time <= cutoff) {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+
+            if (lo >= markers.length) {
+                cur.w = rawW;
+                continue;
+            }
+
+            const nextTime = markers[lo].time;
+            let minAllowedW = rawW;
+
+            for (let m = lo; m < markers.length; m++) {
+                const mk = markers[m];
+                if (mk.time - nextTime > CHORD_WINDOW_SEC) break;
+                const mkOnsetX = playheadX + (mk.time - currentTime) * this.pixelsPerSecond;
+                if (mk.kind === "pill") {
+                    const headHalfW = mk.isTwoDigitFret ? pillRadius + 2.5 : pillRadius;
+                    const pillLeftEdge = mkOnsetX - headHalfW;
+                    const gapSpan = pillLeftEdge - cur.x;
+                    const targetGap = gapSpan < 30 ? 4 : 6;
+                    const allowed = Math.max(14, gapSpan - targetGap);
+                    if (allowed < minAllowedW) minAllowedW = allowed;
+                } else {
+                    const brickLeftEdge = mkOnsetX - leftInset;
+                    const gapSpan = brickLeftEdge - cur.x;
+                    if (gapSpan > 0) {
+                        const targetGap = gapSpan < 30 ? 4 : 5;
+                        const allowed = Math.max(18, gapSpan - targetGap);
+                        if (allowed < minAllowedW) minAllowedW = allowed;
+                    }
+                }
+            }
+
+            cur.w = minAllowedW;
+        }
+    }
+
+    _buildStrumBricksAndPills(allNotes, layout, currentTime) {
+        const { w, railWidth, playheadX, pillRadius, stringYs, stringSpacing } = layout;
+        const leftInset = Math.min(8, pillRadius * 0.55);
+        const timeline = this._getBrickClampTimeline(allNotes);
+
+        // Collect notes across visible range plus right-side lookahead so adjacent bricks clamp cleanly
+        const visibleDisabled = [];
+        const visibleActive = [];
+        const candidateByEnabled = { active: [], disabled: [] };
+
+        for (let i = 0; i < allNotes.length; i++) {
+            const note = allNotes[i];
+            if (!note || !Number.isFinite(note.time)) continue;
+            const dur = Math.max(0.15, Number.isFinite(note.duration) ? note.duration : 0.45);
+            const x = playheadX + (note.time - currentTime) * this.pixelsPerSecond;
+            const tailW = Math.max(pillRadius * 2, dur * this.pixelsPerSecond);
+
+            if (x + tailW < railWidth - 40 || x - pillRadius > w + 240) continue;
+
+            const tab = this.resolveNoteTabPosition(note);
+            const enabled = this.isNoteLaneEnabled(note);
+            const item = { note, x, y: stringYs[tab.string], tab, dur, tailW, enabled };
+
+            if (this._isStrumCandidateNote(note)) {
+                (enabled ? candidateByEnabled.active : candidateByEnabled.disabled).push(item);
+            } else if (x - pillRadius <= w + 40) {
+                (enabled ? visibleActive : visibleDisabled).push(item);
+            }
+        }
+
+        const buildBrickGroups = (candidates, fallbackPills, clampMarkers) => {
+            if (candidates.length === 0) return [];
+            const sorted = [...candidates].sort((a, b) => a.note.time - b.note.time || a.tab.string - b.tab.string);
+            const rawGroups = [];
+            const groupById = new Map();
+
+            for (let i = 0; i < sorted.length; i++) {
+                const it = sorted[i];
+                const gid = it.note.chordGroupId ? String(it.note.chordGroupId) : null;
+                if (gid && groupById.has(gid)) {
+                    groupById.get(gid).items.push(it);
+                    continue;
+                }
+                if (!gid && rawGroups.length > 0) {
+                    const prev = rawGroups[rawGroups.length - 1];
+                    if (
+                        !prev.hasExplicitId &&
+                        Math.abs(it.note.time - prev.time) <= CHORD_WINDOW_SEC &&
+                        this.getNoteHand(it.note) === prev.hand
+                    ) {
+                        prev.items.push(it);
+                        continue;
+                    }
+                }
+                const grp = {
+                    hasExplicitId: Boolean(gid),
+                    id: gid || `uku_strum_${Math.round(it.note.time * 1000)}_${it.note.chordSymbol || "chord"}`,
+                    time: it.note.time,
+                    hand: this.getNoteHand(it.note),
+                    items: [it]
+                };
+                rawGroups.push(grp);
+                if (gid) groupById.set(gid, grp);
+            }
+
+            rawGroups.sort((a, b) => a.time - b.time);
+
+            const bricks = [];
+            const padY = Math.min(12, stringSpacing * 0.36);
+
+            for (let g = 0; g < rawGroups.length; g++) {
+                const grp = rawGroups[g];
+                if (grp.items.length < 2) {
+                    // Single-string note stays an individual tab pill (never a 1-string brick)
+                    const only = grp.items[0];
+                    if (only.x - pillRadius <= w + 40) {
+                        fallbackPills.push(only);
+                    }
+                    continue;
+                }
+
+                let minStr = 3;
+                let maxStr = 0;
+                let maxDur = 0.15;
+                let chordSymbol = null;
+                let strumDirection = null;
+                const activeStringSet = new Set();
+
+                for (let j = 0; j < grp.items.length; j++) {
+                    const it = grp.items[j];
+                    activeStringSet.add(it.tab.string);
+                    if (it.tab.string < minStr) minStr = it.tab.string;
+                    if (it.tab.string > maxStr) maxStr = it.tab.string;
+                    if (it.dur > maxDur) maxDur = it.dur;
+                    if (!chordSymbol && it.note.chordSymbol) chordSymbol = String(it.note.chordSymbol).trim();
+                    if (!strumDirection && (it.note.strumDirection || it.note.strumDir)) {
+                        strumDirection = (it.note.strumDirection || it.note.strumDir) === "up" ? "up" : "down";
+                    }
+                }
+
+                const onsetX = playheadX + (grp.time - currentTime) * this.pixelsPerSecond;
+                const brickX = onsetX - leftInset;
+                const brickY = stringYs[minStr] - padY;
+                const brickH = Math.max(24, (stringYs[maxStr] + padY) - brickY);
+                const activeStrings = Array.from(activeStringSet).sort((a, b) => a - b);
+
+                bricks.push({
+                    id: grp.id,
+                    chordGroupId: grp.id,
+                    chordSymbol: chordSymbol || "",
+                    strumDirection: strumDirection || "down",
+                    strumDir: strumDirection || "down",
+                    time: grp.time,
+                    duration: maxDur,
+                    onsetX,
+                    x: brickX,
+                    y: brickY,
+                    w: Math.max(34, maxDur * this.pixelsPerSecond - 6),
+                    h: brickH,
+                    items: grp.items,
+                    notes: grp.items.map((it) => it.note),
+                    activeStrings,
+                    mutedStrings: [],
+                    instrument: "ukulele"
+                });
+            }
+
+            // Clamp every strum brick cleanly before the earliest upcoming event (next strum OR plucked pill)
+            this._clampBricksToNextEvents(bricks, clampMarkers, layout, currentTime, leftInset);
+
+            // Keep only bricks intersecting the visible fretboard viewport
+            return bricks.filter((b) => b.x + b.w >= railWidth - 20 && b.x <= w + 40);
+        };
+
+        const activeBricks = buildBrickGroups(candidateByEnabled.active, visibleActive, timeline.activeMarkers);
+        const disabledBricks = buildBrickGroups(candidateByEnabled.disabled, visibleDisabled, timeline.allMarkers);
+
+        // Defensive renderer guard: suppress duplicate pills already contained in a simultaneous strum brick
+        const filteredActivePills = timeline.activeStrumGroups.length > 0
+            ? visibleActive.filter((it) => !this._isPillSuppressedByStrumGroups(it.tab, it.note.time, timeline.activeStrumGroups))
+            : visibleActive;
+        const filteredDisabledPills = timeline.disabledStrumGroups.length > 0
+            ? visibleDisabled.filter((it) => !this._isPillSuppressedByStrumGroups(it.tab, it.note.time, timeline.disabledStrumGroups))
+            : visibleDisabled;
+
+        return {
+            activeBricks,
+            disabledBricks,
+            visibleActive: filteredActivePills,
+            visibleDisabled: filteredDisabledPills
+        };
+    }
+
+    _drawTabNotes(ctx, layout, allNotes, state) {
+        if (!Array.isArray(allNotes) || allNotes.length === 0) return;
+
+        const { railWidth, w } = layout;
+        const { currentTime, isWaiting, waitTargetNote, waitTargetChord } = state;
+        const now = _nowMs();
+
+        const { activeBricks, disabledBricks, visibleActive, visibleDisabled } =
+            this._buildStrumBricksAndPills(allNotes, layout, currentTime);
+
+        // Pass 1: Disabled-lane bricks & pills (soft muted frosted dim/blur so active lane stands out cleanly)
+        if (disabledBricks.length > 0 || visibleDisabled.length > 0) {
             ctx.save();
-            ctx.globalAlpha = 0.25;
             if ("filter" in ctx) {
                 ctx.filter = "blur(1.2px)";
             }
-            for (let i = 0; i < disabledNotes.length; i++) {
-                this._drawSingleTabNote(ctx, disabledNotes[i], layout, false, false, now);
+            for (let i = 0; i < disabledBricks.length; i++) {
+                this._drawStrumBrick(ctx, disabledBricks[i], layout, {
+                    enabled: false,
+                    isWaitTarget: false,
+                    hasOverlayPills: false,
+                    now
+                });
+            }
+            ctx.globalAlpha = 0.25;
+            for (let i = 0; i < visibleDisabled.length; i++) {
+                this._drawSingleTabNote(ctx, visibleDisabled[i], layout, false, false, now);
             }
             if ("filter" in ctx) {
                 ctx.filter = "none";
@@ -1462,14 +1989,59 @@ export class UkuleleTabRenderer {
             ctx.restore();
         }
 
-        // Pass 2: Active-lane simultaneous chord strum brackets + down/up arrows
-        if (activeNotes.length > 1) {
-            this._drawStrumBrackets(ctx, activeNotes, layout);
+        // Pass 2: Active-lane continuous strum bricks (drawn behind melody/arpeggio pills only where overlapping)
+        for (let i = 0; i < activeBricks.length; i++) {
+            const brick = activeBricks[i];
+            const brickHasOverlayPills = visibleActive.some((item) => {
+                const headHalfW = item.tab.fret >= 10 ? layout.pillRadius + 2.5 : layout.pillRadius;
+                return (item.x + headHalfW) > brick.x && (item.x - headHalfW) < (brick.x + brick.w);
+            });
+            const isWaitTarget = isWaiting && brick.notes.some((note) => (
+                note.state === "pending" && (
+                    (Array.isArray(waitTargetChord) && waitTargetChord.some((wn) => wn.index === note.index)) ||
+                    (waitTargetNote && Math.abs(waitTargetNote.time - note.time) <= CHORD_WINDOW_SEC)
+                )
+            ));
+
+            this._drawStrumBrick(ctx, brick, layout, {
+                enabled: true,
+                isWaitTarget,
+                hasOverlayPills: brickHasOverlayPills,
+                now
+            });
+
+            // Record visible hit-test rect (clipped cleanly to fretboard right of left tuning rail)
+            const visLeft = Math.max(railWidth, brick.x);
+            const visRight = Math.min(w, brick.x + brick.w);
+            if (visRight - visLeft >= 6) {
+                this._visibleStrumBricks.push({
+                    id: brick.id,
+                    chordGroupId: brick.chordGroupId,
+                    chordSymbol: brick.chordSymbol,
+                    strumDirection: brick.strumDirection,
+                    strumDir: brick.strumDir,
+                    x: visLeft,
+                    y: brick.y,
+                    w: visRight - visLeft,
+                    h: brick.h,
+                    time: brick.time,
+                    duration: brick.duration,
+                    notes: brick.notes,
+                    activeStrings: brick.activeStrings,
+                    mutedStrings: [],
+                    instrument: "ukulele"
+                });
+            }
         }
 
-        // Pass 3: Active-lane fret pills (tails first, then crisp fret circles)
-        for (let i = 0; i < activeNotes.length; i++) {
-            const item = activeNotes[i];
+        // Pass 3: Subtle arpeggio flow / pinch connectors for individual plucked arpeggio notes (NEVER bricks)
+        if (visibleActive.length > 1) {
+            this._drawArpeggioGuides(ctx, visibleActive);
+        }
+
+        // Pass 4: Active-lane individual fret pills (melody, arpeggio, single bass plucks) crisply ON TOP
+        for (let i = 0; i < visibleActive.length; i++) {
+            const item = visibleActive[i];
             const note = item.note;
             const isWaitTarget = isWaiting && note.state === "pending" && (
                 (Array.isArray(waitTargetChord) && waitTargetChord.some((wn) => wn.index === note.index)) ||
@@ -1479,76 +2051,309 @@ export class UkuleleTabRenderer {
         }
     }
 
-    _drawStrumBrackets(ctx, activeItems, layout) {
-        const { pillRadius, boardBottom } = layout;
+    _resolveBrickFeedbackState(brick) {
+        let allHit = true;
+        let anyHit = false;
+        let allMissed = true;
+        let anyPending = false;
+        let groupTier = "perfect";
 
-        // Group visible active notes by onset timestamp (within 55ms)
-        const sorted = [...activeItems].sort((a, b) => a.note.time - b.note.time || a.tab.string - b.tab.string);
-        const groups = [];
-        for (let i = 0; i < sorted.length; i++) {
-            const it = sorted[i];
-            const prev = groups.length > 0 ? groups[groups.length - 1] : null;
-            if (prev && Math.abs(it.note.time - prev.time) <= CHORD_WINDOW_SEC) {
-                prev.items.push(it);
+        for (let j = 0; j < brick.notes.length; j++) {
+            const tier = _normalizeFeedbackTier(null, brick.notes[j]);
+            const isMissed = tier === "missed";
+            const isHit = tier === "perfect" || tier === "good" || tier === "early" || tier === "late";
+            if (isHit) {
+                anyHit = true;
+                if ((_TIER_PRECEDENCE[tier] || 1) > (_TIER_PRECEDENCE[groupTier] || 1)) {
+                    groupTier = tier;
+                }
             } else {
-                groups.push({ time: it.note.time, x: it.x, items: [it] });
+                allHit = false;
             }
+            if (!isMissed) allMissed = false;
+            if (!isHit && !isMissed) anyPending = true;
         }
 
+        if (allHit || (!anyPending && anyHit)) {
+            return { state: groupTier, palette: FEEDBACK_TIER_PALETTE[groupTier] || FEEDBACK_TIER_PALETTE.perfect };
+        }
+        if (allMissed) {
+            return { state: "missed", palette: FEEDBACK_TIER_PALETTE.missed };
+        }
+        return { state: "pending", palette: null };
+    }
+
+    _drawBrickChevrons(ctx, brick, direction, fillColor) {
+        const { x, y, w, h } = brick;
+        const count = h >= 102 ? 4 : 3;
+        const midX = x + w * 0.5;
+        const rise = _clamp(w * 0.16, 4.5, Math.min(18, h * 0.16));
+        const bandThick = _clamp(h * 0.105, 6.5, 13.5);
+        const stepY = h / (count + 0.55);
+
+        ctx.fillStyle = fillColor;
+        for (let k = 0; k < count; k++) {
+            const cy = y + (k + 0.72) * stepY;
+            ctx.beginPath();
+            if (direction === "up") {
+                // Upward-pointing stacked chevron ribbon (∧) matching reference screenshot
+                const baseY = cy + rise * 0.45;
+                const peakY = baseY - rise;
+                ctx.moveTo(x - 1, baseY);
+                ctx.lineTo(midX, peakY);
+                ctx.lineTo(x + w + 1, baseY);
+                ctx.lineTo(x + w + 1, baseY + bandThick);
+                ctx.lineTo(midX, peakY + bandThick);
+                ctx.lineTo(x - 1, baseY + bandThick);
+            } else {
+                // Downward-pointing stacked chevron ribbon (∨) matching physical down-strum motion
+                const topY = cy - rise * 0.45;
+                const valleyY = topY + rise;
+                ctx.moveTo(x - 1, topY);
+                ctx.lineTo(midX, valleyY);
+                ctx.lineTo(x + w + 1, topY);
+                ctx.lineTo(x + w + 1, topY + bandThick);
+                ctx.lineTo(midX, valleyY + bandThick);
+                ctx.lineTo(x - 1, topY + bandThick);
+            }
+            ctx.closePath();
+            ctx.fill();
+        }
+    }
+
+    _drawStrumBrick(ctx, brick, layout, opts) {
+        const { enabled, isWaitTarget, hasOverlayPills, now } = opts;
+        const { boardBottom, railWidth } = layout;
+        const { x, y, w, h, onsetX, chordSymbol, strumDirection } = brick;
+        const dir = strumDirection === "up" ? "up" : "down";
+        const isHovered = enabled && this._hoveredBrickId === brick.id;
+        const isPinned = enabled && this._pinnedBrickId === brick.id;
+
+        const evalInfo = enabled ? this._resolveBrickFeedbackState(brick) : { state: "disabled", palette: null };
+        const stateName = evalInfo.state;
+
+        // Calm Conservatory Obsidian & Acoustic Ivory Palette (ZERO neon green, ZERO harsh red)
+        let gradTop;
+        let gradMid;
+        let gradBot;
+        let strokeColor;
+        let textColor = "#FFFFFF";
+        let chevronFill = "rgba(255, 255, 255, 0.14)";
+        let useDarkInk = false;
+        let brickAlpha = enabled ? (hasOverlayPills ? 0.78 : 0.96) : 0.22;
+
+        if (!enabled) {
+            gradTop = "#64748B";
+            gradMid = "#475569";
+            gradBot = "#334155";
+            strokeColor = "rgba(203, 213, 225, 0.22)";
+            textColor = "rgba(226, 232, 240, 0.72)";
+            chevronFill = "rgba(255, 255, 255, 0.08)";
+        } else if (stateName === "perfect") {
+            const p = FEEDBACK_TIER_PALETTE.perfect;
+            gradTop = p.light;
+            gradMid = p.primary;
+            gradBot = p.dark;
+            strokeColor = "rgba(183, 227, 202, 0.54)";
+            textColor = "#FFFFFF";
+            chevronFill = "rgba(255, 255, 255, 0.15)";
+        } else if (stateName === "good") {
+            const p = FEEDBACK_TIER_PALETTE.good;
+            gradTop = p.light;
+            gradMid = p.primary;
+            gradBot = p.dark;
+            strokeColor = p.stroke;
+            textColor = p.text;
+            chevronFill = "rgba(16, 36, 27, 0.11)";
+            useDarkInk = true;
+        } else if (stateName === "early" || stateName === "late") {
+            const p = FEEDBACK_TIER_PALETTE[stateName];
+            gradTop = p.light;
+            gradMid = p.primary;
+            gradBot = p.dark;
+            strokeColor = p.stroke;
+            textColor = p.text;
+            chevronFill = "rgba(31, 24, 10, 0.12)";
+            useDarkInk = true;
+        } else if (stateName === "missed") {
+            const p = FEEDBACK_TIER_PALETTE.missed;
+            gradTop = p.light;
+            gradMid = p.primary;
+            gradBot = p.dark;
+            strokeColor = p.stroke;
+            textColor = p.text;
+            chevronFill = "rgba(255, 255, 255, 0.10)";
+            brickAlpha = hasOverlayPills ? 0.54 : 0.66;
+        } else if (dir === "up") {
+            // Pending Up-Strum: Distinct Conservatory Slate-Teal-Azure
+            gradTop = "#3E9BB8";
+            gradMid = "#2B7E9B";
+            gradBot = "#1E5F78";
+            strokeColor = "rgba(168, 226, 244, 0.46)";
+            chevronFill = "rgba(255, 255, 255, 0.15)";
+        } else {
+            // Pending Down-Strum: Conservatory Cerulean
+            gradTop = "#3A8AD8";
+            gradMid = "#2974C2";
+            gradBot = "#1E5A9B";
+            strokeColor = "rgba(165, 210, 252, 0.44)";
+            chevronFill = "rgba(255, 255, 255, 0.14)";
+        }
+
+        const radius = Math.min(7, w * 0.28, h * 0.25);
+
         ctx.save();
-        for (let g = 0; g < groups.length; g++) {
-            const grp = groups[g];
-            if (grp.items.length < 2) continue;
+        ctx.globalAlpha = brickAlpha;
 
-            let minY = Infinity;
-            let maxY = -Infinity;
-            let strumDir = null;
-            let allCorrect = true;
-            let allMissed = true;
+        // Soft studio elevation shadow for active bricks
+        if (enabled && stateName !== "missed") {
+            ctx.shadowColor = "rgba(4, 8, 16, 0.44)";
+            ctx.shadowBlur = isPinned ? 10 : 7;
+            ctx.shadowOffsetY = 2;
+        }
 
-            for (let j = 0; j < grp.items.length; j++) {
-                const it = grp.items[j];
-                if (it.y < minY) minY = it.y;
-                if (it.y > maxY) maxY = it.y;
-                if (!strumDir && it.note.strumDir) strumDir = it.note.strumDir;
-                if (it.note.state !== "correct") allCorrect = false;
-                if (it.note.state !== "wrong") allMissed = false;
+        // 1. Base continuous brick fill
+        ctx.beginPath();
+        this.drawPill(ctx, x, y, w, h, radius);
+        const bodyGrad = ctx.createLinearGradient(0, y, 0, y + h);
+        bodyGrad.addColorStop(0, gradTop);
+        bodyGrad.addColorStop(0.52, gradMid);
+        bodyGrad.addColorStop(1, gradBot);
+        ctx.fillStyle = bodyGrad;
+        ctx.fill();
+
+        ctx.shadowColor = "transparent";
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+
+        // 2. Clipped interior: stacked directional chevrons, satin top bevel, left attack accent, chord label
+        ctx.save();
+        ctx.beginPath();
+        this.drawPill(ctx, x, y, w, h, radius);
+        ctx.clip();
+
+        this._drawBrickChevrons(ctx, brick, dir, chevronFill);
+
+        // Subtle satin top sheen + crisp left onset bar
+        ctx.fillStyle = useDarkInk ? "rgba(255, 255, 255, 0.22)" : "rgba(255, 255, 255, 0.14)";
+        ctx.fillRect(x, y, w, 1.5);
+        ctx.fillStyle = useDarkInk ? "rgba(16, 36, 27, 0.18)" : "rgba(255, 255, 255, 0.22)";
+        ctx.fillRect(x, y, 2.5, h);
+
+        // Hover / Pinned subtle Acoustic Ivory interior lift
+        if (isHovered || isPinned) {
+            ctx.fillStyle = isPinned ? "rgba(226, 201, 138, 0.15)" : "rgba(226, 201, 138, 0.09)";
+            ctx.fillRect(x, y, w, h);
+        }
+
+        // Bold left-aligned chord symbol (auto-scaled so long names / narrow bricks never clip)
+        if (chordSymbol) {
+            const padLeft = w < 28 ? 3 : (w < 38 ? 5 : 9);
+            const reserveRight = (w >= 54 && h >= 52) ? 20 : (w < 28 ? 3 : 5);
+            const maxLabelW = Math.max(8, w - padLeft - reserveRight);
+            let fontSize = h >= 100 ? 19 : (h >= 72 ? 17 : 15);
+            ctx.font = `700 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif`;
+            const measured = ctx.measureText ? ctx.measureText(chordSymbol).width : chordSymbol.length * (fontSize * 0.6);
+            if (measured > maxLabelW && measured > 0) {
+                const minFont = w < 34 ? 8.5 : 10.5;
+                fontSize = Math.max(minFont, fontSize * (maxLabelW / measured));
+                ctx.font = `700 ${fontSize.toFixed(1)}px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif`;
             }
 
-            if (maxY - minY < 4) continue;
+            ctx.fillStyle = textColor;
+            if (!useDarkInk && enabled && stateName !== "missed") {
+                ctx.shadowColor = "rgba(6, 12, 22, 0.56)";
+                ctx.shadowBlur = 3;
+                ctx.shadowOffsetY = 1;
+            }
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(chordSymbol, x + padLeft, y + h * 0.5 + 0.5, maxLabelW);
+            ctx.shadowColor = "transparent";
+            ctx.shadowBlur = 0;
+            ctx.shadowOffsetY = 0;
+        }
 
-            // Refined vertical strum connector spine behind the simultaneous fret pills
-            const spineColor = allCorrect
-                ? "rgba(110, 231, 183, 0.36)"
-                : (allMissed ? "rgba(100, 116, 139, 0.22)" : "rgba(226, 201, 138, 0.30)");
+        // Optional subtle corner direction glyph inside wider bricks
+        if (w >= 48 && h >= 50) {
+            const cornerGlyph = dir === "up" ? "↑" : "↓";
+            const cornerY = dir === "up" ? (y + 13) : (y + h - 13);
+            ctx.fillStyle = useDarkInk ? "rgba(16, 36, 27, 0.52)" : "rgba(255, 255, 255, 0.62)";
+            ctx.font = "600 11px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
+            ctx.textAlign = "right";
+            ctx.textBaseline = "middle";
+            ctx.fillText(cornerGlyph, x + w - 7, cornerY);
+        }
 
-            ctx.strokeStyle = spineColor;
-            ctx.lineWidth = 2.0;
-            ctx.beginPath();
-            ctx.moveTo(grp.x, minY);
-            ctx.lineTo(grp.x, maxY);
+        ctx.restore(); // end interior clip
+
+        // 3. Crisp border rim (or Warm Acoustic Ivory #E2C98A highlight on Wait / Hover / Pin)
+        ctx.beginPath();
+        this.drawPill(ctx, x, y, w, h, radius);
+        if (isPinned || isHovered) {
+            ctx.globalAlpha = 0.98;
+            ctx.strokeStyle = "#E2C98A";
+            ctx.lineWidth = isPinned ? 2.2 : 1.75;
             ctx.stroke();
+        } else if (isWaitTarget) {
+            const pulse = 0.5 + 0.5 * Math.sin(now * 0.0044);
+            ctx.globalAlpha = 0.68 + pulse * 0.30;
+            ctx.strokeStyle = "#E2C98A";
+            ctx.lineWidth = 2.0;
+            ctx.stroke();
+        } else {
+            ctx.strokeStyle = strokeColor;
+            ctx.lineWidth = 1.05;
+            ctx.stroke();
+        }
 
-            // Subtle strum direction indicator (↓ down-strum / ↑ up-strum) neatly beneath the fretboard
-            const dir = strumDir === "up" ? "up" : "down";
+        ctx.restore();
+
+        // 4. Subtle direction arrow tick (↓ / ↑) neatly beneath fretboard
+        if (enabled && onsetX > railWidth + 4) {
+            ctx.save();
             const arrowGlyph = dir === "up" ? "↑" : "↓";
             const badgeY = boardBottom + 12;
-
-            ctx.fillStyle = allCorrect
-                ? "rgba(110, 231, 183, 0.72)"
-                : (allMissed ? "rgba(100, 116, 139, 0.42)" : "rgba(226, 201, 138, 0.72)");
+            const grpPal = evalInfo.palette;
+            ctx.fillStyle = grpPal
+                ? `rgba(${grpPal.glowRgb}, ${stateName === "missed" ? "0.62" : "0.84"})`
+                : (dir === "up" ? "rgba(125, 211, 232, 0.80)" : "rgba(226, 201, 138, 0.78)");
             ctx.font = "600 12px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.fillText(arrowGlyph, grp.x, badgeY);
+            ctx.fillText(arrowGlyph, onsetX, badgeY);
+            ctx.restore();
+        }
+    }
 
-            // Subtle hairline tick connecting bottom pill to arrow
-            ctx.strokeStyle = "rgba(226, 201, 138, 0.16)";
-            ctx.lineWidth = 1.0;
-            ctx.beginPath();
-            ctx.moveTo(grp.x, maxY + pillRadius + 1);
-            ctx.lineTo(grp.x, boardBottom + 4);
-            ctx.stroke();
+    _drawArpeggioGuides(ctx, activeItems) {
+        const arpItems = activeItems
+            .filter((it) => it.note && it.note.playStyle === "arpeggio")
+            .sort((a, b) => a.note.time - b.note.time || a.tab.string - b.tab.string);
+        if (arpItems.length < 2) return;
+
+        ctx.save();
+        // Delicate contour hairline connecting consecutive plucked arpeggio notes in the same chord
+        ctx.strokeStyle = "rgba(226, 201, 138, 0.16)";
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([3, 3]);
+        for (let i = 0; i < arpItems.length - 1; i++) {
+            const a = arpItems[i];
+            const b = arpItems[i + 1];
+            const dt = b.note.time - a.note.time;
+            const sameChord = a.note.chordSymbol && b.note.chordSymbol && a.note.chordSymbol === b.note.chordSymbol;
+            if (dt <= CHORD_WINDOW_SEC) {
+                // Simultaneous arpeggio pinch connector (e.g. thumb + treble pluck)
+                ctx.beginPath();
+                ctx.moveTo(a.x, a.y);
+                ctx.lineTo(b.x, b.y);
+                ctx.stroke();
+            } else if (sameChord && dt <= 0.65 && Math.abs(b.x - a.x) <= 135) {
+                ctx.beginPath();
+                ctx.moveTo(a.x, a.y);
+                ctx.lineTo(b.x, b.y);
+                ctx.stroke();
+            }
         }
         ctx.restore();
     }
@@ -1566,6 +2371,8 @@ export class UkuleleTabRenderer {
         let textColor = "#FFFFFF";
         let tailTint = style.primary;
         let isGhostMissed = false;
+        let useDarkText = false;
+        const feedbackTier = showAccuracy ? _normalizeFeedbackTier(null, note) : null;
 
         if (!showAccuracy) {
             gradTop = "#64748B";
@@ -1574,22 +2381,45 @@ export class UkuleleTabRenderer {
             strokeColor = "rgba(203, 213, 225, 0.24)";
             textColor = "rgba(226, 232, 240, 0.76)";
             tailTint = "#475569";
-        } else if (note.state === "correct") {
-            gradTop = "#84D9AE";
-            gradMid = "#52B788";
-            gradBot = "#358762";
+        } else if (feedbackTier === "perfect") {
+            const p = FEEDBACK_TIER_PALETTE.perfect;
+            gradTop = p.light;
+            gradMid = p.primary;
+            gradBot = p.dark;
+            pillAlpha = 0.95;
+            strokeColor = p.stroke;
+            textColor = p.text;
+            tailTint = p.primary;
+        } else if (feedbackTier === "good") {
+            const p = FEEDBACK_TIER_PALETTE.good;
+            gradTop = p.light;
+            gradMid = p.primary;
+            gradBot = p.dark;
             pillAlpha = 0.94;
-            strokeColor = "rgba(209, 250, 229, 0.50)";
-            tailTint = "#52B788";
-        } else if (note.state === "wrong") {
-            // Calm desaturated slate ghost capsule — ZERO red!
-            gradTop = "rgba(100, 116, 139, 0.38)";
-            gradMid = "rgba(71, 85, 105, 0.34)";
-            gradBot = "rgba(30, 41, 59, 0.40)";
-            pillAlpha = 0.78;
-            strokeColor = "rgba(148, 163, 184, 0.24)";
-            textColor = "rgba(203, 213, 225, 0.52)";
-            tailTint = "#64748B";
+            strokeColor = p.stroke;
+            textColor = p.text;
+            tailTint = p.primary;
+            useDarkText = true;
+        } else if (feedbackTier === "early" || feedbackTier === "late") {
+            const p = FEEDBACK_TIER_PALETTE[feedbackTier];
+            gradTop = p.light;
+            gradMid = p.primary;
+            gradBot = p.dark;
+            pillAlpha = 0.94;
+            strokeColor = p.stroke;
+            textColor = p.text;
+            tailTint = p.primary;
+            useDarkText = true;
+        } else if (feedbackTier === "missed") {
+            // Calm muted dusty-rose terracotta red (#C97A7E) — non-punitive, ZERO harsh red!
+            const p = FEEDBACK_TIER_PALETTE.missed;
+            gradTop = "rgba(216, 150, 154, 0.64)";
+            gradMid = "rgba(201, 122, 126, 0.58)";
+            gradBot = "rgba(154, 85, 90, 0.62)";
+            pillAlpha = 0.88;
+            strokeColor = p.stroke;
+            textColor = p.text;
+            tailTint = p.primary;
             isGhostMissed = true;
         }
 
@@ -1693,7 +2523,7 @@ export class UkuleleTabRenderer {
 
         // Bold crisp fret number typography
         ctx.fillStyle = textColor;
-        if (showAccuracy && !isGhostMissed) {
+        if (showAccuracy && !isGhostMissed && !useDarkText) {
             ctx.shadowColor = "rgba(10, 14, 24, 0.68)";
             ctx.shadowBlur = 2.4;
             ctx.shadowOffsetY = 0.8;

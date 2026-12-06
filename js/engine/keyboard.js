@@ -11,6 +11,26 @@
 
 import { FINGER_PALETTE, PianoFingeringEngine } from "./fingering.js";
 
+const KEYBOARD_FEEDBACK_PALETTE = {
+    perfect: { primary: "#5EB88A", light: "#76C99E", dark: "#418E67" },
+    good:    { primary: "#9FD6B7", light: "#B7E3CA", dark: "#76B091" },
+    early:   { primary: "#D9B86C", light: "#E6CC8C", dark: "#AE8F49" },
+    late:    { primary: "#D9B86C", light: "#E6CC8C", dark: "#AE8F49" },
+    missed:  { primary: "#C97A7E", light: "#D8969A", dark: "#9B575B" },
+    wrong:   { primary: "#8B95A5", light: "#A6B0BF", dark: "#647082" }
+};
+
+function _normalizeKeyboardQuality(status) {
+    const s = String(status || "perfect").trim().toLowerCase();
+    if (s === "perfect" || s === "correct") return "perfect";
+    if (s === "good") return "good";
+    if (s === "early") return "early";
+    if (s === "late") return "late";
+    if (s.includes("miss")) return "missed";
+    if (s.includes("wrong") || s === "off") return "wrong";
+    return "good";
+}
+
 export class PianoKeyboard {
     constructor(containerElement, options = {}) {
         this.container = containerElement;
@@ -24,9 +44,10 @@ export class PianoKeyboard {
         this.noteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
         this.isBlackKey = [false, true, false, true, false, false, true, false, true, false, true, false];
 
-        this.activeKeys = new Map(); // midi -> { color, status: 'playing'|'preview'|'correct'|'wrong', meta }
+        this.activeKeys = new Map(); // midi -> { color, status: 'playing'|'preview'|'correct'|'perfect'|'good'|'early'|'late'|'missed'|'wrong', meta }
         this.keyElements = new Map(); // midi -> DOM element
         this.fingerBadgeElements = new Map(); // midi -> DOM badge element
+        this._flashTimers = new Map(); // midi -> timeoutId
 
         this.init();
     }
@@ -263,27 +284,91 @@ export class PianoKeyboard {
             }
         }
         
-        if (status === "correct") {
-            keyEl.classList.add("hit-correct");
-            keyEl.classList.remove("hit-wrong");
-        } else if (status === "wrong") {
+        const normStatus = String(status || "playing").trim().toLowerCase();
+        keyEl.classList.remove("hit-correct", "hit-perfect", "hit-good", "hit-early", "hit-late", "hit-missed", "hit-wrong");
+        if (normStatus === "correct" || normStatus === "perfect") {
+            keyEl.classList.add("hit-correct", "hit-perfect");
+        } else if (normStatus === "good") {
+            keyEl.classList.add("hit-good");
+        } else if (normStatus === "early") {
+            keyEl.classList.add("hit-early");
+        } else if (normStatus === "late") {
+            keyEl.classList.add("hit-late");
+        } else if (normStatus === "missed") {
+            keyEl.classList.add("hit-missed");
+        } else if (normStatus === "wrong") {
             keyEl.classList.add("hit-wrong");
-            keyEl.classList.remove("hit-correct");
-        } else {
-            keyEl.classList.remove("hit-correct", "hit-wrong");
         }
 
-        this.activeKeys.set(midi, { color, status, meta });
+        this.activeKeys.set(midi, { color, status: normStatus, meta });
+    }
+
+    /**
+     * Flashes a piano key in the subtle 4-tier conservatory feedback shade
+     * (`"perfect"` #5EB88A, `"good"` #9FD6B7, `"early"`/`"late"` #D9B86C, `"missed"` #C97A7E).
+     */
+    flashHit(midi, quality = "perfect", meta = null) {
+        const q = _normalizeKeyboardQuality(quality);
+        const pal = KEYBOARD_FEEDBACK_PALETTE[q] || KEYBOARD_FEEDBACK_PALETTE.good;
+
+        if (this._flashTimers.has(midi)) {
+            if (typeof clearTimeout === "function") clearTimeout(this._flashTimers.get(midi));
+            this._flashTimers.delete(midi);
+        }
+
+        this.pressKey(midi, pal.primary, q, {
+            ...(meta || {}),
+            lightColor: (meta && meta.lightColor) || pal.light,
+            darkColor: (meta && meta.darkColor) || pal.dark
+        });
+
+        if (typeof setTimeout === "function") {
+            const tid = setTimeout(() => {
+                this._flashTimers.delete(midi);
+                this.releaseKey(midi);
+            }, 240);
+            this._flashTimers.set(midi, tid);
+        }
+    }
+
+    /**
+     * Calm muted-slate flash on off-target key presses (zero harsh red).
+     */
+    flashWrong(midi, meta = null) {
+        const pal = KEYBOARD_FEEDBACK_PALETTE.wrong;
+        if (this._flashTimers.has(midi)) {
+            if (typeof clearTimeout === "function") clearTimeout(this._flashTimers.get(midi));
+            this._flashTimers.delete(midi);
+        }
+
+        this.pressKey(midi, pal.primary, "wrong", {
+            ...(meta || {}),
+            lightColor: pal.light,
+            darkColor: pal.dark
+        });
+
+        if (typeof setTimeout === "function") {
+            const tid = setTimeout(() => {
+                this._flashTimers.delete(midi);
+                this.releaseKey(midi);
+            }, 210);
+            this._flashTimers.set(midi, tid);
+        }
     }
 
     /**
      * Release active key
      */
     releaseKey(midi) {
+        if (this._flashTimers.has(midi)) {
+            if (typeof clearTimeout === "function") clearTimeout(this._flashTimers.get(midi));
+            this._flashTimers.delete(midi);
+        }
+
         const keyEl = this.keyElements.get(midi);
         if (!keyEl) return;
 
-        keyEl.classList.remove("active", "hit-correct", "hit-wrong");
+        keyEl.classList.remove("active", "hit-correct", "hit-perfect", "hit-good", "hit-early", "hit-late", "hit-missed", "hit-wrong");
         keyEl.style.removeProperty("--active-color");
         keyEl.style.removeProperty("--active-color-light");
         keyEl.style.removeProperty("--active-color-dark");
@@ -301,6 +386,10 @@ export class PianoKeyboard {
      * Clear all pressed keys
      */
     clearAll() {
+        for (const tid of this._flashTimers.values()) {
+            if (typeof clearTimeout === "function") clearTimeout(tid);
+        }
+        this._flashTimers.clear();
         for (const [midi] of this.activeKeys) {
             this.releaseKey(midi);
         }

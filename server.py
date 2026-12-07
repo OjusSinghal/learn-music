@@ -95,9 +95,22 @@ def _sanitize_session_id(raw):
     return cleaned or "session"
 
 
+MAX_FILE_STEM_CHARS = 96
+RESERVED_METRIC_KEYS = frozenset({
+    "accuracy",
+    "tempoMultiplier",
+    "stars",
+    "practiceMode",
+    "playAlongEnabled",
+    "backingEnabled",
+    "vocalEnabled",
+    "completed",
+})
+
+
 def _sanitize_song_id(raw):
     base = str(raw or "").strip().replace("\\", "/").split("/")[-1]
-    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", base).lstrip(".")
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", base).lstrip(".")[:MAX_FILE_STEM_CHARS]
     if not cleaned or cleaned in (".", ".."):
         return f"song_{os.urandom(4).hex()}"
     return cleaned
@@ -108,7 +121,7 @@ def _sanitize_sample_filename(raw_filename, fallback_stem, default_prefix=""):
     fb_clean = re.sub(r"[^a-zA-Z0-9._-]+", "_", fb_base)
     if fb_clean.lower().endswith(".wav"):
         fb_clean = fb_clean[:-4]
-    fb_clean = fb_clean.lstrip(".")
+    fb_clean = fb_clean.lstrip(".")[:MAX_FILE_STEM_CHARS]
     if not fb_clean or fb_clean in (".", ".."):
         fb_clean = f"{default_prefix}sample_{int(time.time())}"
 
@@ -117,7 +130,7 @@ def _sanitize_sample_filename(raw_filename, fallback_stem, default_prefix=""):
     cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", base)
     if cleaned.lower().endswith(".wav"):
         cleaned = cleaned[:-4]
-    stem = cleaned.lstrip(".")
+    stem = cleaned.lstrip(".")[:MAX_FILE_STEM_CHARS]
     if not stem or stem in (".", ".."):
         stem = fb_clean
     return f"{stem}.wav"
@@ -219,14 +232,14 @@ def _sanitize_session_metrics(raw_metrics):
     for bkey in ("playAlongEnabled", "backingEnabled", "vocalEnabled", "completed"):
         if bkey in raw_metrics and isinstance(raw_metrics[bkey], bool):
             clean[bkey] = raw_metrics[bkey]
-    # Preserve additional safe scalar metrics (up to 24 keys total)
+    # Preserve additional safe scalar metrics (up to 24 keys total), never bypassing reserved-key validation
     for k, v in raw_metrics.items():
         if len(clean) >= 24:
             break
-        if k in clean or not isinstance(k, str):
+        if not isinstance(k, str) or k in RESERVED_METRIC_KEYS or k in clean:
             continue
         safe_k = re.sub(r"[^a-zA-Z0-9_.-]+", "_", k.strip())[:48]
-        if not safe_k or safe_k in clean:
+        if not safe_k or safe_k in RESERVED_METRIC_KEYS or safe_k in clean:
             continue
         if v is None or isinstance(v, bool):
             clean[safe_k] = v
@@ -689,9 +702,11 @@ def _list_backing_packs():
                     rel_file = os.path.relpath(fpath, pack_dir).replace(os.sep, "/")
                     fsize = os.path.getsize(fpath)
                     total_bytes += fsize
+                    encoded_pack_id = urllib.parse.quote(pack_id, safe="")
+                    encoded_rel = "/".join(urllib.parse.quote(seg, safe="") for seg in rel_file.split("/"))
                     files.append({
                         "filename": rel_file,
-                        "url": f"/audio_packs/{pack_id}/{rel_file}",
+                        "url": f"/audio_packs/{encoded_pack_id}/{encoded_rel}",
                         "mimeType": _guess_media_mime(fname),
                         "sizeBytes": fsize,
                     })
@@ -1181,6 +1196,21 @@ class ServerFingeringEngine:
 
 class MidiParser:
     """Lightweight pure-python Standard MIDI File (SMF) parser."""
+
+    @staticmethod
+    def _read_vlq(t_stream):
+        val = 0
+        for _ in range(4):
+            b = t_stream.read(1)
+            if not b:
+                return None
+            byte_val = ord(b)
+            val = (val << 7) | (byte_val & 0x7F)
+            if not (byte_val & 0x80):
+                return val
+        # More than 4 continuation bytes: malformed VLQ
+        return None
+
     @staticmethod
     def parse(midi_bytes):
         try:
@@ -1191,24 +1221,37 @@ class MidiParser:
             header_chunk = stream.read(4)
             if header_chunk != b'MThd':
                 return {"error": "Invalid MIDI file (header mismatch)"}
-            
+
             header_length = struct.unpack(">I", stream.read(4))[0]
             if header_length < 6 or header_length > (total_bytes - stream.tell()):
                 return {"error": f"Invalid MIDI header length: {header_length}"}
             fmt, num_tracks, division = struct.unpack(">HHH", stream.read(6))
-            
+
             # Skip any extra header bytes
             if header_length > 6:
                 stream.read(header_length - 6)
-            
-            ticks_per_beat = max(1, division) if not (division & 0x8000) else 480
+
+            is_smpte = bool(division & 0x8000)
+            if is_smpte:
+                signed_fps = ((division >> 8) & 0xFF) - 256
+                fps = 29.97 if signed_fps == -29 else float(abs(signed_fps))
+                if fps <= 0.0:
+                    fps = 25.0
+                ticks_per_frame = max(1, division & 0xFF)
+                smpte_ticks_per_sec = fps * ticks_per_frame
+                ticks_per_beat = max(1, int(round(smpte_ticks_per_sec * 0.5)))
+            else:
+                smpte_ticks_per_sec = None
+                ticks_per_beat = max(1, division)
+
+            min_dur_ticks = max(1, ticks_per_beat // 8)
             all_notes = []
-            tempo = 500000 # default 120 BPM (500,000 microseconds per beat)
-            beats_per_measure = 4
-            beat_type = 4
+            tempo_events = []      # (tick, order_idx, tempo_us)
+            time_sig_events = []   # (tick, order_idx, beats_per_measure, beat_type)
+            meta_order = 0
             key_signature = "C"
             song_title = "Imported MIDI Song"
-            
+
             parsed_tracks = 0
             while parsed_tracks < num_tracks and stream.tell() < total_bytes:
                 if total_bytes - stream.tell() < 8:
@@ -1225,23 +1268,15 @@ class MidiParser:
                 track_data = stream.read(track_len)
                 track_size = len(track_data)
                 t_stream = io.BytesIO(track_data)
-                
+
                 current_tick = 0
                 running_status = 0
-                active_notes = {} # ((channel << 8) | note_number) -> start_tick
-                
+                active_notes = {}  # ((channel << 8) | note_number) -> start_tick
+
                 while t_stream.tell() < track_size:
-                    # Read delta time (variable length, up to 4 bytes)
-                    delta = 0
-                    for _ in range(4):
-                        b = t_stream.read(1)
-                        if not b:
-                            break
-                        val = ord(b)
-                        delta = (delta << 7) | (val & 0x7F)
-                        if not (val & 0x80):
-                            break
-                    
+                    delta = MidiParser._read_vlq(t_stream)
+                    if delta is None:
+                        break
                     current_tick += delta
                     peek = t_stream.read(1)
                     if not peek:
@@ -1251,39 +1286,35 @@ class MidiParser:
                         status = first_byte
                         if status < 0xF0:
                             running_status = status
-                        elif status <= 0xF7:
+                        elif status <= 0xF7 or status == 0xFF:
                             running_status = 0
                     else:
                         status = running_status
                         t_stream.seek(-1, io.SEEK_CUR)
                     if status < 0x80:
                         break
-                    
-                    if status == 0xFF: # Meta event
+
+                    if status == 0xFF:  # Meta event
                         mt = t_stream.read(1)
                         if not mt:
                             break
                         meta_type = ord(mt)
-                        # Read length
-                        m_len = 0
-                        for _ in range(4):
-                            b = t_stream.read(1)
-                            if not b:
-                                break
-                            val = ord(b)
-                            m_len = (m_len << 7) | (val & 0x7F)
-                            if not (val & 0x80):
-                                break
+                        m_len = MidiParser._read_vlq(t_stream)
+                        if m_len is None:
+                            break
                         m_data = t_stream.read(m_len)
-                        if meta_type == 0x51 and len(m_data) == 3: # Set Tempo
+                        if meta_type == 0x2F:  # End of Track
+                            break
+                        elif meta_type == 0x51 and len(m_data) == 3:  # Set Tempo
                             parsed_tempo = (m_data[0] << 16) | (m_data[1] << 8) | m_data[2]
                             if parsed_tempo > 0:
-                                tempo = parsed_tempo
-                        elif meta_type == 0x58 and len(m_data) >= 2: # Time Signature
+                                tempo_events.append((current_tick, meta_order, parsed_tempo))
+                                meta_order += 1
+                        elif meta_type == 0x58 and len(m_data) >= 2:  # Time Signature
                             if m_data[0] > 0:
-                                beats_per_measure = m_data[0]
-                                beat_type = 1 << min(6, m_data[1])
-                        elif meta_type == 0x59 and len(m_data) >= 2: # Key Signature
+                                time_sig_events.append((current_tick, meta_order, m_data[0], 1 << min(6, m_data[1])))
+                                meta_order += 1
+                        elif meta_type == 0x59 and len(m_data) >= 2:  # Key Signature
                             sf = m_data[0] - 256 if m_data[0] > 127 else m_data[0]
                             mi = m_data[1]
                             major_map = {
@@ -1297,35 +1328,40 @@ class MidiParser:
                             kmap = minor_map if mi == 1 else major_map
                             if sf in kmap:
                                 key_signature = kmap[sf]
-                        elif meta_type == 0x03: # Track/Song Name
+                        elif meta_type == 0x03:  # Track/Song Name
                             txt = m_data.decode("utf-8", errors="ignore").strip()
                             if txt and song_title == "Imported MIDI Song":
                                 song_title = txt
-                    elif status in (0xF0, 0xF7): # SysEx event
-                        s_len = 0
-                        for _ in range(4):
-                            b = t_stream.read(1)
-                            if not b:
-                                break
-                            val = ord(b)
-                            s_len = (s_len << 7) | (val & 0x7F)
-                            if not (val & 0x80):
-                                break
+                    elif status in (0xF0, 0xF7):  # SysEx event
+                        s_len = MidiParser._read_vlq(t_stream)
+                        if s_len is None:
+                            break
                         t_stream.read(s_len)
-                    elif status == 0xF2: # Song Position Pointer (2 data bytes)
+                    elif status == 0xF2:  # Song Position Pointer (2 data bytes)
                         t_stream.read(2)
-                    elif status in (0xF1, 0xF3): # MTC Quarter Frame / Song Select (1 data byte)
+                    elif status in (0xF1, 0xF3):  # MTC Quarter Frame / Song Select (1 data byte)
                         t_stream.read(1)
                     elif 0xF4 <= status <= 0xF6 or 0xF8 <= status <= 0xFE:
                         # Tune Request / Undefined System Common / System Real-Time (0 data bytes)
                         pass
-                    elif (status & 0xF0) == 0x90: # Note On
+                    elif (status & 0xF0) == 0x90:  # Note On
                         nb = t_stream.read(2)
                         if len(nb) < 2:
                             break
                         note_num, vel = nb[0], nb[1]
-                        note_key = ((status & 0x0F) << 8) | note_num
+                        channel = status & 0x0F
+                        note_key = (channel << 8) | note_num
                         if vel > 0:
+                            if note_key in active_notes:
+                                prev_start = active_notes.pop(note_key)
+                                dur = current_tick - prev_start
+                                all_notes.append({
+                                    "pitch": note_num,
+                                    "tick": prev_start,
+                                    "duration_ticks": max(dur, min_dur_ticks),
+                                    "track": track_idx,
+                                    "channel": channel,
+                                })
                             active_notes[note_key] = current_tick
                         elif note_key in active_notes:
                             start = active_notes.pop(note_key)
@@ -1333,44 +1369,105 @@ class MidiParser:
                             all_notes.append({
                                 "pitch": note_num,
                                 "tick": start,
-                                "duration_ticks": max(dur, ticks_per_beat // 8),
-                                "track": track_idx
+                                "duration_ticks": max(dur, min_dur_ticks),
+                                "track": track_idx,
+                                "channel": channel,
                             })
-                    elif (status & 0xF0) == 0x80: # Note Off
+                    elif (status & 0xF0) == 0x80:  # Note Off
                         nb = t_stream.read(2)
                         if len(nb) < 2:
                             break
                         note_num = nb[0]
-                        note_key = ((status & 0x0F) << 8) | note_num
+                        channel = status & 0x0F
+                        note_key = (channel << 8) | note_num
                         if note_key in active_notes:
                             start = active_notes.pop(note_key)
                             dur = current_tick - start
                             all_notes.append({
                                 "pitch": note_num,
                                 "tick": start,
-                                "duration_ticks": max(dur, ticks_per_beat // 8),
-                                "track": track_idx
+                                "duration_ticks": max(dur, min_dur_ticks),
+                                "track": track_idx,
+                                "channel": channel,
                             })
                     elif (status & 0xF0) in (0xA0, 0xB0, 0xE0):
                         t_stream.read(2)
                     elif (status & 0xF0) in (0xC0, 0xD0):
                         t_stream.read(1)
-            
-            safe_tempo = max(1, tempo)
-            quarter_bpm = 60000000.0 / safe_tempo
-            effective_bpm = round(quarter_bpm * (beat_type / 4.0), 4)
-            sec_per_tick = (safe_tempo / 1000000.0) / ticks_per_beat
-            ordered_raw = sorted(all_notes, key=lambda x: (x["tick"], x["pitch"]))
+
+                # Flush any notes still active at End-of-Track / EOF
+                for note_key, start in list(active_notes.items()):
+                    note_num = note_key & 0xFF
+                    channel = (note_key >> 8) & 0x0F
+                    dur = current_tick - start
+                    all_notes.append({
+                        "pitch": note_num,
+                        "tick": start,
+                        "duration_ticks": max(dur, min_dur_ticks),
+                        "track": track_idx,
+                        "channel": channel,
+                    })
+                active_notes.clear()
+
+            # Build piecewise tempo map (sorted across all tracks)
+            tempo_map = [(0, 500000)]
+            for t_tick, _ord, us_per_beat in sorted(tempo_events, key=lambda x: (x[0], x[1])):
+                if tempo_map and tempo_map[-1][0] == t_tick:
+                    tempo_map[-1] = (t_tick, us_per_beat)
+                else:
+                    tempo_map.append((t_tick, us_per_beat))
+
+            tempo_segments = []
+            acc_sec = 0.0
+            for idx_seg, (t_tick, us_val) in enumerate(tempo_map):
+                if idx_seg > 0:
+                    prev_tick, prev_us = tempo_map[idx_seg - 1]
+                    acc_sec += (t_tick - prev_tick) * (prev_us / 1_000_000.0) / ticks_per_beat
+                tempo_segments.append((t_tick, acc_sec, us_val))
+
+            def tick_to_seconds(tick):
+                if is_smpte:
+                    return tick / smpte_ticks_per_sec
+                lo, hi = 0, len(tempo_segments) - 1
+                while lo < hi:
+                    mid = (lo + hi + 1) // 2
+                    if tempo_segments[mid][0] <= tick:
+                        lo = mid
+                    else:
+                        hi = mid - 1
+                seg_tick, seg_sec, seg_us = tempo_segments[lo]
+                return seg_sec + (tick - seg_tick) * (seg_us / 1_000_000.0) / ticks_per_beat
+
+            if time_sig_events:
+                time_sig_events.sort(key=lambda x: (x[0], x[1]))
+                beats_per_measure = time_sig_events[0][2]
+                beat_type = time_sig_events[0][3]
+            else:
+                beats_per_measure = 4
+                beat_type = 4
+
+            initial_tempo = max(1, tempo_map[0][1])
+            quarter_bpm = 60_000_000.0 / initial_tempo
+            effective_bpm = round(max(25.0, min(220.0, quarter_bpm * (beat_type / 4.0))), 4)
+
+            # Exclude GM Drum Channel 10 (channel == 9) unless the MIDI contains ONLY drum notes
+            melodic_notes = [n for n in all_notes if n.get("channel") != 9]
+            filtered_notes = melodic_notes if melodic_notes else all_notes
+
+            ordered_raw = sorted(filtered_notes, key=lambda x: (x["tick"], x["pitch"]))
             ticks_per_measure = max(1, int(round(ticks_per_beat * beats_per_measure * (4.0 / beat_type))))
             first_tick = ordered_raw[0]["tick"] if ordered_raw else 0
             base_tick = (first_tick // ticks_per_measure) * ticks_per_measure
+            base_sec = tick_to_seconds(base_tick)
             sixteenth_ticks = max(1.0, ticks_per_beat / 4.0)
-            
+
             # Convert ticks to barline-aligned seconds and articulated durations
             parsed_notes = []
             for n in ordered_raw:
-                time_sec = (n["tick"] - base_tick) * sec_per_tick
-                raw_dur_sec = n["duration_ticks"] * sec_per_tick
+                start_sec = tick_to_seconds(n["tick"])
+                end_sec = tick_to_seconds(n["tick"] + n["duration_ticks"])
+                time_sec = max(0.0, start_sec - base_sec)
+                raw_dur_sec = max(0.0, end_sec - start_sec)
                 is_quantized = abs(n["duration_ticks"] - round(n["duration_ticks"] / sixteenth_ticks) * sixteenth_ticks) <= 2
                 articulated_dur = max(0.15, raw_dur_sec - 0.025) if is_quantized else max(0.15, raw_dur_sec)
                 pitch = ServerFingeringEngine.clamp61(n["pitch"])
@@ -1409,11 +1506,62 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
 
     def __init__(self, *args, **kwargs):
         self._cache_control_override = None
+        self._validated_origin = None
         super().__init__(*args, directory=BASE_DIR, **kwargs)
 
+    def _bound_port(self):
+        try:
+            return int(self.server.server_address[1])
+        except Exception:
+            return PORT
+
+    def _validate_host_and_origin(self, head_only=False):
+        self._validated_origin = None
+        bound_port = self._bound_port()
+
+        host_values = self.headers.get_all("Host") or []
+        if len(host_values) > 1:
+            self._send_json_error(403, "Forbidden host", head_only=head_only)
+            return False
+        if len(host_values) == 0:
+            if getattr(self, "request_version", "HTTP/1.1") != "HTTP/1.0":
+                self._send_json_error(403, "Forbidden host", head_only=head_only)
+                return False
+        else:
+            host_norm = host_values[0].strip().lower()
+            allowed_hosts = {
+                f"127.0.0.1:{bound_port}",
+                f"localhost:{bound_port}",
+                "127.0.0.1",
+                "localhost",
+            }
+            if host_norm not in allowed_hosts:
+                self._send_json_error(403, "Forbidden host", head_only=head_only)
+                return False
+
+        origin_values = self.headers.get_all("Origin") or []
+        if len(origin_values) > 1:
+            self._send_json_error(403, "Forbidden origin", head_only=head_only)
+            return False
+        if len(origin_values) == 1:
+            raw_origin = origin_values[0].strip()
+            allowed_origins = {
+                f"http://127.0.0.1:{bound_port}",
+                f"http://localhost:{bound_port}",
+            }
+            if raw_origin.lower() not in allowed_origins:
+                self._send_json_error(403, "Forbidden origin", head_only=head_only)
+                return False
+            self._validated_origin = raw_origin
+
+        return True
+
     def end_headers(self):
-        # Enable CORS and caching headers for local development
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # Strict same-origin CORS reflection (never wildcard *) + Vary: Origin
+        validated_origin = getattr(self, "_validated_origin", None)
+        if validated_origin:
+            self.send_header("Access-Control-Allow-Origin", validated_origin)
+        self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Range")
         self.send_header("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range, Content-Length")
@@ -1423,10 +1571,15 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def do_OPTIONS(self):
+        if not self._validate_host_and_origin(head_only=True):
+            return
         self.send_response(200)
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_HEAD(self):
+        if not self._validate_host_and_origin(head_only=True):
+            return
         parsed = urllib.parse.urlparse(self.path)
         decoded_req_path = urllib.parse.unquote(parsed.path)
         if (
@@ -1449,11 +1602,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             "/js/vendor/",
             "/audio_packs/",
         )
-        if parsed.path.startswith(range_prefixes) or parsed.path in (
-            "/api/backing/packs",
-            "/api/feedback",
-            "/api/feedback/export",
-        ):
+        if parsed.path.startswith(range_prefixes) or parsed.path.startswith("/api/"):
             self.do_GET()
             return
         super().do_HEAD()
@@ -1473,14 +1622,20 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def _send_json_error(self, status_code, message, head_only=False):
-        payload = json.dumps({"error": message}).encode("utf-8")
+    def _send_json(self, status_code, payload_obj, head_only=False, extra_headers=None, indent=None):
+        payload = json.dumps(payload_obj, indent=indent, ensure_ascii=False).encode("utf-8")
         self.send_response(status_code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         if not head_only:
             self.wfile.write(payload)
+
+    def _send_json_error(self, status_code, message, head_only=False):
+        self._send_json(status_code, {"error": message}, head_only=head_only)
 
     def _serve_file_with_range(self, file_path, content_type=None, cache_control=None, head_only=False):
         if not file_path or not os.path.isfile(file_path):
@@ -1493,51 +1648,62 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
         file_size = os.path.getsize(file_path)
         range_header = self.headers.get("Range")
         if range_header and range_header.strip().lower().startswith("bytes="):
-            try:
-                range_spec = range_header.strip()[6:].split(",", 1)[0].strip()
-                start_str, sep, end_str = range_spec.partition("-")
-                if not sep:
-                    raise ValueError("Invalid Range header")
-                start_str = start_str.strip()
-                end_str = end_str.strip()
-                if start_str == "" and end_str == "":
-                    raise ValueError("Empty Range header")
-                if start_str == "":
-                    suffix = int(end_str)
-                    if suffix <= 0:
-                        raise ValueError("Invalid suffix range")
-                    start = max(0, file_size - suffix)
-                    end = file_size - 1
-                else:
-                    start = int(start_str)
-                    end = int(end_str) if end_str != "" else (file_size - 1)
-                end = min(end, file_size - 1)
-                if file_size <= 0 or start < 0 or start >= file_size or start > end:
+            raw_specs = range_header.strip()[6:].strip()
+            # Serve full 200 OK on multi-range requests (RFC 9110 §14.2) instead of silently truncating to first span.
+            if "," not in raw_specs:
+                try:
+                    start_str, sep, end_str = raw_specs.partition("-")
+                    if not sep:
+                        raise ValueError("Invalid Range header")
+                    start_str = start_str.strip()
+                    end_str = end_str.strip()
+                    if start_str == "" and end_str == "":
+                        raise ValueError("Empty Range header")
+                    if start_str == "":
+                        if not end_str.isascii() or not end_str.isdigit():
+                            raise ValueError("Invalid suffix range")
+                        suffix = int(end_str)
+                        if suffix <= 0:
+                            raise ValueError("Invalid suffix range")
+                        start = max(0, file_size - suffix)
+                        end = file_size - 1
+                    else:
+                        if not start_str.isascii() or not start_str.isdigit():
+                            raise ValueError("Invalid range start")
+                        start = int(start_str)
+                        if end_str != "":
+                            if not end_str.isascii() or not end_str.isdigit():
+                                raise ValueError("Invalid range end")
+                            end = int(end_str)
+                        else:
+                            end = file_size - 1
+                    end = min(end, file_size - 1)
+                    if file_size <= 0 or start < 0 or start >= file_size or start > end:
+                        self.send_response(416)
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Range", f"bytes */{file_size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    length = end - start + 1
+                    if cache_control:
+                        self._cache_control_override = cache_control
+                    self.send_response(206)
+                    self.send_header("Content-Type", content_type)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+                    self.send_header("Content-Length", str(length))
+                    self.end_headers()
+                    if not head_only:
+                        self._stream_file_slice(file_path, start, length)
+                    return
+                except ValueError:
                     self.send_response(416)
                     self.send_header("Accept-Ranges", "bytes")
                     self.send_header("Content-Range", f"bytes */{file_size}")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                length = end - start + 1
-                if cache_control:
-                    self._cache_control_override = cache_control
-                self.send_response(206)
-                self.send_header("Content-Type", content_type)
-                self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
-                self.send_header("Content-Length", str(length))
-                self.end_headers()
-                if not head_only:
-                    self._stream_file_slice(file_path, start, length)
-                return
-            except ValueError:
-                self.send_response(416)
-                self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Content-Range", f"bytes */{file_size}")
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
 
         if cache_control:
             self._cache_control_override = cache_control
@@ -1566,6 +1732,8 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         head_only = (self.command == "HEAD")
+        if not self._validate_host_and_origin(head_only=head_only):
+            return
         parsed = urllib.parse.urlparse(self.path)
         decoded_req_path = urllib.parse.unquote(parsed.path)
         if (
@@ -1578,13 +1746,9 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json_error(403, "Forbidden", head_only=head_only)
             return
         if parsed.path == "/api/songs":
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            
             # Scan songs_data folder for custom songs
             saved_songs = []
-            for filename in os.listdir(SONGS_DIR):
+            for filename in sorted(os.listdir(SONGS_DIR)):
                 if filename.endswith(".json"):
                     try:
                         with open(os.path.join(SONGS_DIR, filename), "r", encoding="utf-8") as f:
@@ -1593,14 +1757,11 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                         saved_songs.append(song_data)
                     except Exception:
                         pass
-            
-            self.wfile.write(json.dumps({"custom_songs": saved_songs}).encode("utf-8"))
+
+            self._send_json(200, {"custom_songs": saved_songs}, head_only=head_only)
             return
 
         elif parsed.path == "/api/dataset/summary":
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
             manifest = {}
             if os.path.exists(MANIFEST_PATH):
                 try:
@@ -1608,7 +1769,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                         manifest = json.load(f)
                 except Exception:
                     manifest = {}
-            
+
             sample_files = [f for f in os.listdir(SAMPLES_DIR) if f.endswith(".wav")]
             response = {
                 "total_samples": len(manifest.get("samples", [])),
@@ -1616,7 +1777,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "manifest": manifest,
                 "dataset_dir": DATASET_DIR
             }
-            self.wfile.write(json.dumps(response).encode("utf-8"))
+            self._send_json(200, response, head_only=head_only)
             return
 
         elif parsed.path == "/api/dataset/zip":
@@ -1626,30 +1787,25 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zip_file:
                     if os.path.exists(MANIFEST_PATH):
                         zip_file.write(MANIFEST_PATH, arcname="manifest.json")
-                    for fname in os.listdir(SAMPLES_DIR):
+                    for fname in sorted(os.listdir(SAMPLES_DIR)):
                         if fname.endswith(".wav"):
                             fpath = os.path.join(SAMPLES_DIR, fname)
                             zip_file.write(fpath, arcname=os.path.join("samples", fname))
-                
+
                 zip_bytes = zip_buffer.getvalue()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/zip")
                 self.send_header("Content-Disposition", 'attachment; filename="piano_acoustic_dataset.zip"')
                 self.send_header("Content-Length", str(len(zip_bytes)))
                 self.end_headers()
-                self.wfile.write(zip_bytes)
+                if not head_only:
+                    self.wfile.write(zip_bytes)
                 return
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to generate ZIP: {str(e)}"}).encode("utf-8"))
+                self._send_json(500, {"error": f"Failed to generate ZIP: {str(e)}"}, head_only=head_only)
                 return
 
         elif parsed.path == "/api/dataset/ukulele/summary":
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
             manifest = {}
             if os.path.exists(UKULELE_MANIFEST_PATH):
                 try:
@@ -1670,7 +1826,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "manifest": manifest,
                 "dataset_dir": UKULELE_DATASET_DIR,
             }
-            self.wfile.write(json.dumps(response).encode("utf-8"))
+            self._send_json(200, response, head_only=head_only)
             return
 
         elif parsed.path == "/api/dataset/ukulele/zip":
@@ -1680,7 +1836,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     if os.path.exists(UKULELE_MANIFEST_PATH):
                         zip_file.write(UKULELE_MANIFEST_PATH, arcname="manifest.json")
                     if os.path.isdir(UKULELE_SAMPLES_DIR):
-                        for fname in os.listdir(UKULELE_SAMPLES_DIR):
+                        for fname in sorted(os.listdir(UKULELE_SAMPLES_DIR)):
                             if fname.endswith(".wav"):
                                 fpath = os.path.join(UKULELE_SAMPLES_DIR, fname)
                                 zip_file.write(fpath, arcname=os.path.join("samples", fname))
@@ -1691,13 +1847,11 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Disposition", 'attachment; filename="ukulele_acoustic_dataset.zip"')
                 self.send_header("Content-Length", str(len(zip_bytes)))
                 self.end_headers()
-                self.wfile.write(zip_bytes)
+                if not head_only:
+                    self.wfile.write(zip_bytes)
                 return
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to generate ukulele ZIP: {str(e)}"}).encode("utf-8"))
+                self._send_json(500, {"error": f"Failed to generate ukulele ZIP: {str(e)}"}, head_only=head_only)
                 return
 
         elif parsed.path == "/api/dataset/profile":
@@ -1706,17 +1860,11 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 try:
                     with open(profile_path, "r", encoding="utf-8") as f:
                         profile_data = json.load(f)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps(profile_data).encode("utf-8"))
+                    self._send_json(200, profile_data, head_only=head_only)
                     return
                 except Exception:
                     pass
-            self.send_response(404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": "No calibrated piano profile available"}).encode("utf-8"))
+            self._send_json(404, {"error": "No calibrated piano profile available"}, head_only=head_only)
             return
 
         elif parsed.path == "/api/dataset/ukulele/profile":
@@ -1724,23 +1872,14 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 try:
                     with open(UKULELE_PROFILE_PATH, "r", encoding="utf-8") as f:
                         profile_data = json.load(f)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps(profile_data).encode("utf-8"))
+                    self._send_json(200, profile_data, head_only=head_only)
                     return
                 except Exception:
                     pass
-            self.send_response(404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": "No calibrated ukulele profile available"}).encode("utf-8"))
+            self._send_json(404, {"error": "No calibrated ukulele profile available"}, head_only=head_only)
             return
 
         elif parsed.path == "/api/dataset/vocal/summary":
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
             manifest = {}
             if os.path.exists(VOCAL_MANIFEST_PATH):
                 try:
@@ -1761,7 +1900,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "manifest": manifest,
                 "dataset_dir": VOCAL_DATASET_DIR,
             }
-            self.wfile.write(json.dumps(response).encode("utf-8"))
+            self._send_json(200, response, head_only=head_only)
             return
 
         elif parsed.path == "/api/dataset/vocal/zip":
@@ -1782,13 +1921,11 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Disposition", 'attachment; filename="vocal_acoustic_dataset.zip"')
                 self.send_header("Content-Length", str(len(zip_bytes)))
                 self.end_headers()
-                self.wfile.write(zip_bytes)
+                if not head_only:
+                    self.wfile.write(zip_bytes)
                 return
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to generate vocal ZIP: {str(e)}"}).encode("utf-8"))
+                self._send_json(500, {"error": f"Failed to generate vocal ZIP: {str(e)}"}, head_only=head_only)
                 return
 
         elif parsed.path == "/api/dataset/vocal/profile":
@@ -1796,23 +1933,14 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 try:
                     with open(VOCAL_PROFILE_PATH, "r", encoding="utf-8") as f:
                         profile_data = json.load(f)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps(profile_data).encode("utf-8"))
+                    self._send_json(200, profile_data, head_only=head_only)
                     return
                 except Exception:
                     pass
-            self.send_response(404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": "No calibrated vocal profile available"}).encode("utf-8"))
+            self._send_json(404, {"error": "No calibrated vocal profile available"}, head_only=head_only)
             return
 
         elif parsed.path == "/api/dataset/guitar/summary":
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
             manifest = {}
             if os.path.exists(GUITAR_MANIFEST_PATH):
                 try:
@@ -1833,7 +1961,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 "manifest": manifest,
                 "dataset_dir": GUITAR_DATASET_DIR,
             }
-            self.wfile.write(json.dumps(response).encode("utf-8"))
+            self._send_json(200, response, head_only=head_only)
             return
 
         elif parsed.path == "/api/dataset/guitar/zip":
@@ -1854,13 +1982,11 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Disposition", 'attachment; filename="guitar_acoustic_dataset.zip"')
                 self.send_header("Content-Length", str(len(zip_bytes)))
                 self.end_headers()
-                self.wfile.write(zip_bytes)
+                if not head_only:
+                    self.wfile.write(zip_bytes)
                 return
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to generate guitar ZIP: {str(e)}"}).encode("utf-8"))
+                self._send_json(500, {"error": f"Failed to generate guitar ZIP: {str(e)}"}, head_only=head_only)
                 return
 
         elif parsed.path == "/api/dataset/guitar/profile":
@@ -1868,17 +1994,11 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 try:
                     with open(GUITAR_PROFILE_PATH, "r", encoding="utf-8") as f:
                         profile_data = json.load(f)
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps(profile_data).encode("utf-8"))
+                    self._send_json(200, profile_data, head_only=head_only)
                     return
                 except Exception:
                     pass
-            self.send_response(404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": "No calibrated guitar profile available"}).encode("utf-8"))
+            self._send_json(404, {"error": "No calibrated guitar profile available"}, head_only=head_only)
             return
 
         elif parsed.path.startswith("/audio_dataset/ukulele/samples/"):
@@ -1901,19 +2021,24 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             self._serve_guarded_dir_with_range(SAMPLES_DIR, rel, head_only=head_only)
             return
 
+        elif parsed.path == "/session_recordings/index.json":
+            if os.path.isfile(SESSION_INDEX_PATH):
+                self._serve_file_with_range(
+                    SESSION_INDEX_PATH,
+                    content_type="application/json; charset=utf-8",
+                    head_only=head_only,
+                )
+            else:
+                self._send_json(200, {"recordings": [], "updated_at": None}, head_only=head_only)
+            return
+
         elif parsed.path.startswith("/session_recordings/"):
             rel = parsed.path[len("/session_recordings/"):]
             self._serve_guarded_dir_with_range(SESSION_RECORDINGS_DIR, rel, head_only=head_only)
             return
 
         elif parsed.path == "/api/backing/packs":
-            payload = json.dumps(_list_backing_packs()).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            if not head_only:
-                self.wfile.write(payload)
+            self._send_json(200, _list_backing_packs(), head_only=head_only)
             return
 
         elif parsed.path.startswith("/audio_backing/"):
@@ -1965,15 +2090,16 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             if inst_filter in ("piano", "ukulele", "vocal", "guitar"):
                 recs = [r for r in recs if r.get("instrument") == inst_filter]
             recs.sort(key=lambda r: r.get("completedAt") or r.get("savedAt") or "", reverse=True)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({
-                "recordings": recs,
-                "total_recordings": len(recs),
-                "updated_at": index_data.get("updated_at"),
-                "recordings_dir": SESSION_RECORDINGS_DIR,
-            }).encode("utf-8"))
+            self._send_json(
+                200,
+                {
+                    "recordings": recs,
+                    "total_recordings": len(recs),
+                    "updated_at": index_data.get("updated_at"),
+                    "recordings_dir": SESSION_RECORDINGS_DIR,
+                },
+                head_only=head_only,
+            )
             return
 
         elif parsed.path.startswith("/api/sessions/recordings/"):
@@ -1987,17 +2113,11 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     try:
                         with open(meta_path, "r", encoding="utf-8") as f:
                             meta_data = json.load(f)
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/json")
-                        self.end_headers()
-                        self.wfile.write(json.dumps(meta_data).encode("utf-8"))
+                        self._send_json(200, meta_data, head_only=head_only)
                         return
                     except Exception:
                         pass
-            self.send_response(404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": "Session recording metadata not found"}).encode("utf-8"))
+            self._send_json(404, {"error": "Session recording metadata not found"}, head_only=head_only)
             return
 
         elif parsed.path == "/api/feedback":
@@ -2006,21 +2126,16 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             level_filter = qs.get("level", qs.get("levelNumber", [None]))[0]
             lesson_filter = qs.get("lessonId", [None])[0]
             part_filter = qs.get("partId", [None])[0]
-            payload = json.dumps(
+            self._send_json(
+                200,
                 _query_feedback(
                     instrument=inst_filter,
                     level=level_filter,
                     lesson_id=lesson_filter,
                     part_id=part_filter,
                 ),
-                ensure_ascii=False,
-            ).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            if not head_only:
-                self.wfile.write(payload)
+                head_only=head_only,
+            )
             return
 
         elif parsed.path == "/api/feedback/export":
@@ -2029,7 +2144,8 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             level_filter = qs.get("level", qs.get("levelNumber", [None]))[0]
             lesson_filter = qs.get("lessonId", [None])[0]
             part_filter = qs.get("partId", [None])[0]
-            payload = json.dumps(
+            self._send_json(
+                200,
                 _query_feedback(
                     instrument=inst_filter,
                     level=level_filter,
@@ -2037,16 +2153,10 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     part_id=part_filter,
                     include_exported_at=True,
                 ),
+                head_only=head_only,
+                extra_headers={"Content-Disposition": 'attachment; filename="learn_music_feedback.json"'},
                 indent=2,
-                ensure_ascii=False,
-            ).encode("utf-8")
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Disposition", 'attachment; filename="learn_music_feedback.json"')
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            if not head_only:
-                self.wfile.write(payload)
+            )
             return
 
         if head_only:
@@ -2055,16 +2165,26 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             super().do_GET()
 
     def do_POST(self):
+        if not self._validate_host_and_origin(head_only=False):
+            return
         parsed = urllib.parse.urlparse(self.path)
-        content_len = int(self.headers.get("Content-Length", 0))
+        raw_cl = self.headers.get("Content-Length")
+        if raw_cl is None:
+            content_len = 0
+        else:
+            cl_str = raw_cl.strip()
+            if not cl_str.isascii() or not cl_str.isdigit():
+                self._send_json_error(400, "Invalid Content-Length")
+                return
+            content_len = int(cl_str)
+            if content_len > 50 * 1024 * 1024:
+                self._send_json_error(413, "Payload too large")
+                return
         post_body = self.rfile.read(content_len) if content_len > 0 else b""
 
         if parsed.path == "/api/parse-midi":
             result = MidiParser.parse(post_body)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps(result).encode("utf-8"))
+            self._send_json(200, result)
             return
 
         elif parsed.path == "/api/songs/save":
@@ -2077,16 +2197,9 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 data["id"] = song_id
                 filepath = _ensure_under_dir(SONGS_DIR, f"{song_id}.json")
                 _atomic_write_bytes(filepath, json.dumps(data, indent=2).encode("utf-8"))
-                
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"success": True, "id": song_id}).encode("utf-8"))
+                self._send_json(200, {"success": True, "id": song_id})
             except Exception as e:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+                self._send_json(400, {"error": str(e)})
             return
 
         elif parsed.path == "/api/dataset/sample":
@@ -2099,18 +2212,18 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 audio_b64 = data.get("audioBase64") or ""
                 if not isinstance(audio_b64, str):
                     audio_b64 = ""
-                
+
                 step_id = str(meta.get("id") or f"sample_{int(time.time())}").strip() or f"sample_{int(time.time())}"
                 filename = _sanitize_sample_filename(meta.get("filename"), step_id, default_prefix="")
                 wav_path = _ensure_under_dir(SAMPLES_DIR, filename)
-                
+
                 # Write audio WAV file
                 if audio_b64:
                     cleaned_b64 = audio_b64.split("base64,", 1)[1] if "base64," in audio_b64 else audio_b64
                     wav_bytes = base64.b64decode(cleaned_b64)
                     _atomic_write_bytes(wav_path, wav_bytes)
                     meta["file_size_bytes"] = len(wav_bytes)
-                
+
                 meta["id"] = step_id
                 meta["filename"] = filename
                 meta["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -2124,13 +2237,17 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                             manifest = json.load(f)
                     except Exception:
                         manifest = {"samples": [], "updated_at": meta["saved_at"]}
-                
+
                 if "samples" not in manifest or not isinstance(manifest["samples"], list):
                     manifest["samples"] = []
 
                 # Replace existing record for this step or append
+                prev_filename = None
                 existing_idx = next((i for i, s in enumerate(manifest["samples"]) if s.get("id") == step_id), None)
                 if existing_idx is not None:
+                    old_fn = manifest["samples"][existing_idx].get("filename")
+                    if isinstance(old_fn, str) and old_fn and old_fn != filename:
+                        prev_filename = old_fn
                     manifest["samples"][existing_idx] = meta
                 else:
                     manifest["samples"].append(meta)
@@ -2138,20 +2255,22 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 manifest["updated_at"] = meta["saved_at"]
                 _atomic_write_bytes(MANIFEST_PATH, json.dumps(manifest, indent=2).encode("utf-8"))
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                if prev_filename and not any(s.get("filename") == prev_filename for s in manifest["samples"]):
+                    try:
+                        old_path = _ensure_under_dir(SAMPLES_DIR, prev_filename)
+                        if os.path.isfile(old_path):
+                            os.remove(old_path)
+                    except Exception:
+                        pass
+
+                self._send_json(200, {
                     "success": True,
                     "filename": filename,
                     "total_samples": len(manifest["samples"]),
                     "sample": meta
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to save sample: {str(e)}"}).encode("utf-8"))
+                self._send_json(400, {"error": f"Failed to save sample: {str(e)}"})
             return
 
         elif parsed.path == "/api/dataset/recalibrate":
@@ -2171,39 +2290,35 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 with open(profile_path, "r", encoding="utf-8") as f:
                     profile_data = json.load(f)
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                self._send_json(200, {
                     "success": True,
                     "profile": profile_data
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Recalibration failed: {str(e)}"}).encode("utf-8"))
+                self._send_json(500, {"error": f"Recalibration failed: {str(e)}"})
             return
 
         elif parsed.path == "/api/dataset/reset":
             try:
+                os.makedirs(SAMPLES_DIR, exist_ok=True)
                 for fname in os.listdir(SAMPLES_DIR):
                     fpath = os.path.join(SAMPLES_DIR, fname)
                     if os.path.isfile(fpath):
                         os.remove(fpath)
-                
-                with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
-                    json.dump({"samples": [], "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, f, indent=2)
-                
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"success": True, "message": "Dataset reset successfully."}).encode("utf-8"))
+                piano_profile_path = os.path.join(DATASET_DIR, "calibrated_profile.json")
+                if os.path.isfile(piano_profile_path):
+                    os.remove(piano_profile_path)
+
+                _atomic_write_bytes(
+                    MANIFEST_PATH,
+                    json.dumps(
+                        {"samples": [], "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
+                        indent=2,
+                    ).encode("utf-8"),
+                )
+                self._send_json(200, {"success": True, "message": "Dataset reset successfully."})
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+                self._send_json(500, {"error": str(e)})
             return
 
         elif parsed.path == "/api/dataset/ukulele/sample":
@@ -2244,8 +2359,12 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if "samples" not in manifest or not isinstance(manifest["samples"], list):
                     manifest["samples"] = []
 
+                prev_filename = None
                 existing_idx = next((i for i, s in enumerate(manifest["samples"]) if s.get("id") == step_id), None)
                 if existing_idx is not None:
+                    old_fn = manifest["samples"][existing_idx].get("filename")
+                    if isinstance(old_fn, str) and old_fn and old_fn != filename:
+                        prev_filename = old_fn
                     manifest["samples"][existing_idx] = meta
                 else:
                     manifest["samples"].append(meta)
@@ -2254,21 +2373,23 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 manifest["updated_at"] = meta["saved_at"]
                 _atomic_write_bytes(UKULELE_MANIFEST_PATH, json.dumps(manifest, indent=2).encode("utf-8"))
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                if prev_filename and not any(s.get("filename") == prev_filename for s in manifest["samples"]):
+                    try:
+                        old_path = _ensure_under_dir(UKULELE_SAMPLES_DIR, prev_filename)
+                        if os.path.isfile(old_path):
+                            os.remove(old_path)
+                    except Exception:
+                        pass
+
+                self._send_json(200, {
                     "success": True,
                     "instrument": "ukulele",
                     "filename": filename,
                     "total_samples": len(manifest["samples"]),
                     "sample": meta,
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to save ukulele sample: {str(e)}"}).encode("utf-8"))
+                self._send_json(400, {"error": f"Failed to save ukulele sample: {str(e)}"})
             return
 
         elif parsed.path == "/api/dataset/ukulele/recalibrate":
@@ -2279,13 +2400,10 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     else []
                 )
                 if not os.path.exists(UKULELE_MANIFEST_PATH) or len(wav_files) == 0:
-                    self.send_response(400)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({
+                    self._send_json(400, {
                         "success": False,
                         "error": "No recorded ukulele WAV samples found. Record Room Silence and open-string steps first.",
-                    }).encode("utf-8"))
+                    })
                     return
 
                 script_path = os.path.join(BASE_DIR, "scripts", "calibrate_ukulele.py")
@@ -2302,19 +2420,13 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 with open(UKULELE_PROFILE_PATH, "r", encoding="utf-8") as f:
                     profile_data = json.load(f)
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                self._send_json(200, {
                     "success": True,
                     "instrument": "ukulele",
                     "profile": profile_data,
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Ukulele recalibration failed: {str(e)}"}).encode("utf-8"))
+                self._send_json(500, {"error": f"Ukulele recalibration failed: {str(e)}"})
             return
 
         elif parsed.path == "/api/dataset/ukulele/reset":
@@ -2324,31 +2436,27 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     fpath = os.path.join(UKULELE_SAMPLES_DIR, fname)
                     if os.path.isfile(fpath):
                         os.remove(fpath)
+                if os.path.isfile(UKULELE_PROFILE_PATH):
+                    os.remove(UKULELE_PROFILE_PATH)
 
-                with open(UKULELE_MANIFEST_PATH, "w", encoding="utf-8") as f:
-                    json.dump(
+                _atomic_write_bytes(
+                    UKULELE_MANIFEST_PATH,
+                    json.dumps(
                         {
                             "instrument": "ukulele",
                             "samples": [],
                             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         },
-                        f,
                         indent=2,
-                    )
-
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                    ).encode("utf-8"),
+                )
+                self._send_json(200, {
                     "success": True,
                     "instrument": "ukulele",
                     "message": "Ukulele dataset reset successfully.",
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+                self._send_json(500, {"error": str(e)})
             return
 
         elif parsed.path == "/api/dataset/vocal/sample":
@@ -2389,8 +2497,12 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if "samples" not in manifest or not isinstance(manifest["samples"], list):
                     manifest["samples"] = []
 
+                prev_filename = None
                 existing_idx = next((i for i, s in enumerate(manifest["samples"]) if s.get("id") == step_id), None)
                 if existing_idx is not None:
+                    old_fn = manifest["samples"][existing_idx].get("filename")
+                    if isinstance(old_fn, str) and old_fn and old_fn != filename:
+                        prev_filename = old_fn
                     manifest["samples"][existing_idx] = meta
                 else:
                     manifest["samples"].append(meta)
@@ -2399,21 +2511,23 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 manifest["updated_at"] = meta["saved_at"]
                 _atomic_write_bytes(VOCAL_MANIFEST_PATH, json.dumps(manifest, indent=2).encode("utf-8"))
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                if prev_filename and not any(s.get("filename") == prev_filename for s in manifest["samples"]):
+                    try:
+                        old_path = _ensure_under_dir(VOCAL_SAMPLES_DIR, prev_filename)
+                        if os.path.isfile(old_path):
+                            os.remove(old_path)
+                    except Exception:
+                        pass
+
+                self._send_json(200, {
                     "success": True,
                     "instrument": "vocal",
                     "filename": filename,
                     "total_samples": len(manifest["samples"]),
                     "sample": meta,
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to save vocal sample: {str(e)}"}).encode("utf-8"))
+                self._send_json(400, {"error": f"Failed to save vocal sample: {str(e)}"})
             return
 
         elif parsed.path == "/api/dataset/vocal/recalibrate":
@@ -2424,13 +2538,10 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     else []
                 )
                 if not os.path.exists(VOCAL_MANIFEST_PATH) or len(wav_files) == 0:
-                    self.send_response(400)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({
+                    self._send_json(400, {
                         "success": False,
                         "error": "No recorded vocal WAV samples found. Record Room Silence and voice range steps first.",
-                    }).encode("utf-8"))
+                    })
                     return
 
                 script_path = os.path.join(BASE_DIR, "scripts", "calibrate_vocal.py")
@@ -2447,19 +2558,13 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 with open(VOCAL_PROFILE_PATH, "r", encoding="utf-8") as f:
                     profile_data = json.load(f)
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                self._send_json(200, {
                     "success": True,
                     "instrument": "vocal",
                     "profile": profile_data,
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Vocal recalibration failed: {str(e)}"}).encode("utf-8"))
+                self._send_json(500, {"error": f"Vocal recalibration failed: {str(e)}"})
             return
 
         elif parsed.path == "/api/dataset/vocal/reset":
@@ -2472,30 +2577,24 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if os.path.isfile(VOCAL_PROFILE_PATH):
                     os.remove(VOCAL_PROFILE_PATH)
 
-                with open(VOCAL_MANIFEST_PATH, "w", encoding="utf-8") as f:
-                    json.dump(
+                _atomic_write_bytes(
+                    VOCAL_MANIFEST_PATH,
+                    json.dumps(
                         {
                             "instrument": "vocal",
                             "samples": [],
                             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         },
-                        f,
                         indent=2,
-                    )
-
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                    ).encode("utf-8"),
+                )
+                self._send_json(200, {
                     "success": True,
                     "instrument": "vocal",
                     "message": "Vocal dataset reset successfully.",
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+                self._send_json(500, {"error": str(e)})
             return
 
         elif parsed.path == "/api/dataset/guitar/sample":
@@ -2536,8 +2635,12 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if "samples" not in manifest or not isinstance(manifest["samples"], list):
                     manifest["samples"] = []
 
+                prev_filename = None
                 existing_idx = next((i for i, s in enumerate(manifest["samples"]) if s.get("id") == step_id), None)
                 if existing_idx is not None:
+                    old_fn = manifest["samples"][existing_idx].get("filename")
+                    if isinstance(old_fn, str) and old_fn and old_fn != filename:
+                        prev_filename = old_fn
                     manifest["samples"][existing_idx] = meta
                 else:
                     manifest["samples"].append(meta)
@@ -2546,21 +2649,23 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 manifest["updated_at"] = meta["saved_at"]
                 _atomic_write_bytes(GUITAR_MANIFEST_PATH, json.dumps(manifest, indent=2).encode("utf-8"))
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                if prev_filename and not any(s.get("filename") == prev_filename for s in manifest["samples"]):
+                    try:
+                        old_path = _ensure_under_dir(GUITAR_SAMPLES_DIR, prev_filename)
+                        if os.path.isfile(old_path):
+                            os.remove(old_path)
+                    except Exception:
+                        pass
+
+                self._send_json(200, {
                     "success": True,
                     "instrument": "guitar",
                     "filename": filename,
                     "total_samples": len(manifest["samples"]),
                     "sample": meta,
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to save guitar sample: {str(e)}"}).encode("utf-8"))
+                self._send_json(400, {"error": f"Failed to save guitar sample: {str(e)}"})
             return
 
         elif parsed.path == "/api/dataset/guitar/recalibrate":
@@ -2571,13 +2676,10 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     else []
                 )
                 if not os.path.exists(GUITAR_MANIFEST_PATH) or len(wav_files) == 0:
-                    self.send_response(400)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({
+                    self._send_json(400, {
                         "success": False,
                         "error": "No recorded guitar WAV samples found. Record Room Silence and open-string steps first.",
-                    }).encode("utf-8"))
+                    })
                     return
 
                 proc = subprocess.run(
@@ -2593,19 +2695,13 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 with open(GUITAR_PROFILE_PATH, "r", encoding="utf-8") as f:
                     profile_data = json.load(f)
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                self._send_json(200, {
                     "success": True,
                     "instrument": "guitar",
                     "profile": profile_data,
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Guitar recalibration failed: {str(e)}"}).encode("utf-8"))
+                self._send_json(500, {"error": f"Guitar recalibration failed: {str(e)}"})
             return
 
         elif parsed.path == "/api/dataset/guitar/reset":
@@ -2618,30 +2714,24 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 if os.path.isfile(GUITAR_PROFILE_PATH):
                     os.remove(GUITAR_PROFILE_PATH)
 
-                with open(GUITAR_MANIFEST_PATH, "w", encoding="utf-8") as f:
-                    json.dump(
+                _atomic_write_bytes(
+                    GUITAR_MANIFEST_PATH,
+                    json.dumps(
                         {
                             "instrument": "guitar",
                             "samples": [],
                             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                         },
-                        f,
                         indent=2,
-                    )
-
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                    ).encode("utf-8"),
+                )
+                self._send_json(200, {
                     "success": True,
                     "instrument": "guitar",
                     "message": "Guitar dataset reset successfully.",
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(500)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": str(e)}).encode("utf-8"))
+                self._send_json(500, {"error": str(e)})
             return
 
         elif parsed.path == "/api/sessions/recording/audio":
@@ -2655,22 +2745,16 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 filename = f"{sid}.wav"
                 wav_path = os.path.join(inst_dir, filename)
                 _atomic_write_bytes(wav_path, post_body)
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                self._send_json(200, {
                     "success": True,
                     "instrument": inst,
                     "sessionId": sid,
                     "filename": filename,
                     "audio_url": f"/session_recordings/{inst}/{filename}",
                     "file_size_bytes": len(post_body),
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to save session audio: {str(e)}"}).encode("utf-8"))
+                self._send_json(400, {"error": f"Failed to save session audio: {str(e)}"})
             return
 
         elif parsed.path == "/api/sessions/recording/meta":
@@ -2731,50 +2815,33 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     _atomic_write_bytes(SESSION_INDEX_PATH, json.dumps(index_data, indent=2).encode("utf-8"))
                     total_recs = len(recs)
 
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
+                self._send_json(200, {
                     "success": True,
                     "entry": summary_entry,
                     "telemetry_url": summary_entry["telemetryUrl"],
                     "total_recordings": total_recs,
-                }).encode("utf-8"))
+                })
             except Exception as e:
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": f"Failed to save session metadata: {str(e)}"}).encode("utf-8"))
+                self._send_json(400, {"error": f"Failed to save session metadata: {str(e)}"})
             return
 
         elif parsed.path == "/api/feedback":
             try:
                 data = json.loads(post_body.decode("utf-8"))
                 result = _save_feedback_entry(data)
-                payload = json.dumps(result, ensure_ascii=False).encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
+                self._send_json(200, result)
             except Exception as e:
-                err_payload = json.dumps({"ok": False, "error": str(e)}).encode("utf-8")
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(err_payload)))
-                self.end_headers()
-                self.wfile.write(err_payload)
+                self._send_json(400, {"ok": False, "error": str(e)})
             return
 
-        self.send_response(404)
-        self.end_headers()
+        self._send_json_error(404, f"Unknown endpoint: {parsed.path}")
 
 
 def run_server():
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     socketserver.ThreadingTCPServer.daemon_threads = True
     socketserver.ThreadingTCPServer.request_queue_size = 128
-    with socketserver.ThreadingTCPServer(("0.0.0.0", PORT), PianoAppRequestHandler) as httpd:
+    with socketserver.ThreadingTCPServer(("127.0.0.1", PORT), PianoAppRequestHandler) as httpd:
         print(f"🎵 Music Learner Server running at:")
         print(f"   Local:   http://localhost:{PORT}")
         print(f"   Network: http://127.0.0.1:{PORT}")

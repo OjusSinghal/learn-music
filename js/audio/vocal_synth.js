@@ -204,8 +204,9 @@ export class VocalSynthesizer {
 
     resume() {
         if (this.ctx && this.ctx.state === "suspended" && typeof this.ctx.resume === "function") {
-            this.ctx.resume();
+            return this.ctx.resume();
         }
+        return Promise.resolve();
     }
 
     /**
@@ -313,6 +314,9 @@ export class VocalSynthesizer {
      */
     playNote(midi, durationSec = 0.75, velocity = 0.8, freqOrOpts = null) {
         if (!this.ctx || this.muted) return;
+        if (this.ctx.state === "suspended") {
+            Promise.resolve(this.resume()).catch(() => {});
+        }
         if (!this.masterGain) this._setupVocalBus();
 
         const now = this.ctx.currentTime || 0;
@@ -413,6 +417,9 @@ export class VocalSynthesizer {
      */
     playGlide(fromFreq, toFreq, durationSec = 0.65, velocity = 0.78, opts = {}) {
         if (!Number.isFinite(fromFreq) || !Number.isFinite(toFreq) || fromFreq < 55 || toFreq < 55) return;
+        if (this.ctx && this.ctx.state === "suspended") {
+            Promise.resolve(this.resume()).catch(() => {});
+        }
         const approxMidi = Math.round(69 + 12 * Math.log2(toFreq / 440.0));
         this.playNote(approxMidi, durationSec, velocity, {
             ...(opts || {}),

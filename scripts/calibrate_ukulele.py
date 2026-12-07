@@ -242,7 +242,11 @@ def read_wav_mono(path):
         raw = wf.readframes(nframes)
     samples = [s[0] / 32768.0 for s in struct.iter_unpack("<h", raw)]
     if channels > 1:
-        samples = samples[::channels]
+        inv_ch = 1.0 / float(channels)
+        samples = [
+            sum(samples[i : i + channels]) * inv_ch
+            for i in range(0, len(samples) - channels + 1, channels)
+        ]
     return samples, sr
 
 
@@ -489,9 +493,13 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
         wr = compute_win_rms(frame)
         frames.append((wr, rr, start, frame))
 
+    if not frames:
+        return None
     # Filter out right-edge attack transient frames (wr < rr * 0.78) so body thumps never contaminate templates
     valid_frames = [f for f in frames if f[0] >= f[1] * 0.78] or frames
     peak_rms = max(f[0] for f in valid_frames) if valid_frames else 0.0
+    if peak_rms < 1e-4:
+        return None
     # Skip initial pluck-click / body-thump frames; sample steady string sustain body frames
     above = [f for f in valid_frames if f[0] >= peak_rms * 0.38]
     active_frames = above[2:10] if len(above) > 4 else (above[1:8] if len(above) > 2 else above[:6])
@@ -504,7 +512,9 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
 
     clean_specs = [subtract_noise_spectrum(rfft_magnitude(f[3]), sr, silence_profile, hpf_hz=hpf_hz) for f in active_frames]
     avg_spec = [sum(cs[k] for cs in clean_specs) / len(clean_specs) for k in range(len(clean_specs[0]))]
-    max_avg = max(avg_spec) if avg_spec else 1.0
+    max_avg = max(avg_spec) if avg_spec else 0.0
+    if max_avg <= 1e-6:
+        return None
 
     # Measure steady fundamental f0 first so string tuning offsets (+/-25c) never bias inharmonicity B
     k1_lo = max(2, int(math.floor(f0_ideal * (2.0 ** (-38.0 / 1200.0)) / bin_hz)))
@@ -573,7 +583,9 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
             if h == 1 and weights[0] > 0.10 * max_avg:
                 measured_cents.append(1200.0 * math.log2(refined_freq / f0_ideal))
 
-    norm = math.sqrt(sum(w * w for w in weights)) or 1.0
+    norm = math.sqrt(sum(w * w for w in weights))
+    if norm < 1e-6:
+        return None
     norm_weights = [round(w / norm, 5) for w in weights]
     cents_offset = round(sum(measured_cents) / len(measured_cents), 2) if measured_cents else 0.0
 
@@ -1633,6 +1645,19 @@ def evaluate_streaming_clip(samples, sr, detector, expected_midis=None, is_chord
 def compute_metrics(results):
     tp = fp = fn = exact = oct_err = 0
     total = len(results)
+    if total == 0:
+        return {
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "exactCount": 0,
+            "totalSteps": 0,
+            "exactMatchPct": 0.0,
+            "octaveErrors": 0,
+        }
     for r in results:
         gt = r["truth"]
         pred = r["pred"]
@@ -1719,8 +1744,18 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
         print(f"[SYNTHETIC BENCHMARK MODE] Generated {len(steps_to_run)} realistic nylon-ukulele audio clips @ 48 kHz")
 
     # 1. Calibrate Room Silence Floor
-    sil_pcm, sil_sr = wav_cache["uku_step_01_silence"]
-    silence_profile = analyze_silence(sil_pcm, sil_sr)
+    if "uku_step_01_silence" in wav_cache:
+        sil_pcm, sil_sr = wav_cache["uku_step_01_silence"]
+        silence_profile = analyze_silence(sil_pcm, sil_sr)
+    else:
+        silence_profile = {
+            "medianRms": 0.0012,
+            "p90Rms": 0.0030,
+            "p98Rms": 0.0052,
+            "recommendedRmsGate": 0.0055,
+            "bandHz": 25.0,
+            "noiseBands": [0.0] * 400,
+        }
     print(
         f"Silence Floor: medianRMS={silence_profile['medianRms']} | "
         f"p90RMS={silence_profile['p90Rms']} | gate={silence_profile['recommendedRmsGate']}"
@@ -1732,7 +1767,9 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
         if step["category"] in ("open_strings", "fretboard_anchors") and len(step["expectedMidis"]) == 1:
             m = step["expectedMidis"][0]
             pcm, sr = wav_cache[step["id"]]
-            anchor_map[m] = extract_anchor_template(pcm, sr, m, silence_profile)
+            anchor = extract_anchor_template(pcm, sr, m, silence_profile)
+            if anchor is not None:
+                anchor_map[m] = anchor
 
     full_templates, full_inharm = build_ukulele_dictionary(anchor_map, exclude_midi=None)
     naive_templates, naive_inharm = build_naive_uncalibrated_dictionary()
@@ -1873,8 +1910,10 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
             f"Rec={m['recall']:>6.2f}% | Exact={m['exactCount']:>2}/{m['totalSteps']} ({m['exactMatchPct']:>5.1f}%)"
         )
 
-    sil_fp_prop = len(res_proposed[0]["pred"])
-    sil_fp_hyb = len(res_hybrid[0]["pred"])
+    sil_prop_item = next((r for r in res_proposed if r["category"] == "silence"), None)
+    sil_hyb_item = next((r for r in res_hybrid if r["category"] == "silence"), None)
+    sil_fp_prop = len(sil_prop_item["pred"]) if sil_prop_item else 0
+    sil_fp_hyb = len(sil_hyb_item["pred"]) if sil_hyb_item else 0
     avg_single_lat = round(sum(single_latencies) / len(single_latencies), 1) if single_latencies else 0.0
     avg_chord_lat = round(sum(chord_latencies) / len(chord_latencies), 1) if chord_latencies else 0.0
     tuner_mae = round(sum(tuner_abs_cents) / len(tuner_abs_cents), 2) if tuner_abs_cents else 0.0
@@ -1908,9 +1947,32 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
     dominant_anchor = max(anchor_map.values(), key=lambda a: a["peakRms"]) if anchor_map else None
     empirical_body_hz = round(midi_to_freq(dominant_anchor["midi"]), 1) if dominant_anchor else 360.0
 
+    is_calibrated = bool(use_real_wavs and len(anchor_map) > 0)
+    benchmark_summary = {
+        "mode": "real_wav" if use_real_wavs else "synthetic_ood_benchmark",
+        "anchorsCalibrated": len(anchor_map) if use_real_wavs else 0,
+        "anchorsExtracted": len(anchor_map) if use_real_wavs else 0,
+        "wavSamplesUsed": len(wav_cache) if use_real_wavs else 0,
+        "overall": {
+            "yin": overall_summary["1. Single-Frame Monophonic YIN"],
+            "rawFft": overall_summary["2. Raw FFT Peak Picking"],
+            "naiveNmf": overall_summary["3. Naive Uncalibrated NMF (No Strum Agg)"],
+            "ukuleleKlNmfLoocv": overall_summary["4. Ukulele KL-NMF + Strum-Agg (LOOCV)"],
+            "hybridScoreInformed": overall_summary["5. Score-Informed Hybrid Ukulele Engine"],
+        },
+        "singleNoteLoocv": single_summary["4. Ukulele KL-NMF + Strum-Agg (LOOCV)"],
+        "strummedChordsZeroShot": chord_summary["4. Ukulele KL-NMF + Strum-Agg (LOOCV)"],
+        "strummedChordsHybrid": chord_summary["5. Score-Informed Hybrid Ukulele Engine"],
+        "silenceFalsePositives": sil_fp_prop,
+        "chordSymbolAccuracyPct": chord_sym_pct,
+        "tunerCentsMae": tuner_mae,
+        "meanSingleLatencyMs": avg_single_lat,
+        "meanChordLatencyMs": avg_chord_lat,
+    }
+
     profile_payload = {
-        "version": "2.0.0-ukulele-calibrated" if use_real_wavs else "2.0.0-ukulele-physics-default",
-        "calibrated": bool(use_real_wavs),
+        "version": "2.0.0-ukulele-calibrated" if is_calibrated else "2.0.0-ukulele-physics-default",
+        "calibrated": is_calibrated,
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "instrument": {
             "type": "ukulele",
@@ -1949,7 +2011,7 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
             "windowEdgeRatioGate": 0.70,
         },
         "acoustics": {
-            "helmholtzHz": empirical_body_hz if use_real_wavs else 285.0,
+            "helmholtzHz": empirical_body_hz if is_calibrated else 285.0,
             "helmholtzQ": 5.0,
             "topPlateHz": 495.0,
             "topPlateQ": 4.6,
@@ -1964,25 +2026,12 @@ def run_benchmark(use_real_wavs=False, update_summary_json=False):
         "templates": {str(k): v for k, v in sorted(full_templates.items())},
         "inharmonicity": {str(k): v for k, v in sorted(full_inharm.items())},
         "stringProfiles": string_profiles,
-        "benchmarkSummary": {
-            "mode": "real_wav" if use_real_wavs else "synthetic_ood_benchmark",
-            "overall": {
-                "yin": overall_summary["1. Single-Frame Monophonic YIN"],
-                "rawFft": overall_summary["2. Raw FFT Peak Picking"],
-                "naiveNmf": overall_summary["3. Naive Uncalibrated NMF (No Strum Agg)"],
-                "ukuleleKlNmfLoocv": overall_summary["4. Ukulele KL-NMF + Strum-Agg (LOOCV)"],
-                "hybridScoreInformed": overall_summary["5. Score-Informed Hybrid Ukulele Engine"],
-            },
-            "singleNoteLoocv": single_summary["4. Ukulele KL-NMF + Strum-Agg (LOOCV)"],
-            "strummedChordsZeroShot": chord_summary["4. Ukulele KL-NMF + Strum-Agg (LOOCV)"],
-            "strummedChordsHybrid": chord_summary["5. Score-Informed Hybrid Ukulele Engine"],
-            "silenceFalsePositives": sil_fp_prop,
-            "chordSymbolAccuracyPct": chord_sym_pct,
-            "tunerCentsMae": tuner_mae,
-            "meanSingleLatencyMs": avg_single_lat,
-            "meanChordLatencyMs": avg_chord_lat,
-        },
+        "benchmarkSummary": benchmark_summary,
     }
+    if use_real_wavs and not is_calibrated:
+        warn_msg = "No single-note ukulele anchor templates could be extracted. Record at least one open-string or fretboard anchor step."
+        profile_payload["warning"] = warn_msg
+        benchmark_summary["warning"] = warn_msg
 
     if use_real_wavs:
         write_profile_files(profile_payload, write_real_files=True)

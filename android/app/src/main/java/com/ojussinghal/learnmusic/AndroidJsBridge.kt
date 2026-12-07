@@ -25,7 +25,10 @@ class AndroidJsBridge(
 
     @JavascriptInterface
     fun setKeepScreenOn(keepOn: Boolean) {
-        onSetKeepScreenOn(keepOn)
+        try {
+            onSetKeepScreenOn(keepOn)
+        } catch (_: Exception) {
+        }
     }
 
     @JavascriptInterface
@@ -36,23 +39,41 @@ class AndroidJsBridge(
             "vocal" -> "vocal"
             else -> "piano"
         }
-        onDownloadDatasetZip(inst)
+        try {
+            onDownloadDatasetZip(inst)
+        } catch (_: Exception) {
+        }
     }
 
     @JavascriptInterface
     fun exportManifestJson(filename: String?, jsonText: String?) {
         val safeName = sanitizeExportFilename(filename)
-        onExportManifestJson(safeName, jsonText.orEmpty())
+        try {
+            onExportManifestJson(safeName, jsonText.orEmpty())
+        } catch (_: Exception) {
+        }
     }
 
     @JavascriptInterface
-    fun getConnectedMidiDevices(): String = onGetConnectedMidiDevices()
+    fun getConnectedMidiDevices(): String = try {
+        onGetConnectedMidiDevices()
+    } catch (_: Exception) {
+        "[]"
+    }
 
     @JavascriptInterface
-    fun getAudioRoutingInfo(): String = onGetAudioRoutingInfo()
+    fun getAudioRoutingInfo(): String = try {
+        onGetAudioRoutingInfo()
+    } catch (_: Exception) {
+        AudioRouteMonitor.UNKNOWN_ROUTE.toJson()
+    }
 
     @JavascriptInterface
-    fun ensureA2dpMediaMode(): String = onEnsureA2dpMediaMode()
+    fun ensureA2dpMediaMode(): String = try {
+        onEnsureA2dpMediaMode()
+    } catch (_: Exception) {
+        AudioRouteMonitor.UNKNOWN_ROUTE.toJson()
+    }
 
     companion object {
         private val SAFE_FILENAME_CHARS = Regex("[^a-zA-Z0-9._-]")

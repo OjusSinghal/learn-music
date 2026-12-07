@@ -814,13 +814,15 @@ export class AudioLatencyStore {
             }
             const outType = String(routeInfo.outputType || "").toLowerCase();
             const outName = String(routeInfo.outputName || routeInfo.label || "").trim();
-            const isBt = Boolean(
-                routeInfo.isBluetoothOutput ||
-                outType === "bluetooth_a2dp" ||
-                outType === "bluetooth_le" ||
-                outType === "bluetooth_sco" ||
-                isLikelyBluetoothDeviceLabel(outName)
-            );
+            const hasAuthoritativeBtFlag = typeof routeInfo.isBluetoothOutput === "boolean";
+            const isBt = hasAuthoritativeBtFlag
+                ? routeInfo.isBluetoothOutput
+                : Boolean(
+                    outType === "bluetooth_a2dp" ||
+                    outType === "bluetooth_le" ||
+                    outType === "bluetooth_sco" ||
+                    isLikelyBluetoothDeviceLabel(outName)
+                );
             if (isBt) {
                 const slug = _slugifyRouteName(outName);
                 return slug ? `bt:${slug}` : "bluetooth_default";

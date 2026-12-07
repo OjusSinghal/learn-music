@@ -154,4 +154,78 @@ class AndroidMidiBridgeTest {
         assertEquals(listOf(72 to 90), portANotes)
         assertEquals(listOf(60 to 80, 64 to 85), portBNotes)
     }
+
+    @Test
+    fun resolvesBlankPropertyNameFallbackToProductAndDeviceId() {
+        // Non-blank PROPERTY_NAME wins and is trimmed
+        assertEquals(
+            "Keystation 61 MK3",
+            AndroidMidiBridge.resolveDeviceLabel("  Keystation 61 MK3  ", "USB MIDI", 7)
+        )
+        // Empty or whitespace-only PROPERTY_NAME falls back to PROPERTY_PRODUCT
+        assertEquals(
+            "Roland FP-30X",
+            AndroidMidiBridge.resolveDeviceLabel("", "  Roland FP-30X ", 8)
+        )
+        assertEquals(
+            "Yamaha P-125",
+            AndroidMidiBridge.resolveDeviceLabel("   \t  ", "Yamaha P-125", 9)
+        )
+        // Null PROPERTY_NAME falls back to PROPERTY_PRODUCT
+        assertEquals(
+            "Casio CT-S1",
+            AndroidMidiBridge.resolveDeviceLabel(null, "Casio CT-S1", 10)
+        )
+        // Both null or blank fall back to deterministic device ID label
+        assertEquals(
+            "MIDI Device #11",
+            AndroidMidiBridge.resolveDeviceLabel("", "   ", 11)
+        )
+        assertEquals(
+            "MIDI Device #12",
+            AndroidMidiBridge.resolveDeviceLabel(null, null, 12)
+        )
+    }
+
+    @Test
+    fun pendingOpenTrackerRejectsStaleCallbacksAcrossRemoveReaddAndStop() {
+        val tracker = AndroidMidiBridge.PendingOpenTracker()
+
+        // First open gets monotonic token; duplicate concurrent open for same ID is skipped
+        val t1 = tracker.beginOpen(deviceId = 42)
+        org.junit.Assert.assertNotNull(t1)
+        org.junit.Assert.assertNull(tracker.beginOpen(deviceId = 42))
+        org.junit.Assert.assertTrue(tracker.isCurrent(42, t1!!))
+        assertEquals(1, tracker.pendingCount())
+
+        // Device rapidly removed then re-added before async openDevice #1 completes
+        tracker.invalidateDevice(42)
+        org.junit.Assert.assertFalse(tracker.isCurrent(42, t1))
+
+        val t2 = tracker.beginOpen(deviceId = 42)
+        org.junit.Assert.assertNotNull(t2)
+        org.junit.Assert.assertTrue("Expected strictly increasing token", t2!! > t1)
+
+        // Stale callback #1 must NOT register and must NOT cancel token #2
+        org.junit.Assert.assertFalse(tracker.isCurrent(42, t1))
+        org.junit.Assert.assertFalse(tracker.completeOpen(42, t1))
+        tracker.cancelIfMatches(42, t1)
+        org.junit.Assert.assertTrue(tracker.isCurrent(42, t2))
+
+        // Fresh callback #2 registers cleanly
+        org.junit.Assert.assertTrue(tracker.completeOpen(42, t2))
+        org.junit.Assert.assertFalse(tracker.isCurrent(42, t2))
+        assertEquals(0, tracker.pendingCount())
+
+        // stop() clears all pending tokens so any late async callback is rejected
+        val t3 = tracker.beginOpen(deviceId = 7)!!
+        val t4 = tracker.beginOpen(deviceId = 8)!!
+        assertEquals(2, tracker.pendingCount())
+        tracker.clearAll()
+        assertEquals(0, tracker.pendingCount())
+        org.junit.Assert.assertFalse(tracker.isCurrent(7, t3))
+        org.junit.Assert.assertFalse(tracker.completeOpen(7, t3))
+        org.junit.Assert.assertFalse(tracker.isCurrent(8, t4))
+        org.junit.Assert.assertFalse(tracker.completeOpen(8, t4))
+    }
 }

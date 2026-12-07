@@ -24,32 +24,34 @@ export class MidiInputManager {
         if (typeof window !== "undefined") {
             window.__learnMusicAndroidMidi = {
                 onNoteOn: (note, velocity) => {
-                    const velNorm = typeof velocity === "number"
-                        ? (velocity > 1 ? velocity / 127.0 : velocity)
-                        : 0.85;
+                    let velNorm = 0.85;
+                    if (typeof velocity === "number" && Number.isFinite(velocity)) {
+                        if (velocity > 0 && velocity < 1) {
+                            velNorm = velocity;
+                        } else if (velocity <= 0) {
+                            velNorm = 0;
+                        } else {
+                            velNorm = Math.min(1.0, velocity / 127.0);
+                        }
+                    }
                     if (this.onNoteOn) this.onNoteOn(note, velNorm);
                 },
                 onNoteOff: (note) => {
                     if (this.onNoteOff) this.onNoteOff(note);
                 },
                 onDevicesChanged: (deviceNames) => {
-                    this.androidDevices = Array.isArray(deviceNames) ? deviceNames : [];
+                    this.androidDevices = Array.isArray(deviceNames)
+                        ? deviceNames.filter((name) => typeof name === "string" && name.trim().length > 0)
+                        : [];
                     this._emitDeviceList();
                 }
             };
 
-            if (window.LearnMusicAndroid && typeof window.LearnMusicAndroid.getConnectedMidiDevices === "function") {
-                try {
-                    const raw = window.LearnMusicAndroid.getConnectedMidiDevices();
-                    const parsed = raw ? JSON.parse(raw) : [];
-                    if (Array.isArray(parsed)) {
-                        this.androidDevices = parsed;
-                        this._emitDeviceList();
-                    }
-                    initialized = true;
-                } catch (err) {
-                    console.warn("Android MIDI bridge query failed:", err);
-                }
+            if (window.LearnMusicAndroid) {
+                this.refreshAndroidDevices();
+                // Native AndroidMidiBridge owns USB/OS-bridged MIDI on Android WebView;
+                // do not also open Chromium Web MIDI on 127.0.0.1 or notes will double-fire.
+                return true;
             }
         }
 
@@ -72,6 +74,27 @@ export class MidiInputManager {
             console.warn("MIDI access request rejected or failed:", err);
             return initialized;
         }
+    }
+
+    refreshAndroidDevices() {
+        if (
+            typeof window === "undefined" ||
+            !window.LearnMusicAndroid ||
+            typeof window.LearnMusicAndroid.getConnectedMidiDevices !== "function"
+        ) {
+            return this.androidDevices;
+        }
+        try {
+            const raw = window.LearnMusicAndroid.getConnectedMidiDevices();
+            const parsed = raw ? JSON.parse(raw) : [];
+            if (Array.isArray(parsed)) {
+                this.androidDevices = parsed.filter((name) => typeof name === "string" && name.trim().length > 0);
+                this._emitDeviceList();
+            }
+        } catch (err) {
+            console.warn("Android MIDI bridge query failed:", err);
+        }
+        return this.androidDevices;
     }
 
     _emitDeviceList() {

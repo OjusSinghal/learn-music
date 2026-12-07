@@ -535,6 +535,39 @@ body[data-instrument="guitar"] #fingerChip0 {
     margin: 0 1px;
 }
 
+/* Subtle Connected MIDI Device Indicator Pill inside .studio-toolbar-right */
+.studio-midi-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(94, 184, 138, 0.11);
+    border: 1px solid rgba(94, 184, 138, 0.34);
+    color: #D1FAE5;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    flex-shrink: 0;
+    max-width: 170px;
+}
+
+.studio-midi-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #5EB88A;
+    box-shadow: 0 0 6px rgba(94, 184, 138, 0.45);
+    flex-shrink: 0;
+}
+
+.studio-midi-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* ==========================================================================
    Main Canvas Stage
    ========================================================================== */
@@ -551,7 +584,9 @@ body[data-instrument="guitar"] #fingerChip0 {
 
 #stageCanvas {
     width: 100%;
-    height: 100%;
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
     display: block;
 }
 
@@ -1757,6 +1792,7 @@ body[data-instrument="guitar"] #fingerChip0 {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-shrink: 0;
 }
 
 .trainer-header-left {
@@ -1776,6 +1812,7 @@ body[data-instrument="guitar"] #fingerChip0 {
     border: 1px solid var(--border-subtle);
     border-radius: 10px;
     color: var(--accent-ivory);
+    flex-shrink: 0;
 }
 
 .trainer-title-row {
@@ -1857,6 +1894,7 @@ body[data-instrument="guitar"] #fingerChip0 {
     justify-content: center;
     font-size: 13px;
     cursor: pointer;
+    flex-shrink: 0;
     transition: all 0.16s ease;
 }
 
@@ -1874,6 +1912,7 @@ body[data-instrument="guitar"] #fingerChip0 {
     border-bottom: 1px solid var(--border-hairline);
     overflow-x: auto;
     white-space: nowrap;
+    flex-shrink: 0;
 }
 
 .cat-pill {
@@ -6815,6 +6854,38 @@ select {
     padding-right: max(14px, env(safe-area-inset-right));
 }
 
+@media (max-width: 1120px) {
+    .studio-toolbar {
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+        padding-right: max(26px, env(safe-area-inset-right));
+        scrollbar-width: thin;
+        scrollbar-color: rgba(217, 184, 108, 0.36) transparent;
+        -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), rgba(0, 0, 0, 0.24) 100%);
+        mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), rgba(0, 0, 0, 0.24) 100%);
+    }
+
+    .studio-toolbar::-webkit-scrollbar {
+        height: 2.5px;
+    }
+
+    .studio-toolbar::-webkit-scrollbar-track {
+        background: transparent;
+    }
+
+    .studio-toolbar::-webkit-scrollbar-thumb {
+        background: rgba(217, 184, 108, 0.36);
+        border-radius: 999px;
+    }
+
+    .studio-toolbar-left,
+    .studio-toolbar-right {
+        flex-wrap: nowrap;
+        flex-shrink: 0;
+    }
+}
+
 @media (max-width: 900px) {
     #viewHome {
         justify-content: flex-start;
@@ -6857,16 +6928,11 @@ select {
     }
 
     .studio-toolbar {
-        padding: 4px max(10px, env(safe-area-inset-right)) 4px max(10px, env(safe-area-inset-left));
+        padding: 4px max(26px, env(safe-area-inset-right)) 4px max(10px, env(safe-area-inset-left));
         gap: 6px 8px;
         flex-wrap: nowrap;
         overflow-x: auto;
         -webkit-overflow-scrolling: touch;
-        scrollbar-width: none;
-    }
-
-    .studio-toolbar::-webkit-scrollbar {
-        display: none;
     }
 
     .studio-toolbar-left,
@@ -6894,7 +6960,10 @@ select {
 
     .ukulele-fretboard-host {
         overflow-x: auto;
+        overflow-y: hidden;
         -webkit-overflow-scrolling: touch;
+        scrollbar-width: thin;
+        touch-action: pan-x;
     }
 
     .ukulele-fretboard-host .uku-fretboard,
@@ -6909,7 +6978,10 @@ select {
 
     .guitar-fretboard-host {
         overflow-x: auto;
+        overflow-y: hidden;
         -webkit-overflow-scrolling: touch;
+        scrollbar-width: thin;
+        touch-action: pan-x;
     }
 
     .guitar-fretboard-host .gtr-fretboard,
@@ -6924,17 +6996,32 @@ select {
 
     .vocal-swara-board-host {
         overflow-x: auto;
+        overflow-y: hidden;
         -webkit-overflow-scrolling: touch;
+        scrollbar-width: thin;
+        touch-action: pan-x;
     }
 
     .vocal-swara-board-host .vocal-swara-board,
+    .vocal-swara-board-host .vocal-pads-row,
     .vocal-swara-board-host .vocal-swara-pad,
     .vocal-swara-board-host .vsb-board,
     .vocal-swara-board-host .vsb-pad {
         touch-action: pan-x;
     }
 
-    .vocal-swara-board-host .vocal-swara-board,
+    .vocal-swara-board-host .vocal-swara-board {
+        width: 100%;
+        min-width: 0;
+    }
+
+    .vocal-swara-board-host .vocal-pads-row {
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: thin;
+    }
+
     .vocal-swara-board-host .vsb-board {
         min-width: 660px;
     }
@@ -6957,14 +7044,28 @@ select {
     .dock-main-row {
         flex-wrap: nowrap;
         overflow-x: auto;
+        overflow-y: hidden;
         -webkit-overflow-scrolling: touch;
-        scrollbar-width: none;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(217, 184, 108, 0.36) transparent;
         gap: 8px;
-        padding-bottom: 2px;
+        padding-right: 26px;
+        padding-bottom: 4px;
+        -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), rgba(0, 0, 0, 0.24) 100%);
+        mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 26px), rgba(0, 0, 0, 0.24) 100%);
     }
 
     .dock-main-row::-webkit-scrollbar {
-        display: none;
+        height: 2.5px;
+    }
+
+    .dock-main-row::-webkit-scrollbar-track {
+        background: transparent;
+    }
+
+    .dock-main-row::-webkit-scrollbar-thumb {
+        background: rgba(217, 184, 108, 0.36);
+        border-radius: 999px;
     }
 
     .dock-left,
@@ -6972,6 +7073,10 @@ select {
     .dock-right {
         flex-wrap: nowrap;
         flex-shrink: 0;
+    }
+
+    .trainer-modal-overlay {
+        padding: 10px;
     }
 
     .modal-card,
@@ -6998,8 +7103,69 @@ select {
         display: none;
     }
 
-    .trainer-workspace {
+    .trainer-header {
+        padding: 10px 12px;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .trainer-header-left {
+        flex: 1 1 200px;
+        min-width: 0;
+        gap: 9px;
+    }
+
+    .trainer-header-left > div {
+        min-width: 0;
+    }
+
+    .trainer-title-row {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
+    .trainer-main-title {
+        font-size: 14px;
+    }
+
+    .trainer-header-right {
+        flex: 1 1 auto;
+        justify-content: space-between;
+        gap: 10px;
+        min-width: 0;
+    }
+
+    .trainer-global-progress {
+        flex: 1 1 88px;
+        width: auto;
+        min-width: 72px;
+        max-width: 140px;
+    }
+
+    #btnTrainerClose,
+    .btn-trainer-close {
+        flex-shrink: 0;
+    }
+
+    .trainer-cat-bar {
+        padding: 7px 12px;
+        flex-shrink: 0;
+    }
+
+    .trainer-arena {
         grid-template-columns: 1fr;
+        padding: 10px 12px;
+        gap: 10px;
+    }
+
+    .trainer-target-card,
+    .trainer-console {
+        min-width: 0;
+        padding: 12px;
+    }
+
+    .console-buttons-row {
+        flex-wrap: wrap;
     }
 
     .drawer-header {
@@ -7013,18 +7179,88 @@ select {
     }
 }
 
-/* Short Android Landscape Phones (e.g. 844x390 / 915x412) */
+/* Short Android Landscape Phones (e.g. 800x360 / 844x390 / 915x412) */
 @media (max-height: 520px) and (orientation: landscape) {
     .app-header {
         height: 38px;
         min-height: 38px;
-        padding-top: 2px;
-        padding-bottom: 2px;
+        padding: 2px max(8px, env(safe-area-inset-right)) 2px max(8px, env(safe-area-inset-left));
+        gap: 6px;
         flex-wrap: nowrap;
+        overflow: hidden;
+    }
+
+    .header-left {
+        flex: 1 1 auto;
+        min-width: 0;
+        flex-wrap: nowrap;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .header-left::-webkit-scrollbar {
+        display: none;
+    }
+
+    .brand {
+        gap: 5px;
+        flex-shrink: 0;
+    }
+
+    .brand-mark {
+        width: 22px;
+        height: 22px;
+    }
+
+    .brand-title {
+        font-size: 12px;
+    }
+
+    .stage-badge {
+        display: none;
+    }
+
+    .view-nav {
+        flex-shrink: 0;
+        gap: 2px;
+    }
+
+    .view-nav-pill {
+        padding: 3px 6.5px;
+        font-size: 11px;
+    }
+
+    .instrument-switcher {
+        flex-shrink: 0;
+        padding: 1.5px;
+        gap: 1px;
+    }
+
+    .inst-switch-btn {
+        padding: 2.5px 6.5px;
+        font-size: 10.5px;
+    }
+
+    .header-right {
+        flex-shrink: 0;
+    }
+
+    .gamification-header-pill {
+        padding: 2px 7px;
+        gap: 4px;
+        font-size: 10.5px;
+    }
+
+    .header-xp-mini-track {
+        display: none;
     }
 
     .studio-toolbar {
-        min-height: 32px;
+        min-height: 28px;
         padding-top: 2px;
         padding-bottom: 2px;
     }
@@ -7034,7 +7270,7 @@ select {
     }
 
     .keyboard-section {
-        height: 104px;
+        height: 92px;
     }
 
     .uku-fretboard-header {
@@ -7083,21 +7319,44 @@ select {
         width: 12px;
     }
 
-    .vocal-swara-board-host .vocal-pitch-rail,
+    .vocal-swara-board-host .vocal-board-header,
     .vocal-swara-board-host .vsb-header {
         height: 18px;
     }
 
+    .vocal-swara-board-host .vocal-pitch-rail {
+        height: 10px;
+    }
+
     .control-dock {
-        padding-top: 3px;
-        padding-bottom: max(4px, env(safe-area-inset-bottom));
+        padding-top: 2px;
+        padding-bottom: max(3px, env(safe-area-inset-bottom));
         gap: 2px;
     }
 
     .btn-play {
-        width: 28px;
-        height: 28px;
-        font-size: 11.5px;
+        width: 26px;
+        height: 26px;
+        font-size: 11px;
+    }
+
+    .trainer-modal-overlay {
+        padding: 6px;
+    }
+
+    .trainer-header {
+        padding: 7px 14px;
+        flex-wrap: nowrap;
+        gap: 8px;
+    }
+
+    .trainer-subtitle {
+        display: none;
+    }
+
+    .trainer-cat-bar {
+        padding: 5px 14px;
+        flex-shrink: 0;
     }
 
     .uku-tuner-header {
@@ -9492,31 +9751,44 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
     color: #F5F0E6;
 }
 
-/* Floating Non-Blocking Speaker-Safe / Vocal Stem Pill inside .main-stage */
+/* Non-Overlapping Slim Bottom Bar inside .main-stage (0px when both children hidden) */
+.stage-bottom-bar {
+    position: relative;
+    z-index: 6;
+    flex-shrink: 0;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: rgba(11, 15, 22, 0.92);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    overflow: hidden;
+}
+
+/* Compact Non-Overlapping Speaker-Safe / Vocal Stem Pill inside .main-stage > .stage-bottom-bar */
 .studio-speaker-safe-pill {
-    position: absolute;
-    top: 8px;
-    right: 12px;
+    position: relative;
     z-index: 6;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 4px 7px 4px 10px;
+    gap: 6px;
+    margin: 3px 10px 3px auto;
+    padding: 3px 7px 3px 9px;
     border-radius: 999px;
-    background: rgba(11, 15, 22, 0.82);
-    -webkit-backdrop-filter: blur(6px);
-    backdrop-filter: blur(6px);
+    background: rgba(18, 24, 35, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.11);
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
-    font-size: 11px;
+    font-size: 10.5px;
     color: #E2E8F0;
     pointer-events: auto;
-    max-width: calc(100% - 24px);
+    flex-shrink: 0;
+    max-width: min(46%, 360px);
+    min-width: 0;
 }
 
 .studio-speaker-safe-pill.is-speaker-safe {
     border-color: rgba(217, 184, 108, 0.42);
-    background: rgba(22, 19, 13, 0.86);
+    background: rgba(22, 19, 13, 0.90);
     color: #F2E2B8;
 }
 
@@ -9542,6 +9814,7 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
     overflow: hidden;
     text-overflow: ellipsis;
     font-weight: 500;
+    min-width: 0;
 }
 
 .btn-studio-vocal-toggle {
@@ -9557,6 +9830,7 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
     font-weight: 600;
     cursor: pointer;
     white-space: nowrap;
+    flex-shrink: 0;
     transition: all 0.15s var(--ease-smooth);
     touch-action: manipulation;
 }
@@ -9579,20 +9853,15 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
     opacity: 0.92;
 }
 
-/* Translucent Studio Obsidian Karaoke Lyrics Ribbon inside .main-stage */
+/* Non-Overlapping Studio Obsidian Karaoke Lyrics Ribbon inside .main-stage > .stage-bottom-bar */
 .studio-lyrics-bar {
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    right: 0;
+    position: relative;
     z-index: 5;
+    flex: 1 1 auto;
+    min-width: 0;
     pointer-events: none;
-    padding: 5px 18px 6px;
-    min-height: 30px;
-    background: rgba(11, 15, 22, 0.80);
-    -webkit-backdrop-filter: blur(6px);
-    backdrop-filter: blur(6px);
-    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 4px 14px 5px;
+    min-height: 28px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -9604,7 +9873,7 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
     display: flex;
     align-items: baseline;
     justify-content: center;
-    gap: 16px;
+    gap: 14px;
     min-width: 0;
     text-align: center;
 }
@@ -9619,7 +9888,7 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
 }
 
 .studio-lyrics-current {
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 600;
     letter-spacing: -0.005em;
     color: #F5F0E6;
@@ -9666,19 +9935,59 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
     }
 }
 
-@media (max-height: 520px) {
+@media (max-width: 640px) {
+    .stage-bottom-bar {
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 2px 6px;
+    }
+
     .studio-lyrics-bar {
-        padding: 3px 12px 4px;
+        flex: 1 1 100%;
+        padding: 4px 10px;
         min-height: 24px;
     }
 
+    .studio-speaker-safe-pill {
+        margin: 2px 8px 4px;
+        max-width: calc(100% - 16px);
+    }
+}
+
+@media (max-height: 520px) {
+    .stage-bottom-bar {
+        flex-wrap: nowrap;
+        gap: 6px;
+    }
+
+    .studio-lyrics-bar {
+        padding: 2px 10px;
+        min-height: 22px;
+    }
+
+    .studio-lyrics-primary {
+        flex-wrap: nowrap;
+        overflow: hidden;
+    }
+
     .studio-lyrics-current {
-        font-size: 11.5px;
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
     }
 
     .studio-lyrics-translation,
     .studio-lyrics-next {
         display: none;
+    }
+
+    .studio-speaker-safe-pill {
+        margin: 2px 8px 2px auto;
+        padding: 2px 6px 2px 8px;
+        gap: 5px;
+        font-size: 10px;
+        max-width: 46%;
     }
 }
 

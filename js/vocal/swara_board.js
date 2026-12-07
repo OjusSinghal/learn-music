@@ -307,6 +307,23 @@ const FALLBACK_CSS = `
 .vocal-swara-pad.is-active .vocal-pad-western {
     color: #FFFFFF;
 }
+@media (max-width: 900px) {
+    .vocal-swara-board-host {
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-x;
+    }
+    .vocal-swara-board,
+    .vocal-pads-row,
+    .vocal-swara-pad {
+        touch-action: pan-x;
+    }
+    .vocal-pads-row {
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: thin;
+    }
+}
 `;
 
 function _clamp(val, min, max) {
@@ -438,7 +455,17 @@ export class VocalSwaraBoard {
         this.westernLabelEls.clear();
 
         this.container.innerHTML = "";
-        this.container.className = "vocal-swara-board";
+        if (this.container.classList && typeof this.container.classList.add === "function") {
+            this.container.classList.add("vocal-swara-board-host");
+        } else {
+            const existing = String(this.container.className || "").trim();
+            if (!existing.split(/\s+/).includes("vocal-swara-board-host")) {
+                this.container.className = existing ? `${existing} vocal-swara-board-host` : "vocal-swara-board-host";
+            }
+        }
+
+        const boardEl = document.createElement("div");
+        boardEl.className = "vocal-swara-board";
 
         // 1. Top 22px Header: Tonic Sa / Raga Badge + Continuous Live Sung-Pitch Rail + Swara/Cents Needle
         const headerEl = document.createElement("div");
@@ -496,7 +523,7 @@ export class VocalSwaraBoard {
         readoutEl.appendChild(centsReadout);
         headerEl.appendChild(readoutEl);
 
-        this.container.appendChild(headerEl);
+        boardEl.appendChild(headerEl);
 
         // 2. Main 25-Pad 3-Saptak Swara Row (`P̣..Ṇ | S..N | Ṡ..Ṗ`, offsets -5..+19)
         const padsRow = document.createElement("div");
@@ -561,7 +588,8 @@ export class VocalSwaraBoard {
             padsRow.appendChild(pad);
         }
 
-        this.container.appendChild(padsRow);
+        boardEl.appendChild(padsRow);
+        this.container.appendChild(boardEl);
         this._refreshTonicBadge();
 
         if (typeof window !== "undefined" && typeof window.addEventListener === "function") {

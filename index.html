@@ -413,6 +413,12 @@
             </div>
 
             <div class="studio-toolbar-right">
+                <!-- Subtle Connected USB/OS-Bridged MIDI Device Pill (Hidden when 0 MIDI devices connected) -->
+                <div id="studioMidiBadge" class="studio-midi-badge" role="status" aria-live="polite" style="display: none;" title="Connected MIDI keyboard">
+                    <span class="studio-midi-dot" aria-hidden="true"></span>
+                    <span id="studioMidiDeviceName" class="studio-midi-name">MIDI</span>
+                </div>
+
                 <!-- Acoustic Piano Microphone Listener & Live Tuner -->
                 <div class="mic-control-bar">
                     <button id="btnMicToggle" type="button" class="btn-mic" title="Turn On Acoustic Piano Microphone Listening">
@@ -467,24 +473,27 @@
         <main class="main-stage">
             <canvas id="stageCanvas"></canvas>
 
-            <!-- Compact Speaker-Safe Headphones / Vocal Stem Control Pill (Real-Song Demos only) -->
-            <div id="studioSpeakerSafePill" class="studio-speaker-safe-pill" role="status" aria-live="polite" style="display: none;">
-                <span class="speaker-safe-dot" aria-hidden="true"></span>
-                <span id="studioSpeakerSafeText" class="speaker-safe-text">Headphones · Studio Vocals</span>
-                <button id="btnStudioVocalToggle" type="button" class="btn-studio-vocal-toggle" aria-pressed="true" title="Toggle Singing Vocal Stem Audio (Keep Band + Synced Lyrics Active)">
-                    <span>Vocals</span>
-                    <span id="studioVocalToggleBadge" class="studio-vocal-badge">ON</span>
-                </button>
-            </div>
-
-            <!-- Translucent Synced Multilingual Karaoke Lyrics Ribbon (Hidden when song has no lyrics or in Vocal mode) -->
-            <div id="studioLyricsBar" class="studio-lyrics-bar" aria-live="polite" aria-label="Synced Song Lyrics" style="display: none;">
-                <div class="studio-lyrics-inner">
-                    <div class="studio-lyrics-primary">
-                        <span id="studioLyricsCurrent" class="studio-lyrics-current"></span>
-                        <span id="studioLyricsTranslation" class="studio-lyrics-translation" style="display: none;"></span>
+            <!-- Non-Overlapping Slim Bottom Bar inside .main-stage (0px when both hidden) -->
+            <div class="stage-bottom-bar">
+                <!-- Translucent Synced Multilingual Karaoke Lyrics Ribbon (Hidden when song has no lyrics or in Vocal mode) -->
+                <div id="studioLyricsBar" class="studio-lyrics-bar" aria-live="polite" aria-label="Synced Song Lyrics" style="display: none;">
+                    <div class="studio-lyrics-inner">
+                        <div class="studio-lyrics-primary">
+                            <span id="studioLyricsCurrent" class="studio-lyrics-current"></span>
+                            <span id="studioLyricsTranslation" class="studio-lyrics-translation" style="display: none;"></span>
+                        </div>
+                        <span id="studioLyricsNext" class="studio-lyrics-next"></span>
                     </div>
-                    <span id="studioLyricsNext" class="studio-lyrics-next"></span>
+                </div>
+
+                <!-- Compact Speaker-Safe Headphones / Vocal Stem Control Pill (Real-Song Demos only) -->
+                <div id="studioSpeakerSafePill" class="studio-speaker-safe-pill" role="status" aria-live="polite" style="display: none;">
+                    <span class="speaker-safe-dot" aria-hidden="true"></span>
+                    <span id="studioSpeakerSafeText" class="speaker-safe-text">Headphones · Studio Vocals</span>
+                    <button id="btnStudioVocalToggle" type="button" class="btn-studio-vocal-toggle" aria-pressed="true" title="Toggle Singing Vocal Stem Audio (Keep Band + Synced Lyrics Active)">
+                        <span>Vocals</span>
+                        <span id="studioVocalToggleBadge" class="studio-vocal-badge">ON</span>
+                    </button>
                 </div>
             </div>
         </main>

@@ -13,10 +13,11 @@ import android.util.Log
 import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Native Android USB-C / OTG & Bluetooth MIDI Keyboard Bridge.
- * Uses `android.media.midi.MidiManager` to auto-connect physical MIDI keyboards and stream
+ * Native Android USB-C / OTG & OS-bridged MIDI Keyboard Bridge.
+ * Uses `android.media.midi.MidiManager` to auto-connect OS-registered MIDI keyboards and stream
  * zero-latency Note On / Note Off messages directly into `MidiInputManager` in the WebView.
  */
 class AndroidMidiBridge(
@@ -29,9 +30,9 @@ class AndroidMidiBridge(
         context.getSystemService(Context.MIDI_SERVICE) as? MidiManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private val stopped = AtomicBoolean(false)
+    private val stopped = AtomicBoolean(true)
     private val stateLock = Any()
-    private val pendingOpenIds = HashSet<Int>()
+    private val pendingOpenTracker = PendingOpenTracker()
 
     private val openDevices = ConcurrentHashMap<Int, MidiDevice>()
     private val openPorts = ConcurrentHashMap<Int, MutableList<MidiOutputPort>>()
@@ -57,6 +58,7 @@ class AndroidMidiBridge(
         }
 
         try {
+            var foundAnySource = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 mgr.registerDeviceCallback(
                     MidiManager.TRANSPORT_MIDI_BYTE_STREAM,
@@ -64,20 +66,30 @@ class AndroidMidiBridge(
                     cb
                 )
                 mgr.getDevicesForTransport(MidiManager.TRANSPORT_MIDI_BYTE_STREAM).forEach { info ->
-                    connectDeviceIfSource(mgr, info)
+                    if (info.outputPortCount > 0) {
+                        foundAnySource = true
+                        connectDeviceIfSource(mgr, info)
+                    }
                 }
             } else {
                 @Suppress("DEPRECATION")
                 mgr.registerDeviceCallback(cb, mainHandler)
                 @Suppress("DEPRECATION")
                 mgr.devices.forEach { info ->
-                    connectDeviceIfSource(mgr, info)
+                    if (info.outputPortCount > 0) {
+                        foundAnySource = true
+                        connectDeviceIfSource(mgr, info)
+                    }
                 }
+            }
+            if (!foundAnySource) {
+                notifyDevicesChanged()
             }
         } catch (e: Exception) {
             synchronized(stateLock) {
                 if (deviceCallback === cb) {
                     deviceCallback = null
+                    stopped.set(true)
                 }
             }
             Log.w(TAG, "MIDI initialization skipped: ${e.message}")
@@ -96,30 +108,35 @@ class AndroidMidiBridge(
         // An external MIDI keyboard exposes OUTPUT ports (sending MIDI out from keyboard into Android)
         if (stopped.get() || info.outputPortCount <= 0) return
 
-        val shouldOpen = synchronized(stateLock) {
-            if (stopped.get() || openDevices.containsKey(info.id) || pendingOpenIds.contains(info.id)) {
-                false
+        val openToken = synchronized(stateLock) {
+            if (stopped.get() || openDevices.containsKey(info.id)) {
+                null
             } else {
-                pendingOpenIds.add(info.id)
-                true
+                pendingOpenTracker.beginOpen(info.id)
             }
-        }
-        if (!shouldOpen) return
+        } ?: return
 
         val props = info.properties
-        val label = props.getString(MidiDeviceInfo.PROPERTY_NAME)
-            ?: props.getString(MidiDeviceInfo.PROPERTY_PRODUCT)
-            ?: "MIDI Device #${info.id}"
+        val label = resolveDeviceLabel(
+            propertyName = props.getString(MidiDeviceInfo.PROPERTY_NAME),
+            propertyProduct = props.getString(MidiDeviceInfo.PROPERTY_PRODUCT),
+            deviceId = info.id
+        )
 
         try {
             mgr.openDevice(
                 info,
                 { device ->
-                    val stillPending = synchronized(stateLock) {
-                        pendingOpenIds.remove(info.id) && !stopped.get()
+                    if (device == null) {
+                        synchronized(stateLock) {
+                            pendingOpenTracker.cancelIfMatches(info.id, openToken)
+                        }
+                        return@openDevice
                     }
-                    if (device == null) return@openDevice
-                    if (!stillPending) {
+                    val stillValid = synchronized(stateLock) {
+                        !stopped.get() && pendingOpenTracker.isCurrent(info.id, openToken)
+                    }
+                    if (!stillValid) {
                         try {
                             device.close()
                         } catch (_: Exception) {
@@ -148,6 +165,9 @@ class AndroidMidiBridge(
                     }
 
                     if (ports.isEmpty()) {
+                        synchronized(stateLock) {
+                            pendingOpenTracker.cancelIfMatches(info.id, openToken)
+                        }
                         try {
                             device.close()
                         } catch (_: Exception) {
@@ -156,7 +176,10 @@ class AndroidMidiBridge(
                     }
 
                     val registered = synchronized(stateLock) {
-                        if (stopped.get() || openDevices.containsKey(info.id)) {
+                        if (stopped.get() ||
+                            openDevices.containsKey(info.id) ||
+                            !pendingOpenTracker.completeOpen(info.id, openToken)
+                        ) {
                             false
                         } else {
                             openDevices[info.id] = device
@@ -184,7 +207,7 @@ class AndroidMidiBridge(
             )
         } catch (e: Exception) {
             synchronized(stateLock) {
-                pendingOpenIds.remove(info.id)
+                pendingOpenTracker.cancelIfMatches(info.id, openToken)
             }
             Log.w(TAG, "Failed opening MIDI device $label: ${e.message}")
         }
@@ -195,7 +218,7 @@ class AndroidMidiBridge(
         val dev: MidiDevice?
         val hadDevice: Boolean
         synchronized(stateLock) {
-            pendingOpenIds.remove(deviceId)
+            pendingOpenTracker.invalidateDevice(deviceId)
             ports = openPorts.remove(deviceId)
             dev = openDevices.remove(deviceId)
             val removedName = deviceNames.remove(deviceId)
@@ -229,15 +252,15 @@ class AndroidMidiBridge(
     }
 
     fun stop() {
-        stopped.set(true)
         val mgr = midiManager
         val cb: MidiManager.DeviceCallback?
         val idsToClose: List<Int>
         synchronized(stateLock) {
+            stopped.set(true)
             cb = deviceCallback
             deviceCallback = null
-            pendingOpenIds.clear()
-            idsToClose = openDevices.keys.toList()
+            pendingOpenTracker.clearAll()
+            idsToClose = (openDevices.keys + openPorts.keys + deviceNames.keys).toSet().toList()
         }
         if (mgr != null && cb != null) {
             try {
@@ -248,6 +271,47 @@ class AndroidMidiBridge(
         for (id in idsToClose) {
             disconnectDevice(id, notify = false)
         }
+    }
+
+    /**
+     * Monotonic per-device token map guarding async `MidiManager.openDevice` callbacks against
+     * rapid disconnect/reconnect or `stop()`/`start()` cycles. Caller must hold [stateLock].
+     */
+    internal class PendingOpenTracker {
+        private val tokenSeq = AtomicLong(0L)
+        private val pendingOpenTokens: MutableMap<Int, Long> = HashMap()
+
+        fun beginOpen(deviceId: Int): Long? {
+            if (pendingOpenTokens.containsKey(deviceId)) return null
+            val token = tokenSeq.incrementAndGet()
+            pendingOpenTokens[deviceId] = token
+            return token
+        }
+
+        fun isCurrent(deviceId: Int, token: Long): Boolean =
+            pendingOpenTokens[deviceId] == token
+
+        fun completeOpen(deviceId: Int, token: Long): Boolean {
+            if (pendingOpenTokens[deviceId] != token) return false
+            pendingOpenTokens.remove(deviceId)
+            return true
+        }
+
+        fun cancelIfMatches(deviceId: Int, token: Long) {
+            if (pendingOpenTokens[deviceId] == token) {
+                pendingOpenTokens.remove(deviceId)
+            }
+        }
+
+        fun invalidateDevice(deviceId: Int) {
+            pendingOpenTokens.remove(deviceId)
+        }
+
+        fun clearAll() {
+            pendingOpenTokens.clear()
+        }
+
+        fun pendingCount(): Int = pendingOpenTokens.size
     }
 
     /**
@@ -344,5 +408,14 @@ class AndroidMidiBridge(
 
     companion object {
         private const val TAG = "LearnMusicMidi"
+
+        internal fun resolveDeviceLabel(
+            propertyName: String?,
+            propertyProduct: String?,
+            deviceId: Int
+        ): String =
+            propertyName.takeIf { !it.isNullOrBlank() }?.trim()
+                ?: propertyProduct.takeIf { !it.isNullOrBlank() }?.trim()
+                ?: "MIDI Device #$deviceId"
     }
 }

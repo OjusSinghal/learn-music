@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -11,7 +12,11 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -30,26 +35,30 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import org.json.JSONArray
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * MainActivity hosting the Learn Music Conservatory (Piano 61-Key, High-G Ukulele + Precision Tuner,
  * Steel-String Acoustic Guitar + Precision Tuner, and Hindustani Classical Vocal) inside a
  * hardware-accelerated Chromium WebView backed by an embedded loopback HTTP/1.1 server
- * (`LocalAppServer`), on-device Kotlin acoustic calibrator, native USB/BLE MIDI bridge, runtime
- * microphone permission handling, and native file/camera/share sheet integration.
+ * (`LocalAppServer`), on-device Kotlin acoustic calibrator, native USB/OS-bridged MIDI bridge,
+ * runtime microphone permission handling, and native file/camera/share sheet integration.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -60,12 +69,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var audioRouteMonitor: AudioRouteMonitor
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var pendingWebPermissionRequest: PermissionRequest? = null
+    private val pendingWebPermissionRequests = mutableListOf<PermissionRequest>()
+    private var isAudioPermissionInFlight = false
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraImageUri: Uri? = null
     private var pendingCameraImageFile: File? = null
     private var isWebViewDestroyed = false
+    private var isActivityStarted = false
+    private var hasStoppedOnce = false
+    private var isWebViewPaused = false
+    private var pendingRendererRecreate = false
+    private var isRecreatingForRenderer = false
+    private var pendingWebViewPauseRunnable: Runnable? = null
+    private var micSettingsDialog: AlertDialog? = null
     private val activeDialogs = mutableSetOf<AlertDialog>()
 
     private fun isUiAlive(): Boolean = !isFinishing && !isDestroyed
@@ -82,32 +100,105 @@ class MainActivity : AppCompatActivity() {
             uri.port == localServer.port
     }
 
+    private fun submitIoTask(task: () -> Unit) {
+        if (ioExecutor.isShutdown) return
+        try {
+            ioExecutor.execute(task)
+        } catch (e: RejectedExecutionException) {
+            Log.w(TAG, "Skipped background I/O task after shutdown: ${e.message}")
+        }
+    }
+
+    private fun denyPermissionQuietly(request: PermissionRequest) {
+        try {
+            request.deny()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun grantAudioPermissionQuietly(request: PermissionRequest) {
+        try {
+            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+        } catch (e: Exception) {
+            Log.w(TAG, "WebView audio permission grant failed: ${e.message}")
+        }
+    }
+
+    private fun hasRequestedAudioPermission(): Boolean =
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(PREF_KEY_REQUESTED_RECORD_AUDIO, false)
+
+    private fun markAudioPermissionRequested() {
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_KEY_REQUESTED_RECORD_AUDIO, true)
+            .apply()
+    }
+
+    private fun showMicPermissionSettingsDialog() {
+        if (!isUiAlive()) return
+        if (micSettingsDialog?.isShowing == true) return
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.mic_permission_denied_title)
+            .setMessage(R.string.mic_permission_denied_message)
+            .setPositiveButton(R.string.action_open_settings) { _, _ ->
+                try {
+                    val settingsIntent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", packageName, null)
+                    ).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(settingsIntent)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to open App Settings: ${e.message}")
+                    if (isUiAlive()) {
+                        Toast.makeText(
+                            this,
+                            "Please enable Microphone permission in Android Settings.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setOnDismissListener {
+            activeDialogs.remove(dialog)
+            if (micSettingsDialog === dialog) {
+                micSettingsDialog = null
+            }
+        }
+        micSettingsDialog = dialog
+        activeDialogs.add(dialog)
+        dialog.show()
+    }
+
     private val audioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            val req = pendingWebPermissionRequest
-            pendingWebPermissionRequest = null
-            if (req != null) {
-                if (!isUiAlive()) {
-                    try {
-                        req.deny()
-                    } catch (_: Exception) {
-                    }
-                    return@registerForActivityResult
+            isAudioPermissionInFlight = false
+            val requests = pendingWebPermissionRequests.toList()
+            pendingWebPermissionRequests.clear()
+
+            if (!isUiAlive()) {
+                requests.forEach { denyPermissionQuietly(it) }
+                return@registerForActivityResult
+            }
+            if (granted) {
+                if (::audioRouteMonitor.isInitialized) {
+                    audioRouteMonitor.ensureA2dpMediaMode()
                 }
-                if (granted) {
-                    if (::audioRouteMonitor.isInitialized) {
-                        audioRouteMonitor.ensureA2dpMediaMode()
-                    }
-                    try {
-                        req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-                    } catch (e: Exception) {
-                        Log.w(TAG, "WebView audio permission grant failed: ${e.message}")
-                    }
+                requests.forEach { grantAudioPermissionQuietly(it) }
+            } else {
+                requests.forEach { denyPermissionQuietly(it) }
+                val permanentlyDenied = hasRequestedAudioPermission() &&
+                    !ActivityCompat.shouldShowRequestPermissionRationale(
+                        this,
+                        Manifest.permission.RECORD_AUDIO
+                    )
+                if (permanentlyDenied) {
+                    showMicPermissionSettingsDialog()
                 } else {
-                    try {
-                        req.deny()
-                    } catch (_: Exception) {
-                    }
                     Toast.makeText(
                         this,
                         "Microphone permission is required for acoustic note detection, Ukulele/Guitar Tuner & Data Trainer.",
@@ -126,12 +217,13 @@ class MainActivity : AppCompatActivity() {
             val camFile = pendingCameraImageFile
             pendingCameraImageFile = null
 
-            if (callback == null) return@registerForActivityResult
+            if (callback == null) {
+                deleteFileQuietly(camFile)
+                return@registerForActivityResult
+            }
 
             if (result.resultCode != Activity.RESULT_OK) {
-                if (camFile != null && camFile.exists() && camFile.length() == 0L) {
-                    camFile.delete()
-                }
+                deleteFileQuietly(camFile)
                 callback.onReceiveValue(null)
                 return@registerForActivityResult
             }
@@ -150,11 +242,71 @@ class MainActivity : AppCompatActivity() {
             }
             if (uris.isEmpty() && camUri != null && camFile != null && camFile.exists() && camFile.length() > 0L) {
                 uris.add(camUri)
-            } else if (camFile != null && camFile.exists() && camFile.length() == 0L) {
-                camFile.delete()
+            } else {
+                deleteFileQuietly(camFile)
             }
             callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
         }
+
+    private fun deleteFileQuietly(file: File?) {
+        if (file == null) return
+        try {
+            if (file.exists()) {
+                file.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun pruneStaleCameraCaptures() {
+        submitIoTask {
+            try {
+                val camDir = File(cacheDir, "camera")
+                if (!camDir.exists() || !camDir.isDirectory) return@submitIoTask
+                val cutoff = System.currentTimeMillis() - STALE_CAMERA_CACHE_MAX_AGE_MS
+                camDir.listFiles { f ->
+                    f.isFile && f.name.startsWith("sheet_") && f.name.endsWith(".jpg")
+                }?.forEach { file ->
+                    if (file.lastModified() < cutoff) {
+                        deleteFileQuietly(file)
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Camera cache prune warning: ${e.message}")
+            }
+        }
+    }
+
+    private fun cancelPendingWebViewPause() {
+        pendingWebViewPauseRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingWebViewPauseRunnable = null
+    }
+
+    private fun pauseWebViewIfStillStopped() {
+        if (!isActivityStarted && !isWebViewPaused && isWebViewActive()) {
+            isWebViewPaused = true
+            webView.onPause()
+        }
+    }
+
+    private fun recoverFromRendererGone() {
+        if (!isUiAlive()) return
+        val now = SystemClock.elapsedRealtime()
+        val last = lastRenderCrashRecoveryMs
+        val rapidRepeat = last >= 0L && (now - last) < RENDER_CRASH_LOOP_WINDOW_MS
+        lastRenderCrashRecoveryMs = now
+        if (!rapidRepeat) {
+            isRecreatingForRenderer = true
+            recreate()
+        } else {
+            Toast.makeText(
+                this@MainActivity,
+                "WebView renderer stopped unexpectedly. Please reopen the app.",
+                Toast.LENGTH_LONG
+            ).show()
+            finish()
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -163,39 +315,12 @@ class MainActivity : AppCompatActivity() {
         volumeControlStream = AudioManager.STREAM_MUSIC
         configureSystemBars()
 
-        // 1. Initialize persistent app data store & start embedded 127.0.0.1 HTTP server
-        dataStore = AppDataStore(
-            baseDir = filesDir,
-            assetReader = { relPath ->
-                try {
-                    assets.open("www/$relPath")
-                } catch (_: Exception) {
-                    null
-                }
-            },
-            assetLister = { relDir ->
-                try {
-                    assets.list("www/$relDir")?.toList().orEmpty()
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            },
-            staticAssetSizeReader = LocalAppServer.assetManagerSizeReader(assets)
-        )
-
-        localServer = LocalAppServer(
-            dataStore = dataStore,
-            staticAssetReader = { relPath ->
-                try {
-                    assets.open("www/$relPath").use { it.readBytes() }
-                } catch (_: Exception) {
-                    null
-                }
-            },
-            preferredPort = 18080,
-            staticAssetStreamOpener = LocalAppServer.assetManagerStreamOpener(assets)
-        )
-        localServer.start()
+        // 1. Acquire process-scoped persistent app data store & embedded 127.0.0.1 HTTP server
+        //    so port 18080 (and WebView localStorage origin) stays stable across Activity recreate().
+        val serverHandle = acquireSharedServer(applicationContext)
+        dataStore = serverHandle.dataStore
+        localServer = serverHandle.server
+        pruneStaleCameraCaptures()
 
         // 2. Build root container with safe-area padding for status, gesture bars, cutout & IME
         val rootLayout = FrameLayout(this).apply {
@@ -205,9 +330,9 @@ class MainActivity : AppCompatActivity() {
         webView = WebView(this).apply {
             setBackgroundColor(Color.parseColor("#0B0E14"))
             overScrollMode = View.OVER_SCROLL_NEVER
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
         isWebViewDestroyed = false
+        isWebViewPaused = false
         rootLayout.addView(
             webView,
             FrameLayout.LayoutParams(
@@ -230,6 +355,7 @@ class MainActivity : AppCompatActivity() {
             )
             WindowInsetsCompat.CONSUMED
         }
+        ViewCompat.requestApplyInsets(rootLayout)
 
         if (BuildConfig.DEBUG) {
             WebView.setWebContentsDebuggingEnabled(true)
@@ -251,12 +377,12 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
         }
 
-        // 4. Native USB/OTG & Virtual MIDI Keyboard Bridge
+        // 4. Native USB/OTG & OS-bridged MIDI Keyboard Bridge (started/stopped in onStart/onStop)
         midiBridge = AndroidMidiBridge(
             context = this,
             onNoteOn = { note, velocity ->
                 runOnUiThread {
-                    if (isWebViewActive()) {
+                    if (isWebViewActive() && isActivityStarted) {
                         webView.evaluateJavascript(
                             "window.__learnMusicAndroidMidi && window.__learnMusicAndroidMidi.onNoteOn($note, $velocity);",
                             null
@@ -266,7 +392,7 @@ class MainActivity : AppCompatActivity() {
             },
             onNoteOff = { note ->
                 runOnUiThread {
-                    if (isWebViewActive()) {
+                    if (isWebViewActive() && isActivityStarted) {
                         webView.evaluateJavascript(
                             "window.__learnMusicAndroidMidi && window.__learnMusicAndroidMidi.onNoteOff($note);",
                             null
@@ -277,7 +403,7 @@ class MainActivity : AppCompatActivity() {
             onDevicesChanged = { names ->
                 val json = AudioRouteMonitor.sanitizeJsonForJsEval(JSONArray(names).toString())
                 runOnUiThread {
-                    if (isWebViewActive()) {
+                    if (isWebViewActive() && isActivityStarted) {
                         webView.evaluateJavascript(
                             "window.__learnMusicAndroidMidi && window.__learnMusicAndroidMidi.onDevicesChanged($json);",
                             null
@@ -286,7 +412,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
-        midiBridge.start()
 
         // 4b. Native Audio Route Monitor & Bluetooth A2DP / SCO Guard
         audioRouteMonitor = AudioRouteMonitor(
@@ -294,7 +419,7 @@ class MainActivity : AppCompatActivity() {
             onRouteChanged = { route ->
                 val json = route.toJson()
                 runOnUiThread {
-                    if (isWebViewActive()) {
+                    if (isWebViewActive() && isActivityStarted) {
                         webView.evaluateJavascript(
                             "window.__learnMusicOnAudioRouteChange && window.__learnMusicOnAudioRouteChange($json);",
                             null
@@ -375,29 +500,17 @@ class MainActivity : AppCompatActivity() {
                     TAG,
                     "WebView render process gone (didCrash=${detail.didCrash()}, priority=${detail.rendererPriorityAtExit()})"
                 )
+                cancelPendingWebViewPause()
                 if (view === webView && !isWebViewDestroyed) {
                     isWebViewDestroyed = true
-                    try {
-                        (view.parent as? ViewGroup)?.removeView(view)
-                        view.destroy()
-                    } catch (_: Exception) {
-                    }
+                    detachAndDestroyWebView(view, stopLoadingFirst = false)
                 }
-                if (isUiAlive()) {
-                    val now = System.currentTimeMillis()
-                    val rapidRepeat = (now - lastRenderCrashRecoveryMs) < RENDER_CRASH_LOOP_WINDOW_MS
-                    lastRenderCrashRecoveryMs = now
-                    if (!rapidRepeat) {
-                        recreate()
-                    } else {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "WebView renderer stopped unexpectedly. Please reopen the app.",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        finish()
-                    }
+                if (!isUiAlive()) return true
+                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    pendingRendererRecreate = true
+                    return true
                 }
+                recoverFromRendererGone()
                 return true
             }
         }
@@ -423,18 +536,12 @@ class MainActivity : AppCompatActivity() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
                     if (!isUiAlive() || !isLoopbackAppUri(request.origin)) {
-                        try {
-                            request.deny()
-                        } catch (_: Exception) {
-                        }
+                        denyPermissionQuietly(request)
                         return@runOnUiThread
                     }
                     val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
                     if (!wantsAudio) {
-                        try {
-                            request.deny()
-                        } catch (_: Exception) {
-                        }
+                        denyPermissionQuietly(request)
                         return@runOnUiThread
                     }
                     val hasMic = ContextCompat.checkSelfPermission(
@@ -445,27 +552,31 @@ class MainActivity : AppCompatActivity() {
                         if (::audioRouteMonitor.isInitialized) {
                             audioRouteMonitor.ensureA2dpMediaMode()
                         }
-                        try {
-                            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-                        } catch (e: Exception) {
-                            Log.w(TAG, "WebView audio permission grant failed: ${e.message}")
-                        }
+                        grantAudioPermissionQuietly(request)
                     } else {
-                        try {
-                            pendingWebPermissionRequest?.deny()
-                        } catch (_: Exception) {
+                        if (pendingWebPermissionRequests.none { it === request }) {
+                            pendingWebPermissionRequests.add(request)
                         }
-                        pendingWebPermissionRequest = request
-                        audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        if (!isAudioPermissionInFlight) {
+                            isAudioPermissionInFlight = true
+                            markAudioPermissionRequested()
+                            try {
+                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } catch (e: Exception) {
+                                Log.e(TAG, "RECORD_AUDIO permission launcher failed: ${e.message}")
+                                isAudioPermissionInFlight = false
+                                val failed = pendingWebPermissionRequests.toList()
+                                pendingWebPermissionRequests.clear()
+                                failed.forEach { denyPermissionQuietly(it) }
+                            }
+                        }
                     }
                 }
             }
 
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
                 runOnUiThread {
-                    if (pendingWebPermissionRequest === request) {
-                        pendingWebPermissionRequest = null
-                    }
+                    pendingWebPermissionRequests.removeAll { it === request }
                 }
             }
 
@@ -476,9 +587,10 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 if (!isUiAlive()) {
                     filePathCallback.onReceiveValue(null)
-                    return false
+                    return true
                 }
                 pendingFilePathCallback?.onReceiveValue(null)
+                deleteFileQuietly(pendingCameraImageFile)
                 pendingFilePathCallback = filePathCallback
                 pendingCameraImageUri = null
                 pendingCameraImageFile = null
@@ -498,7 +610,7 @@ class MainActivity : AppCompatActivity() {
 
                 val chooser = Intent.createChooser(contentIntent, getString(R.string.file_chooser_title))
 
-                // For sheet music images, also include live camera capture
+                // For sheet music images, also include live camera capture when a camera app exists
                 if (isImagePicker) {
                     val cameraIntent = createCameraCaptureIntent()
                     if (cameraIntent != null) {
@@ -513,9 +625,10 @@ class MainActivity : AppCompatActivity() {
                     Log.e(TAG, "File chooser launch failed: ${e.message}")
                     pendingFilePathCallback?.onReceiveValue(null)
                     pendingFilePathCallback = null
+                    deleteFileQuietly(pendingCameraImageFile)
                     pendingCameraImageUri = null
                     pendingCameraImageFile = null
-                    false
+                    true
                 }
             }
 
@@ -604,11 +717,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
-                Log.d(
-                    "LearnMusicWeb",
-                    "[${consoleMessage.messageLevel()}] ${consoleMessage.message()} " +
-                        "(${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
-                )
+                if (BuildConfig.DEBUG) {
+                    Log.d(
+                        "LearnMusicWeb",
+                        "[${consoleMessage.messageLevel()}] ${consoleMessage.message()} " +
+                            "(${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                    )
+                }
                 return true
             }
         }
@@ -642,12 +757,17 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl("${localServer.baseUrl}/")
     }
 
-    @Suppress("DEPRECATION")
     private fun configureSystemBars() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.statusBarColor = Color.parseColor("#0B0E14")
-        window.navigationBarColor = Color.parseColor("#0B0E14")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -663,6 +783,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun createCameraCaptureIntent(): Intent? {
         return try {
+            val captureIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+            if (captureIntent.resolveActivity(packageManager) == null) {
+                return null
+            }
             val camDir = File(cacheDir, "camera").apply { mkdirs() }
             val photoFile = File(camDir, "sheet_${System.currentTimeMillis()}.jpg")
             val photoUri = FileProvider.getUriForFile(
@@ -672,7 +796,7 @@ class MainActivity : AppCompatActivity() {
             )
             pendingCameraImageFile = photoFile
             pendingCameraImageUri = photoUri
-            Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            captureIntent.apply {
                 putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
                 clipData = ClipData.newRawUri("", photoUri)
                 addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -686,9 +810,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun exportDatasetZip(instrument: String) {
-        ioExecutor.execute {
+        submitIoTask {
             try {
-                val zipBytes = dataStore.buildDatasetZipBytes(instrument)
                 val filename = when (instrument.trim().lowercase(Locale.ROOT)) {
                     "ukulele" -> "ukulele_acoustic_dataset.zip"
                     "guitar" -> "guitar_acoustic_dataset.zip"
@@ -696,7 +819,7 @@ class MainActivity : AppCompatActivity() {
                     else -> "piano_acoustic_dataset.zip"
                 }
                 val outFile = File(File(cacheDir, "exports").apply { mkdirs() }, filename)
-                outFile.writeBytes(zipBytes)
+                dataStore.writeDatasetZipToFile(instrument, outFile)
                 shareExportedFile(outFile, "application/zip", R.string.export_share_title)
             } catch (e: Exception) {
                 runOnUiThread {
@@ -709,7 +832,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun exportManifestJsonFile(filename: String, jsonText: String) {
-        ioExecutor.execute {
+        submitIoTask {
             try {
                 val safeName = AndroidJsBridge.sanitizeExportFilename(filename)
                 val outFile = File(File(cacheDir, "exports").apply { mkdirs() }, safeName)
@@ -732,7 +855,7 @@ class MainActivity : AppCompatActivity() {
         val lessonIdFilter = uri.getQueryParameter("lessonId")?.takeIf { it.isNotBlank() }
         val partIdFilter = uri.getQueryParameter("partId")?.takeIf { it.isNotBlank() }
 
-        ioExecutor.execute {
+        submitIoTask {
             try {
                 val payload = dataStore.exportFeedback(
                     instrumentFilter = instrumentFilter,
@@ -782,9 +905,46 @@ class MainActivity : AppCompatActivity() {
                 }
                 startActivity(Intent.createChooser(shareIntent, getString(chooserTitleResId)))
             } catch (e: Exception) {
-                Toast.makeText(this, "Saved to ${file.name}", Toast.LENGTH_SHORT).show()
+                Log.w(TAG, "Unable to open share sheet: ${e.message}")
+                Toast.makeText(this, "Unable to open share sheet", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        isActivityStarted = true
+        cancelPendingWebViewPause()
+
+        if (pendingRendererRecreate) {
+            pendingRendererRecreate = false
+            recoverFromRendererGone()
+            return
+        }
+
+        if (isWebViewActive() && isWebViewPaused) {
+            webView.onResume()
+            isWebViewPaused = false
+        }
+        if (::audioRouteMonitor.isInitialized) {
+            audioRouteMonitor.ensureA2dpMediaMode()
+            audioRouteMonitor.start()
+        }
+        if (::midiBridge.isInitialized) {
+            midiBridge.start()
+        }
+        if (isWebViewActive() && hasStoppedOnce) {
+            webView.evaluateJavascript(
+                "window.__learnMusicOnAppResume && window.__learnMusicOnAppResume();",
+                null
+            )
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Lifecycle start/stop symmetry is managed in onStart()/onStop() so split-screen /
+        // multi-window sessions remain active when visible without window focus.
     }
 
     override fun onPause() {
@@ -797,34 +957,60 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        isActivityStarted = false
+        hasStoppedOnce = true
         if (::audioRouteMonitor.isInitialized) {
             audioRouteMonitor.stop()
         }
-        val awaitingSystemPrompt =
-            pendingWebPermissionRequest != null || pendingFilePathCallback != null
+        if (::midiBridge.isInitialized) {
+            midiBridge.stop()
+        }
+        val awaitingAudioPermission =
+            isAudioPermissionInFlight || pendingWebPermissionRequests.isNotEmpty()
         if (isWebViewActive()) {
-            if (!awaitingSystemPrompt) {
+            if (awaitingAudioPermission) {
+                pauseWebViewIfStillStopped()
+            } else {
+                cancelPendingWebViewPause()
+                val fallback = Runnable {
+                    pendingWebViewPauseRunnable = null
+                    pauseWebViewIfStillStopped()
+                }
+                pendingWebViewPauseRunnable = fallback
+                mainHandler.postDelayed(fallback, WEBVIEW_PAUSE_FALLBACK_MS)
                 webView.evaluateJavascript(
-                    "window.__learnMusicOnAppPause && window.__learnMusicOnAppPause();",
-                    null
-                )
+                    "window.__learnMusicOnAppPause && window.__learnMusicOnAppPause();"
+                ) {
+                    cancelPendingWebViewPause()
+                    pauseWebViewIfStillStopped()
+                }
             }
-            webView.onPause()
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (::audioRouteMonitor.isInitialized) {
-            audioRouteMonitor.ensureA2dpMediaMode()
-            audioRouteMonitor.start()
+    private fun detachAndDestroyWebView(target: WebView, stopLoadingFirst: Boolean = true) {
+        try {
+            if (stopLoadingFirst) {
+                target.stopLoading()
+            }
+            target.removeJavascriptInterface("LearnMusicAndroid")
+            target.webChromeClient = null
+            target.setDownloadListener(null)
+            target.webViewClient = WebViewClient()
+        } catch (e: Exception) {
+            Log.w(TAG, "WebView detach warning: ${e.message}")
         }
-        if (isWebViewActive()) {
-            webView.onResume()
+        try {
+            (target.parent as? ViewGroup)?.removeView(target)
+            target.destroy()
+        } catch (e: Exception) {
+            Log.w(TAG, "WebView destroy cleanup warning: ${e.message}")
         }
     }
 
     override fun onDestroy() {
+        cancelPendingWebViewPause()
+
         for (dialog in activeDialogs.toList()) {
             try {
                 dialog.dismiss()
@@ -832,43 +1018,157 @@ class MainActivity : AppCompatActivity() {
             }
         }
         activeDialogs.clear()
+        micSettingsDialog = null
 
-        try {
-            pendingWebPermissionRequest?.deny()
-        } catch (_: Exception) {
-        }
-        pendingWebPermissionRequest = null
+        val pendingReqs = pendingWebPermissionRequests.toList()
+        pendingWebPermissionRequests.clear()
+        isAudioPermissionInFlight = false
+        pendingReqs.forEach { denyPermissionQuietly(it) }
+
         pendingFilePathCallback?.onReceiveValue(null)
         pendingFilePathCallback = null
+        deleteFileQuietly(pendingCameraImageFile)
         pendingCameraImageUri = null
         pendingCameraImageFile = null
 
-        if (::audioRouteMonitor.isInitialized) audioRouteMonitor.stop()
-        if (::midiBridge.isInitialized) midiBridge.stop()
-        if (::localServer.isInitialized) localServer.stop()
-        ioExecutor.shutdownNow()
-
+        // Detach and destroy WebView FIRST so JS bridge/download/client callbacks cannot fire
+        // against stopped native bridges, loopback server, or shut-down executors.
         if (::webView.isInitialized && !isWebViewDestroyed) {
             isWebViewDestroyed = true
-            try {
-                webView.stopLoading()
-                webView.removeJavascriptInterface("LearnMusicAndroid")
-                webView.webChromeClient = null
-                webView.setDownloadListener(null)
-                (webView.parent as? ViewGroup)?.removeView(webView)
-                webView.destroy()
-            } catch (e: Exception) {
-                Log.w(TAG, "WebView destroy cleanup warning: ${e.message}")
-            }
+            detachAndDestroyWebView(webView, stopLoadingFirst = true)
         }
+
+        if (::audioRouteMonitor.isInitialized) audioRouteMonitor.stop()
+        if (::midiBridge.isInitialized) midiBridge.stop()
+        if (::localServer.isInitialized) {
+            val keepAliveForRecreate = isRecreatingForRenderer || isChangingConfigurations
+            releaseSharedServer(localServer, keepAliveForRecreate = keepAliveForRecreate)
+        }
+        ioExecutor.shutdownNow()
         super.onDestroy()
     }
 
     companion object {
         private const val TAG = "LearnMusicMain"
+        private const val PREFS_NAME = "learn_music_prefs"
+        private const val PREF_KEY_REQUESTED_RECORD_AUDIO = "requested_record_audio"
         private const val RENDER_CRASH_LOOP_WINDOW_MS = 5_000L
+        private const val WEBVIEW_PAUSE_FALLBACK_MS = 150L
+        private const val STALE_CAMERA_CACHE_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+        private const val SERVER_RECREATE_HANDOFF_MS = 5_000L
 
         @Volatile
-        private var lastRenderCrashRecoveryMs: Long = 0L
+        private var lastRenderCrashRecoveryMs: Long = Long.MIN_VALUE
+
+        private data class SharedServerHandle(
+            val dataStore: AppDataStore,
+            val server: LocalAppServer
+        )
+
+        private val serverLock = Any()
+        private var sharedHandle: SharedServerHandle? = null
+        private var sharedServerOwnerCount: Int = 0
+        private var pendingDeferredServerStop: Runnable? = null
+        private val processMainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+        private fun acquireSharedServer(appContext: Context): SharedServerHandle {
+            synchronized(serverLock) {
+                pendingDeferredServerStop?.let {
+                    processMainHandler.removeCallbacks(it)
+                    pendingDeferredServerStop = null
+                }
+                val existing = sharedHandle
+                if (existing != null && existing.server.port > 0) {
+                    sharedServerOwnerCount++
+                    return existing
+                }
+                if (existing != null) {
+                    try {
+                        existing.server.stop()
+                    } catch (_: Exception) {
+                    }
+                    sharedHandle = null
+                }
+                val appAssets = appContext.assets
+                val store = AppDataStore(
+                    baseDir = appContext.filesDir,
+                    assetReader = { relPath ->
+                        try {
+                            appAssets.open("www/$relPath")
+                        } catch (_: Exception) {
+                            null
+                        }
+                    },
+                    assetLister = { relDir ->
+                        try {
+                            appAssets.list("www/$relDir")?.toList().orEmpty()
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    },
+                    staticAssetSizeReader = LocalAppServer.assetManagerSizeReader(appAssets)
+                )
+                val server = LocalAppServer(
+                    dataStore = store,
+                    staticAssetReader = { relPath ->
+                        try {
+                            appAssets.open("www/$relPath").use { it.readBytes() }
+                        } catch (_: Exception) {
+                            null
+                        }
+                    },
+                    preferredPort = 18080,
+                    staticAssetStreamOpener = LocalAppServer.assetManagerStreamOpener(appAssets)
+                )
+                server.start()
+                val handle = SharedServerHandle(store, server)
+                sharedHandle = handle
+                sharedServerOwnerCount = 1
+                return handle
+            }
+        }
+
+        private fun releaseSharedServer(server: LocalAppServer, keepAliveForRecreate: Boolean) {
+            synchronized(serverLock) {
+                val current = sharedHandle
+                if (current == null || current.server !== server) {
+                    return
+                }
+                sharedServerOwnerCount = (sharedServerOwnerCount - 1).coerceAtLeast(0)
+                if (sharedServerOwnerCount == 0) {
+                    if (keepAliveForRecreate) {
+                        pendingDeferredServerStop?.let { processMainHandler.removeCallbacks(it) }
+                        val stopRunnable = Runnable {
+                            synchronized(serverLock) {
+                                pendingDeferredServerStop = null
+                                val latest = sharedHandle
+                                if (latest != null &&
+                                    latest.server === server &&
+                                    sharedServerOwnerCount == 0
+                                ) {
+                                    sharedHandle = null
+                                    try {
+                                        latest.server.stop()
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            }
+                        }
+                        pendingDeferredServerStop = stopRunnable
+                        processMainHandler.postDelayed(stopRunnable, SERVER_RECREATE_HANDOFF_MS)
+                    } else {
+                        pendingDeferredServerStop?.let {
+                            processMainHandler.removeCallbacks(it)
+                            pendingDeferredServerStop = null
+                        }
+                        sharedHandle = null
+                        try {
+                            current.server.stop()
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            }
+        }
     }
 }

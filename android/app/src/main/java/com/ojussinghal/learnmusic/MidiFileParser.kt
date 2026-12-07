@@ -16,8 +16,11 @@ object MidiFileParser {
         val pitch: Int,
         val tick: Long,
         val durationTicks: Long,
-        val track: Int
+        val track: Int,
+        val channel: Int
     )
+
+    private class VlqCursor(var pos: Int)
 
     private val MAJOR_KEY_MAP = mapOf(
         -7 to "Cb", -6 to "Gb", -5 to "Db", -4 to "Ab", -3 to "Eb", -2 to "Bb", -1 to "F",
@@ -34,6 +37,19 @@ object MidiFileParser {
         while (p < 36) p += 12
         while (p > 96) p -= 12
         return p
+    }
+
+    private fun readVlq(data: ByteArray, cursor: VlqCursor): Long {
+        var value = 0L
+        var count = 0
+        while (cursor.pos < data.size && count < 4) {
+            val b = data[cursor.pos++].toInt() and 0xFF
+            value = (value shl 7) or (b and 0x7F).toLong()
+            count++
+            if ((b and 0x80) == 0) return value
+        }
+        if (count == 4) return -2L // Malformed >4-byte VLQ (4th byte still has continuation bit 0x80 set)
+        return -1L // Truncated at end of track
     }
 
     fun parse(midiBytes: ByteArray): JSONObject {
@@ -61,12 +77,27 @@ object MidiFileParser {
                 return JSONObject().put("error", "Truncated MIDI header extension")
             }
 
-            val ticksPerBeat = if ((division and 0x8000) == 0) max(1, division) else 480
+            val isSmpte = (division and 0x8000) != 0
+            val smpteTicksPerSec: Double
+            val ticksPerBeat: Int
+            if (isSmpte) {
+                val rawFpsByte = (division ushr 8) and 0xFF
+                val signedFps = if (rawFpsByte >= 128) rawFpsByte - 256 else rawFpsByte
+                val negFrames = max(1, -signedFps)
+                val smpteFps = if (negFrames == 29) 29.97 else negFrames.toDouble()
+                val ticksPerFrame = max(1, division and 0xFF)
+                smpteTicksPerSec = smpteFps * ticksPerFrame.toDouble()
+                ticksPerBeat = max(1, round(smpteTicksPerSec * 0.5).toInt())
+            } else {
+                smpteTicksPerSec = 0.0
+                ticksPerBeat = max(1, division)
+            }
+            val minDurTicks = max(1L, (ticksPerBeat / 8).toLong())
+
             val allNotes = mutableListOf<RawMidiNote>()
-            var tempo = 500000 // default 120 BPM
-            var beatsPerMeasure = 4
-            var beatType = 4
-            var keySignature = "C"
+            val tempoByTick = LinkedHashMap<Long, Int>()
+            val timeSigByTick = LinkedHashMap<Long, Pair<Int, Int>>()
+            val keySigByTick = LinkedHashMap<Long, String>()
             var songTitle = "Imported MIDI Song"
 
             var parsedTracks = 0
@@ -92,29 +123,26 @@ object MidiFileParser {
 
                 val trackIdx = parsedTracks++
                 val trackData = readBytes(stream, chunkLen.toInt())
-                var pos = 0
+                val cursor = VlqCursor(0)
                 var currentTick = 0L
                 var runningStatus = 0
-                val activeNotes = HashMap<Int, Long>() // ((channel shl 8) or noteNum) -> startTick
+                val activeNotes = LinkedHashMap<Int, Long>() // ((channel shl 8) or noteNum) -> startTick
 
-                while (pos < trackData.size) {
-                    var delta = 0L
-                    var vlqBytes = 0
-                    while (pos < trackData.size && vlqBytes < 4) {
-                        val b = trackData[pos++].toInt() and 0xFF
-                        delta = (delta shl 7) or (b and 0x7F).toLong()
-                        vlqBytes++
-                        if ((b and 0x80) == 0) break
+                while (cursor.pos < trackData.size) {
+                    val delta = readVlq(trackData, cursor)
+                    if (delta == -2L) {
+                        return JSONObject().put("error", "Malformed MIDI variable-length quantity (>4 bytes)")
                     }
+                    if (delta < 0L) break
                     currentTick += delta
-                    if (pos >= trackData.size) break
+                    if (cursor.pos >= trackData.size) break
 
-                    val firstByte = trackData[pos].toInt() and 0xFF
+                    val firstByte = trackData[cursor.pos].toInt() and 0xFF
                     val status = if (firstByte >= 0x80) {
-                        pos++
+                        cursor.pos++
                         if (firstByte < 0xF0) {
                             runningStatus = firstByte
-                        } else if (firstByte <= 0xF7) {
+                        } else if (firstByte <= 0xF7 || firstByte == 0xFF) {
                             runningStatus = 0
                         }
                         firstByte
@@ -124,19 +152,21 @@ object MidiFileParser {
                     if (status < 0x80) break
 
                     if (status == 0xFF) {
-                        if (pos >= trackData.size) break
-                        val metaType = trackData[pos++].toInt() and 0xFF
-                        var mLen = 0L
-                        var mVlqBytes = 0
-                        while (pos < trackData.size && mVlqBytes < 4) {
-                            val b = trackData[pos++].toInt() and 0xFF
-                            mLen = (mLen shl 7) or (b and 0x7F).toLong()
-                            mVlqBytes++
-                            if ((b and 0x80) == 0) break
+                        if (cursor.pos >= trackData.size) break
+                        val metaType = trackData[cursor.pos++].toInt() and 0xFF
+                        val mLen = readVlq(trackData, cursor)
+                        if (mLen == -2L) {
+                            return JSONObject().put("error", "Malformed MIDI meta VLQ (>4 bytes)")
                         }
-                        val endPos = (pos.toLong() + mLen).coerceAtMost(trackData.size.toLong()).toInt()
-                        val mData = trackData.copyOfRange(pos, endPos)
-                        pos = endPos
+                        if (mLen < 0L) break
+                        val endPos = (cursor.pos.toLong() + mLen).coerceAtMost(trackData.size.toLong()).toInt()
+                        val mData = trackData.copyOfRange(cursor.pos, endPos)
+                        cursor.pos = endPos
+
+                        if (metaType == 0x2F) {
+                            // End of Track: stop immediately so trailing garbage bytes are ignored
+                            break
+                        }
 
                         when {
                             metaType == 0x51 && mData.size == 3 -> {
@@ -144,15 +174,14 @@ object MidiFileParser {
                                     ((mData[1].toInt() and 0xFF) shl 8) or
                                     (mData[2].toInt() and 0xFF)
                                 if (parsedTempo > 0) {
-                                    tempo = parsedTempo
+                                    tempoByTick[currentTick] = parsedTempo
                                 }
                             }
                             metaType == 0x58 && mData.size >= 2 -> {
                                 val num = mData[0].toInt() and 0xFF
                                 val denPow = (mData[1].toInt() and 0xFF).coerceIn(0, 6)
                                 if (num > 0) {
-                                    beatsPerMeasure = num
-                                    beatType = 1 shl denPow
+                                    timeSigByTick[currentTick] = num to (1 shl denPow)
                                 }
                             }
                             metaType == 0x59 && mData.size >= 2 -> {
@@ -160,7 +189,7 @@ object MidiFileParser {
                                 val sf = if (rawSf > 127) rawSf - 256 else rawSf
                                 val mi = mData[1].toInt() and 0xFF
                                 val kMap = if (mi == 1) MINOR_KEY_MAP else MAJOR_KEY_MAP
-                                kMap[sf]?.let { keySignature = it }
+                                kMap[sf]?.let { keySigByTick[currentTick] = it }
                             }
                             metaType == 0x03 -> {
                                 val txt = mData.toString(Charsets.UTF_8).trim()
@@ -170,65 +199,112 @@ object MidiFileParser {
                             }
                         }
                     } else if (status == 0xF0 || status == 0xF7) {
-                        var sLen = 0L
-                        var sVlqBytes = 0
-                        while (pos < trackData.size && sVlqBytes < 4) {
-                            val b = trackData[pos++].toInt() and 0xFF
-                            sLen = (sLen shl 7) or (b and 0x7F).toLong()
-                            sVlqBytes++
-                            if ((b and 0x80) == 0) break
+                        val sLen = readVlq(trackData, cursor)
+                        if (sLen == -2L) {
+                            return JSONObject().put("error", "Malformed MIDI SysEx VLQ (>4 bytes)")
                         }
-                        pos = (pos.toLong() + sLen).coerceAtMost(trackData.size.toLong()).toInt()
+                        if (sLen < 0L) break
+                        cursor.pos = (cursor.pos.toLong() + sLen).coerceAtMost(trackData.size.toLong()).toInt()
                     } else if (status == 0xF2) {
                         // Song Position Pointer (2 data bytes)
-                        pos = (pos + 2).coerceAtMost(trackData.size)
+                        cursor.pos = (cursor.pos + 2).coerceAtMost(trackData.size)
                     } else if (status == 0xF1 || status == 0xF3) {
                         // MTC Quarter Frame / Song Select (1 data byte)
-                        pos = (pos + 1).coerceAtMost(trackData.size)
+                        cursor.pos = (cursor.pos + 1).coerceAtMost(trackData.size)
                     } else if (status in 0xF4..0xF6 || status in 0xF8..0xFE) {
                         // Tune Request / Undefined System Common / System Real-Time (0 data bytes)
                     } else {
                         val channel = status and 0x0F
                         when (status and 0xF0) {
                             0x90 -> {
-                                if (pos + 1 >= trackData.size) break
-                                val noteNum = trackData[pos++].toInt() and 0xFF
-                                val vel = trackData[pos++].toInt() and 0xFF
+                                if (cursor.pos + 1 >= trackData.size) break
+                                val noteNum = trackData[cursor.pos++].toInt() and 0xFF
+                                val vel = trackData[cursor.pos++].toInt() and 0xFF
                                 val noteKey = (channel shl 8) or noteNum
                                 if (vel > 0) {
+                                    // Close any already-active overlapping same-pitch note instead of dropping it
+                                    activeNotes.remove(noteKey)?.let { prevStart ->
+                                        val dur = max(currentTick - prevStart, minDurTicks)
+                                        allNotes.add(RawMidiNote(noteNum, prevStart, dur, trackIdx, channel))
+                                    }
                                     activeNotes[noteKey] = currentTick
                                 } else {
                                     activeNotes.remove(noteKey)?.let { startTick ->
-                                        val dur = max(currentTick - startTick, (ticksPerBeat / 8).toLong())
-                                        allNotes.add(RawMidiNote(noteNum, startTick, dur, trackIdx))
+                                        val dur = max(currentTick - startTick, minDurTicks)
+                                        allNotes.add(RawMidiNote(noteNum, startTick, dur, trackIdx, channel))
                                     }
                                 }
                             }
                             0x80 -> {
-                                if (pos + 1 >= trackData.size) break
-                                val noteNum = trackData[pos++].toInt() and 0xFF
-                                pos++ // release vel
+                                if (cursor.pos + 1 >= trackData.size) break
+                                val noteNum = trackData[cursor.pos++].toInt() and 0xFF
+                                cursor.pos++ // release vel
                                 val noteKey = (channel shl 8) or noteNum
                                 activeNotes.remove(noteKey)?.let { startTick ->
-                                    val dur = max(currentTick - startTick, (ticksPerBeat / 8).toLong())
-                                    allNotes.add(RawMidiNote(noteNum, startTick, dur, trackIdx))
+                                    val dur = max(currentTick - startTick, minDurTicks)
+                                    allNotes.add(RawMidiNote(noteNum, startTick, dur, trackIdx, channel))
                                 }
                             }
-                            0xA0, 0xB0, 0xE0 -> pos = (pos + 2).coerceAtMost(trackData.size)
-                            0xC0, 0xD0 -> pos = (pos + 1).coerceAtMost(trackData.size)
+                            0xA0, 0xB0, 0xE0 -> cursor.pos = (cursor.pos + 2).coerceAtMost(trackData.size)
+                            0xC0, 0xD0 -> cursor.pos = (cursor.pos + 1).coerceAtMost(trackData.size)
                         }
                     }
                 }
+
+                // Flush any unclosed notes still active at End-of-Track / EOF
+                for ((noteKey, startTick) in activeNotes) {
+                    val ch = (noteKey ushr 8) and 0x0F
+                    val pitch = noteKey and 0xFF
+                    val dur = max(currentTick - startTick, minDurTicks)
+                    allNotes.add(RawMidiNote(pitch, startTick, dur, trackIdx, ch))
+                }
+                activeNotes.clear()
             }
 
-            val safeTempo = max(1, tempo)
-            val quarterBpm = 60_000_000.0 / safeTempo
-            val effectiveBpm = round((quarterBpm * (beatType / 4.0)) * 10000.0) / 10000.0
-            val secPerTick = (safeTempo / 1_000_000.0) / ticksPerBeat
-            val ordered = allNotes.sortedWith(compareBy<RawMidiNote> { it.tick }.thenBy { it.pitch })
+            // Build sorted piecewise tempo map (always starting at tick 0 with default 500,000 us = 120 BPM)
+            val sortedTempos = tempoByTick.entries.sortedBy { it.key }.map { it.key to max(1, it.value) }
+            val tempoMap = mutableListOf<Pair<Long, Int>>()
+            if (sortedTempos.isEmpty() || sortedTempos[0].first > 0L) {
+                tempoMap.add(0L to 500_000)
+            }
+            tempoMap.addAll(sortedTempos)
+
+            val initialTempo = tempoMap[0].second
+            val initialTimeSig = timeSigByTick.entries.minByOrNull { it.key }?.value ?: (4 to 4)
+            val beatsPerMeasure = initialTimeSig.first
+            val beatType = initialTimeSig.second
+            val keySignature = keySigByTick.entries.minByOrNull { it.key }?.value ?: "C"
+
+            fun tickToSeconds(targetTick: Long): Double {
+                if (targetTick <= 0L) return 0.0
+                if (isSmpte) return targetTick.toDouble() / smpteTicksPerSec
+                var secs = 0.0
+                var prevTick = 0L
+                var curTempoUs = tempoMap[0].second
+                for (i in 1 until tempoMap.size) {
+                    val (evTick, evTempo) = tempoMap[i]
+                    if (evTick >= targetTick) break
+                    secs += ((evTick - prevTick).toDouble() * curTempoUs) / (1_000_000.0 * ticksPerBeat)
+                    prevTick = evTick
+                    curTempoUs = evTempo
+                }
+                secs += ((targetTick - prevTick).toDouble() * curTempoUs) / (1_000_000.0 * ticksPerBeat)
+                return secs
+            }
+
+            val quarterBpm = 60_000_000.0 / max(1, initialTempo)
+            val rawEffectiveBpm = round((quarterBpm * (beatType / 4.0)) * 10000.0) / 10000.0
+            val effectiveBpm = rawEffectiveBpm.coerceIn(25.0, 220.0)
+
+            // Exclude GM Drum Channel 10 (channel == 9) unless the MIDI contains ONLY channel 9 notes
+            val melodicNotes = allNotes.filter { it.channel != 9 }
+            val selectedNotes = if (melodicNotes.isNotEmpty()) melodicNotes else allNotes
+
+            val ordered = selectedNotes.sortedWith(compareBy<RawMidiNote> { it.tick }.thenBy { it.pitch })
             val ticksPerMeasure = max(1L, round(ticksPerBeat * beatsPerMeasure * (4.0 / beatType)).toLong())
             val firstTick = ordered.firstOrNull()?.tick ?: 0L
             val baseTick = (firstTick / ticksPerMeasure) * ticksPerMeasure
+            val baseSec = tickToSeconds(baseTick)
             val sixteenthTicks = max(1.0, ticksPerBeat / 4.0)
 
             val trackMeans = ordered.groupBy { it.track }.mapValues { (_, list) ->
@@ -241,8 +317,10 @@ object MidiFileParser {
 
             val notesArray = JSONArray()
             for (n in ordered) {
-                val timeSec = round(((n.tick - baseTick) * secPerTick) * 10000.0) / 10000.0
-                val rawDurSec = n.durationTicks * secPerTick
+                val startSec = tickToSeconds(n.tick)
+                val endSec = tickToSeconds(n.tick + n.durationTicks)
+                val timeSec = round(max(0.0, startSec - baseSec) * 10000.0) / 10000.0
+                val rawDurSec = max(0.0, endSec - startSec)
                 val quantizedNearest = round(n.durationTicks / sixteenthTicks) * sixteenthTicks
                 val isQuantized = abs(n.durationTicks - quantizedNearest) <= 2.0
                 val artDur = if (isQuantized) max(0.15, rawDurSec - 0.025) else max(0.15, rawDurSec)

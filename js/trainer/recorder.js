@@ -51,73 +51,99 @@ export class AudioDatasetRecorder {
      */
     async ensureMicrophone(existingStream = null) {
         const sessionId = ++this._micSessionId;
+        this.lastError = null;
 
-        if (!this.ctx) {
-            const AudioContext = window.AudioContext || window.webkitAudioContext;
-            this.ctx = new AudioContext();
-        }
-        if (this.ctx.state === "suspended") {
-            await this.ctx.resume();
-        }
-        if (sessionId !== this._micSessionId) {
-            return false;
-        }
-        this.sampleRate = this.ctx.sampleRate;
-
-        // Keep Android Bluetooth earbuds in 48 kHz A2DP stereo mode on every mic open
-        // (Chromium skips onPermissionRequest on repeat opens after the first grant)
         try {
-            if (typeof window !== "undefined") {
-                window.LearnMusicAndroid?.ensureA2dpMediaMode?.();
+            if (!this.ctx) {
+                const g = typeof window !== "undefined" ? window : globalThis;
+                const AudioCtx = g.AudioContext || g.webkitAudioContext || globalThis.AudioContext || globalThis.webkitAudioContext;
+                if (!AudioCtx) {
+                    throw new Error("Web Audio API AudioContext is unavailable");
+                }
+                this.ctx = new AudioCtx();
             }
-        } catch (_err) {}
+            if (this.ctx.state === "suspended" && typeof this.ctx.resume === "function") {
+                await this.ctx.resume();
+            }
+            if (sessionId !== this._micSessionId) {
+                return false;
+            }
+            this.sampleRate = this.ctx.sampleRate;
 
-        if (existingStream) {
-            if (this.stream !== existingStream) {
+            // Keep Android Bluetooth earbuds in 48 kHz A2DP stereo mode on every mic open
+            // (Chromium skips onPermissionRequest on repeat opens after the first grant)
+            try {
+                if (typeof window !== "undefined") {
+                    window.LearnMusicAndroid?.ensureA2dpMediaMode?.();
+                }
+            } catch (_err) {}
+
+            if (existingStream) {
+                if (this.stream !== existingStream) {
+                    if (this.source) {
+                        try { this.source.disconnect(); } catch (_err) {}
+                        this.source = null;
+                    }
+                    this.stream = existingStream;
+                }
+            } else if (!this.stream || !this.stream.active) {
                 if (this.source) {
                     try { this.source.disconnect(); } catch (_err) {}
                     this.source = null;
                 }
-                this.stream = existingStream;
+                if (
+                    typeof navigator === "undefined" ||
+                    !navigator ||
+                    !navigator.mediaDevices ||
+                    typeof navigator.mediaDevices.getUserMedia !== "function"
+                ) {
+                    throw new Error("Microphone getUserMedia API is unavailable");
+                }
+                const acquiredStream = await navigator.mediaDevices.getUserMedia({
+                    audio: {
+                        echoCancellation: false,
+                        noiseSuppression: false,
+                        autoGainControl: false,
+                        latency: 0
+                    }
+                });
+                if (sessionId !== this._micSessionId) {
+                    if (acquiredStream && typeof acquiredStream.getTracks === "function") {
+                        acquiredStream.getTracks().forEach((track) => {
+                            try { track.stop(); } catch (_err) {}
+                        });
+                    }
+                    return false;
+                }
+                this.stream = acquiredStream;
+
+                // Re-check A2DP media mode after opening mic stream on Android
+                try {
+                    if (typeof window !== "undefined") {
+                        window.LearnMusicAndroid?.ensureA2dpMediaMode?.();
+                    }
+                } catch (_err) {}
             }
-        } else if (!this.stream || !this.stream.active) {
-            if (this.source) {
+
+            if (sessionId !== this._micSessionId) {
+                return false;
+            }
+
+            if (this.source && this.source.context && this.source.context !== this.ctx) {
                 try { this.source.disconnect(); } catch (_err) {}
                 this.source = null;
             }
-            const acquiredStream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    echoCancellation: false,
-                    noiseSuppression: false,
-                    autoGainControl: false,
-                    latency: 0
-                }
-            });
-            if (sessionId !== this._micSessionId) {
-                if (acquiredStream && typeof acquiredStream.getTracks === "function") {
-                    acquiredStream.getTracks().forEach((track) => {
-                        try { track.stop(); } catch (_err) {}
-                    });
-                }
-                return false;
-            }
-            this.stream = acquiredStream;
-        }
 
-        if (sessionId !== this._micSessionId) {
+            if (!this.source && this.stream) {
+                this.source = this.ctx.createMediaStreamSource(this.stream);
+            }
+
+            return Boolean(this.stream && this.source);
+        } catch (err) {
+            this.lastError = err;
+            console.warn("AudioDatasetRecorder microphone access failed:", err);
             return false;
         }
-
-        if (this.source && this.source.context && this.source.context !== this.ctx) {
-            try { this.source.disconnect(); } catch (_err) {}
-            this.source = null;
-        }
-
-        if (!this.source && this.stream) {
-            this.source = this.ctx.createMediaStreamSource(this.stream);
-        }
-
-        return Boolean(this.stream && this.source);
     }
 
     /**

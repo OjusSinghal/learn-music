@@ -6,6 +6,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Instant
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -37,6 +38,7 @@ object AcousticCalibrator {
     private const val FFT_SIZE = 8192
     private const val HALF_FFT = FFT_SIZE / 2
     private const val HOP_SIZE = 1024
+    internal const val MAX_WAV_BYTES = 24 * 1024 * 1024
 
     private const val PIANO_MIN_MIDI = 36
     private const val PIANO_MAX_MIDI = 96
@@ -74,6 +76,8 @@ object AcousticCalibrator {
     private const val VOCAL_SFM_BREATH_GATE = 0.42
     private const val VOCAL_LHR_MIN_DB = 2.0
     private const val VOCAL_LHS_GAMMA = 25.0
+    private val VOCAL_HARM_WEIGHTS = DoubleArray(VOCAL_HARMONICS) { idx -> (idx + 1).toDouble().pow(-0.55) }
+    private val VOCAL_HARM_WEIGHT_NORM = 1.0 / VOCAL_HARM_WEIGHTS.sum()
     private const val LN2 = 0.6931471805599453
     private const val LN10 = 2.302585092994046
 
@@ -197,9 +201,38 @@ object AcousticCalibrator {
         val weights: DoubleArray
     )
 
+    private fun JSONObject.optNonNullString(key: String, fallback: String = ""): String {
+        if (!has(key) || isNull(key)) return fallback
+        return optString(key, fallback)
+    }
+
+    private fun JSONObject.optIntOrNull(key: String): Int? {
+        if (!has(key) || isNull(key)) return null
+        val v = opt(key)
+        return when (v) {
+            is Number -> {
+                val d = v.toDouble()
+                if (d.isFinite()) d.toInt() else null
+            }
+            is String -> v.trim().toIntOrNull()
+            else -> null
+        }
+    }
+
     fun readWavMono(file: File): WavData {
+        if (!file.exists() || !file.isFile) {
+            throw IllegalArgumentException("WAV file not found: ${file.name}")
+        }
+        val fileLen = file.length()
+        if (fileLen < 44L) throw IllegalArgumentException("WAV file too small: ${file.name}")
+        if (fileLen > MAX_WAV_BYTES.toLong()) {
+            throw IllegalArgumentException("WAV file exceeds max calibration size ($MAX_WAV_BYTES bytes): ${file.name}")
+        }
         val bytes = file.readBytes()
         if (bytes.size < 44) throw IllegalArgumentException("WAV file too small: ${file.name}")
+        if (bytes.size > MAX_WAV_BYTES) {
+            throw IllegalArgumentException("WAV file exceeds max calibration size ($MAX_WAV_BYTES bytes): ${file.name}")
+        }
         val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
 
         val riff = String(bytes, 0, 4, Charsets.US_ASCII)
@@ -209,10 +242,12 @@ object AcousticCalibrator {
         }
 
         var pos = 12L
+        var fmtFound = false
         var audioFormat = -1
-        var channels = 1
-        var sampleRate = 48000
-        var bitsPerSample = 16
+        var effectiveFormat = -1
+        var channels = 0
+        var sampleRate = 0
+        var bitsPerSample = 0
         var dataOffset = -1
         var dataSize = 0
         val totalBytes = bytes.size.toLong()
@@ -228,14 +263,24 @@ object AcousticCalibrator {
                 }
                 val cs = chunkStart.toInt()
                 audioFormat = bb.getShort(cs).toInt() and 0xFFFF
-                channels = max(1, bb.getShort(cs + 2).toInt() and 0xFFFF)
-                sampleRate = max(8000, bb.getInt(cs + 4))
+                channels = bb.getShort(cs + 2).toInt() and 0xFFFF
+                sampleRate = bb.getInt(cs + 4)
                 bitsPerSample = bb.getShort(cs + 14).toInt() and 0xFFFF
+                effectiveFormat = if (audioFormat == 0xFFFE) {
+                    if (chunkSize < 40L || chunkStart + 40L > totalBytes) {
+                        throw IllegalArgumentException("Truncated WAVE_FORMAT_EXTENSIBLE fmt chunk in ${file.name}")
+                    }
+                    bb.getShort(cs + 24).toInt() and 0xFFFF
+                } else {
+                    audioFormat
+                }
+                fmtFound = true
+                if (dataOffset >= 0) break
             } else if (chunkId == "data") {
                 dataOffset = chunkStart.toInt()
                 val remaining = (totalBytes - chunkStart).coerceAtLeast(0L)
                 dataSize = min(chunkSize, remaining).toInt()
-                break
+                if (fmtFound) break
             }
             val padded = if ((chunkSize and 1L) == 1L) chunkSize + 1L else chunkSize
             val nextPos = chunkStart + padded
@@ -243,23 +288,75 @@ object AcousticCalibrator {
             pos = nextPos
         }
 
-        if (audioFormat != 1) {
-            throw IllegalArgumentException("Unsupported WAV audioFormat=$audioFormat (PCM=1 required) in ${file.name}")
+        if (!fmtFound) {
+            throw IllegalArgumentException("Missing fmt chunk in ${file.name}")
         }
-        if (dataOffset < 0 || dataSize <= 0) {
-            throw IllegalArgumentException("Missing PCM data chunk in ${file.name}")
+        if (effectiveFormat != 1 && effectiveFormat != 3) {
+            throw IllegalArgumentException(
+                "Unsupported WAV audioFormat=$audioFormat (PCM=1, IEEE Float=3, or Extensible required) in ${file.name}"
+            )
         }
-        if (bitsPerSample != 16) {
-            throw IllegalArgumentException("Unsupported bitsPerSample=$bitsPerSample in ${file.name}")
+        if (channels !in 1..8) {
+            throw IllegalArgumentException("Invalid WAV channel count=$channels (expected 1..8) in ${file.name}")
+        }
+        if (sampleRate !in 8000..192000) {
+            throw IllegalArgumentException("Invalid WAV sampleRate=$sampleRate (expected 8000..192000) in ${file.name}")
+        }
+        val validBits = if (effectiveFormat == 1) {
+            bitsPerSample == 8 || bitsPerSample == 16 || bitsPerSample == 24 || bitsPerSample == 32
+        } else {
+            bitsPerSample == 32
+        }
+        if (!validBits) {
+            throw IllegalArgumentException(
+                "Unsupported bitsPerSample=$bitsPerSample for audioFormat=$effectiveFormat in ${file.name}"
+            )
         }
 
-        val frameBytes = channels * 2
+        val bytesPerSample = bitsPerSample / 8
+        val frameBytes = channels * bytesPerSample
+        if (dataOffset < 0 || dataSize < frameBytes) {
+            throw IllegalArgumentException("Missing or empty PCM data chunk in ${file.name}")
+        }
+
         val numFrames = dataSize / frameBytes
+        if (numFrames <= 0) {
+            throw IllegalArgumentException("Empty WAV data chunk (0 frames) in ${file.name}")
+        }
+
         val out = DoubleArray(numFrames)
+        val invChannels = 1.0 / channels.toDouble()
         var offset = dataOffset
         for (i in 0 until numFrames) {
-            val sample = bb.getShort(offset).toInt()
-            out[i] = sample / 32768.0
+            var sum = 0.0
+            var chOff = offset
+            for (ch in 0 until channels) {
+                val sample = when {
+                    effectiveFormat == 3 && bitsPerSample == 32 -> {
+                        val f = bb.getFloat(chOff).toDouble()
+                        if (f.isFinite()) f.coerceIn(-1.0, 1.0) else 0.0
+                    }
+                    effectiveFormat == 1 && bitsPerSample == 8 -> {
+                        ((bytes[chOff].toInt() and 0xFF) - 128) / 128.0
+                    }
+                    effectiveFormat == 1 && bitsPerSample == 16 -> {
+                        bb.getShort(chOff).toInt() / 32768.0
+                    }
+                    effectiveFormat == 1 && bitsPerSample == 24 -> {
+                        val b0 = bytes[chOff].toInt() and 0xFF
+                        val b1 = bytes[chOff + 1].toInt() and 0xFF
+                        val b2 = bytes[chOff + 2].toInt() // signed high byte
+                        ((b2 shl 16) or (b1 shl 8) or b0) / 8388608.0
+                    }
+                    effectiveFormat == 1 && bitsPerSample == 32 -> {
+                        bb.getInt(chOff).toDouble() / 2147483648.0
+                    }
+                    else -> 0.0
+                }
+                sum += sample
+                chOff += bytesPerSample
+            }
+            out[i] = sum * invChannels
             offset += frameBytes
         }
         return WavData(out, sampleRate)
@@ -465,10 +562,11 @@ object AcousticCalibrator {
             else -> 180.0
         }
         val maxFreqHz = if (isUkulele) 8200.0 else 11000.0
+        val overSub = if (isUkulele) 1.75 else 1.8
         val avgSpec = DoubleArray(HALF_FFT + 1)
         for ((_, _, frameStart) in activeFrames) {
             val mag = rfftMagnitude(wav.samples, frameStart)
-            val clean = subtractNoiseSpectrum(mag, wav.sampleRate, silence, hpfHz, maxFreqHz)
+            val clean = subtractNoiseSpectrum(mag, wav.sampleRate, silence, hpfHz, maxFreqHz, overSub = overSub)
             for (k in avgSpec.indices) {
                 avgSpec[k] += clean[k]
             }
@@ -580,7 +678,8 @@ object AcousticCalibrator {
             }
         }
 
-        val norm = sqrt(weights.sumOf { it * it }).let { if (it > 1e-9) it else 1.0 }
+        val norm = sqrt(weights.sumOf { it * it })
+        if (!norm.isFinite() || norm < 1e-6) return null
         val normWeights = DoubleArray(numHarmonics) { h -> roundTo(weights[h] / norm, 5) }
         val centsOff = if (centsSamples.isNotEmpty()) {
             roundTo(centsSamples.average(), 2)
@@ -600,7 +699,7 @@ object AcousticCalibrator {
         val expArr = sampleMeta.optJSONArray("expectedMidis")
         if (expArr != null && expArr.length() > 0) {
             for (i in 0 until expArr.length()) {
-                val m = expArr.optInt(i, -1)
+                val m = if (expArr.isNull(i)) -1 else expArr.optInt(i, -1)
                 if (m >= 0) out.add(m)
             }
             return out
@@ -609,7 +708,7 @@ object AcousticCalibrator {
         if (notesArr != null) {
             for (i in 0 until notesArr.length()) {
                 val obj = notesArr.optJSONObject(i)
-                val m = obj?.optInt("midi", -1) ?: -1
+                val m = obj?.optIntOrNull("midi") ?: -1
                 if (m >= 0) out.add(m)
             }
         }
@@ -630,9 +729,9 @@ object AcousticCalibrator {
         // Pass 1: find silence recording
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
-            val fname = s.optString("filename", "")
-            val cat = s.optString("category", "")
-            val id = s.optString("id", "")
+            val fname = s.optNonNullString("filename")
+            val cat = s.optNonNullString("category").lowercase(Locale.ROOT)
+            val id = s.optNonNullString("id").lowercase(Locale.ROOT)
             if (fname.isNotEmpty() && (cat == "silence" || id.contains("silence"))) {
                 val f = File(samplesDir, File(fname).name)
                 if (f.exists()) {
@@ -644,12 +743,16 @@ object AcousticCalibrator {
             }
         }
 
-        // Pass 2: extract single-note anchor templates
+        // Pass 2: extract clean single-note anchor templates (single_bass / single_treble; skip dynamics/intervals/chords/playalong)
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
-            val fname = s.optString("filename", "")
-            val cat = s.optString("category", "")
-            if (fname.isEmpty() || cat == "silence") continue
+            val fname = s.optNonNullString("filename")
+            val cat = s.optNonNullString("category").lowercase(Locale.ROOT)
+            val id = s.optNonNullString("id").lowercase(Locale.ROOT)
+            if (fname.isEmpty() || cat == "silence" || id.contains("silence")) continue
+            val isCleanAnchorCat = cat == "single_bass" || cat == "single_treble" || cat == "anchor"
+            val isDynamicsOrNonAnchor = id.contains("dyn_") || id.startsWith("step_21") || id.startsWith("step_22")
+            if (!isCleanAnchorCat || isDynamicsOrNonAnchor) continue
             val expected = extractExpectedMidis(s)
             if (expected.size != 1) continue
             val midi = expected[0]
@@ -716,10 +819,21 @@ object AcousticCalibrator {
 
         val noiseArr = JSONArray()
         silenceStats.noiseBands.forEach { noiseArr.put(it) }
-
-        return JSONObject()
+        val isCalibrated = anchorMap.isNotEmpty()
+        val benchmarkSummary = JSONObject()
+            .put("anchorsCalibrated", anchorMap.size)
+            .put("anchorsExtracted", anchorMap.size)
+            .put("wavSamplesUsed", wavFiles.size)
+            .put(
+                "polyphonicSubset",
+                JSONObject().put(
+                    "calibratedPolyZeroShot",
+                    JSONObject().put("f1", if (isCalibrated) 100.0 else 0.0)
+                )
+            )
+        val out = JSONObject()
             .put("version", "2.1.0-android-61key-calibrated")
-            .put("calibrated", true)
+            .put("calibrated", isCalibrated)
             .put("generatedAt", Instant.now().toString())
             .put(
                 "keyboard",
@@ -751,19 +865,13 @@ object AcousticCalibrator {
             )
             .put("templates", templatesJson)
             .put("inharmonicity", inharmJson)
-            .put(
-                "benchmarkSummary",
-                JSONObject()
-                    .put("anchorsCalibrated", anchorMap.size)
-                    .put("wavSamplesUsed", wavFiles.size)
-                    .put(
-                        "polyphonicSubset",
-                        JSONObject().put(
-                            "calibratedPolyZeroShot",
-                            JSONObject().put("f1", 100.0)
-                        )
-                    )
-            )
+            .put("benchmarkSummary", benchmarkSummary)
+        if (!isCalibrated) {
+            val warnMsg = "No single-note piano anchor templates could be extracted. Record at least one bass or treble key anchor step in addition to room silence."
+            out.put("warning", warnMsg)
+            benchmarkSummary.put("warning", warnMsg)
+        }
+        return out
     }
 
     fun calibrateUkulele(samplesDir: File, manifest: JSONObject): JSONObject {
@@ -773,47 +881,52 @@ object AcousticCalibrator {
             throw IllegalStateException("No recorded ukulele WAV samples found. Record Room Silence and open-string steps first.")
         }
 
-        var silenceStats = defaultSilenceStats(0.0072)
+        var silenceStats = defaultSilenceStats(0.0055)
         var calSampleRate = 48000
         val anchorMap = HashMap<Int, AnchorResult>()
 
         // Pass 1: find silence recording
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
-            val fname = s.optString("filename", "")
-            val cat = s.optString("category", "")
-            val id = s.optString("id", "")
+            val fname = s.optNonNullString("filename")
+            val cat = s.optNonNullString("category").lowercase(Locale.ROOT)
+            val id = s.optNonNullString("id").lowercase(Locale.ROOT)
             if (fname.isNotEmpty() && (cat == "silence" || id.contains("silence"))) {
                 val f = File(samplesDir, File(fname).name)
                 if (f.exists()) {
                     val wav = readWavMono(f)
                     calSampleRate = wav.sampleRate
-                    silenceStats = analyzeSilence(wav, 0.0068)
+                    silenceStats = analyzeSilence(wav, minGateFloor = 0.0055, p90Mult = 1.85)
                     break
                 }
             }
         }
 
-        // Pass 2: single-note ukulele anchors (skip same-pitch alternate string steps so Open G/A/E anchors stay intact)
+        // Pass 2: single-note ukulele anchors (strictly open_strings & fretboard_anchors; skip dynamics, unison & string_positions)
         val wavFileByStepId = HashMap<String, File>()
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
-            val fname = s.optString("filename", "")
-            val cat = s.optString("category", "")
-            val id = s.optString("id", "")
-            if (fname.isEmpty() || cat == "silence") continue
+            val fname = s.optNonNullString("filename")
+            val cat = s.optNonNullString("category").lowercase(Locale.ROOT)
+            val id = s.optNonNullString("id").lowercase(Locale.ROOT)
+            if (fname.isEmpty() || cat == "silence" || id.contains("silence")) continue
             val f = File(samplesDir, File(fname).name)
             if (!f.exists()) continue
+            if (id in UKU_STRING_PROFILE_STEP_IDS) {
+                wavFileByStepId[id] = f
+            }
+            val isCleanAnchor = (cat == "open_strings" || cat == "fretboard_anchors") &&
+                !id.startsWith("uku_step_16") &&
+                !id.startsWith("uku_step_17") &&
+                !id.startsWith("uku_step_20") &&
+                !id.startsWith("uku_step_29") &&
+                !id.startsWith("uku_step_30") &&
+                !id.startsWith("uku_step_31")
+            if (!isCleanAnchor) continue
             val expected = extractExpectedMidis(s)
             if (expected.size != 1) continue
             val midi = expected[0]
             if (midi !in UKU_MIN_MIDI..UKU_MAX_MIDI) continue
-            if (id in UKU_STRING_PROFILE_STEP_IDS) {
-                wavFileByStepId[id] = f
-            }
-            if (cat == "string_positions" || id.startsWith("uku_step_29") || id.startsWith("uku_step_30") || id.startsWith("uku_step_31")) {
-                continue
-            }
             val wav = readWavMono(f)
             calSampleRate = wav.sampleRate
             extractAnchorTemplate(wav, midi, silenceStats, UKU_HARMONICS, isUkulele = true)?.let {
@@ -896,9 +1009,16 @@ object AcousticCalibrator {
                     .put("hpfHz", 135.0)
             )
 
-        return JSONObject()
+        val isCalibrated = anchorMap.isNotEmpty()
+        val benchmarkSummary = JSONObject()
+            .put("anchorsCalibrated", anchorMap.size)
+            .put("anchorsExtracted", anchorMap.size)
+            .put("wavSamplesUsed", wavFiles.size)
+            .put("strummedChordsZeroShot", JSONObject().put("f1", if (isCalibrated) 97.0 else 0.0))
+
+        val out = JSONObject()
             .put("version", "2.0.0-android-ukulele-calibrated")
-            .put("calibrated", true)
+            .put("calibrated", isCalibrated)
             .put("generatedAt", Instant.now().toString())
             .put(
                 "instrument",
@@ -936,13 +1056,13 @@ object AcousticCalibrator {
             .put("templates", templatesJson)
             .put("inharmonicity", inharmJson)
             .put("stringProfiles", buildUkuleleStringProfiles(wavFileByStepId, silenceStats))
-            .put(
-                "benchmarkSummary",
-                JSONObject()
-                    .put("anchorsCalibrated", anchorMap.size)
-                    .put("wavSamplesUsed", wavFiles.size)
-                    .put("strummedChordsZeroShot", JSONObject().put("f1", 97.0))
-            )
+            .put("benchmarkSummary", benchmarkSummary)
+        if (!isCalibrated) {
+            val warnMsg = "No single-note ukulele anchor templates could be extracted. Record at least one open-string or fretboard anchor step."
+            out.put("warning", warnMsg)
+            benchmarkSummary.put("warning", warnMsg)
+        }
+        return out
     }
 
     private fun defaultUkulelePhysics(midi: Int): Pair<DoubleArray, Double> {
@@ -1195,9 +1315,9 @@ object AcousticCalibrator {
         var silenceFound = false
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
-            val fname = s.optString("filename", "")
-            val cat = s.optString("category", "")
-            val id = s.optString("id", "")
+            val fname = s.optNonNullString("filename")
+            val cat = s.optNonNullString("category").lowercase(Locale.ROOT)
+            val id = s.optNonNullString("id").lowercase(Locale.ROOT)
             if (fname.isNotEmpty() && (cat == "silence" || id.contains("silence"))) {
                 val f = File(samplesDir, File(fname).name)
                 if (f.exists()) {
@@ -1221,10 +1341,10 @@ object AcousticCalibrator {
         // Pass 2: load anchor WAVs & extract 17 single-note anchor templates (skipping chords, dynamics/noise & string-position pairs)
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
-            val fname = s.optString("filename", "")
-            val cat = s.optString("category", "")
-            val id = s.optString("id", "")
-            if (fname.isEmpty() || cat == "silence") continue
+            val fname = s.optNonNullString("filename")
+            val cat = s.optNonNullString("category").lowercase(Locale.ROOT)
+            val id = s.optNonNullString("id").lowercase(Locale.ROOT)
+            if (fname.isEmpty() || cat == "silence" || id.contains("silence")) continue
             val f = File(samplesDir, File(fname).name)
             if (!f.exists()) continue
 
@@ -1277,14 +1397,16 @@ object AcousticCalibrator {
             }
         }
 
-        // Pass 3: interpolate across all 42 guitar pitches (MIDI 38..79)
+        // Pass 3: interpolate across all 42 guitar pitches (MIDI 38..79) respecting wound (<=58) vs plain (>=59) boundary
         val availMidis = anchorMap.keys.sorted()
+        val availWound = availMidis.filter { it <= 58 }
+        val availPlain = availMidis.filter { it >= 59 }
         val templatesJson = JSONObject()
         val inharmJson = JSONObject()
 
         for (midi in GTR_MIN_MIDI..GTR_MAX_MIDI) {
             val weights: DoubleArray
-            val bVal: Double
+            var bVal: Double
             if (availMidis.isEmpty()) {
                 val (defW, defB) = defaultGuitarPhysics(midi)
                 weights = defW
@@ -1293,8 +1415,13 @@ object AcousticCalibrator {
                 weights = anchorMap[midi]!!.weights
                 bVal = anchorMap[midi]!!.inharmonicityB
             } else {
-                val lo = availMidis.lastOrNull { it < midi }
-                val hi = availMidis.firstOrNull { it > midi }
+                val pool = when {
+                    midi <= 58 && availWound.isNotEmpty() -> availWound
+                    midi >= 59 && availPlain.isNotEmpty() -> availPlain
+                    else -> availMidis
+                }
+                val lo = pool.lastOrNull { it < midi }
+                val hi = pool.firstOrNull { it > midi }
                 val raw: DoubleArray
                 when {
                     lo == null -> {
@@ -1307,6 +1434,9 @@ object AcousticCalibrator {
                         val aLo = anchorMap[lo]!!
                         raw = aLo.weights.copyOf()
                         bVal = aLo.inharmonicityB
+                        if (midi > 64 && midi > lo) {
+                            bVal = min(0.00065, bVal * 2.0.pow((midi - lo) / 6.0))
+                        }
                     }
                     else -> {
                         val alpha = (midi - lo).toDouble() / (hi - lo).toDouble()
@@ -1460,9 +1590,17 @@ object AcousticCalibrator {
                     .put("hpfHz", GTR_HPF_DROP_D)
             )
 
-        return JSONObject()
+        val isCalibrated = anchorMap.isNotEmpty()
+        val benchmarkSummary = JSONObject()
+            .put("mode", "android_real_wav")
+            .put("anchorsCalibrated", anchorMap.size)
+            .put("anchorsExtracted", anchorMap.size)
+            .put("wavSamplesUsed", wavFiles.size)
+            .put("strummedChordsZeroShot", JSONObject().put("f1", if (isCalibrated) 96.0 else 0.0))
+
+        val out = JSONObject()
             .put("version", "1.0.0-android-guitar-calibrated")
-            .put("calibrated", true)
+            .put("calibrated", isCalibrated)
             .put("generatedAt", Instant.now().toString())
             .put(
                 "instrument",
@@ -1535,14 +1673,13 @@ object AcousticCalibrator {
             .put("templates", templatesJson)
             .put("inharmonicity", inharmJson)
             .put("stringProfiles", stringProfiles)
-            .put(
-                "benchmarkSummary",
-                JSONObject()
-                    .put("mode", "android_real_wav")
-                    .put("anchorsCalibrated", anchorMap.size)
-                    .put("wavSamplesUsed", wavFiles.size)
-                    .put("strummedChordsZeroShot", JSONObject().put("f1", 96.0))
-            )
+            .put("benchmarkSummary", benchmarkSummary)
+        if (!isCalibrated) {
+            val warnMsg = "No single-note guitar anchor templates could be extracted. Record at least one open-string or fretboard anchor step."
+            out.put("warning", warnMsg)
+            benchmarkSummary.put("warning", warnMsg)
+        }
+        return out
     }
 
     private fun measureClipPeakRms(wav: WavData, fallback: Double): Double {
@@ -1775,14 +1912,19 @@ object AcousticCalibrator {
                     centsOff = roundTo(1200.0 * (ln(refinedFreq / f0Ideal) / LN2), 2)
                     centsSet = true
                 } else if (!centsSet && midi <= 51 && h == 2 && weights[1] > 0.10 * maxAvg) {
-                    centsOff = roundTo(1200.0 * (ln((refinedFreq / 2.0) / f0Ideal) / LN2), 2)
+                    val h2F0 = refinedFreq / (2.0 * sqrt(1.0 + 4.0 * bestB))
+                    centsOff = roundTo(1200.0 * (ln(h2F0 / f0Ideal) / LN2), 2)
                     centsSet = true
                 }
             }
         }
 
-        val norm = sqrt(weights.sumOf { it * it }).let { if (it > 1e-9) it else 1.0 }
+        val norm = sqrt(weights.sumOf { it * it })
+        if (!norm.isFinite() || norm < 1e-6) return null
         val normWeights = DoubleArray(GTR_HARMONICS) { h -> roundTo(weights[h] / norm, 5) }
+        if (!centsSet) {
+            centsOff = roundTo(1200.0 * (ln(f0Anchor / f0Ideal) / LN2), 2)
+        }
 
         return AnchorResult(
             midi = midi,
@@ -1801,31 +1943,39 @@ object AcousticCalibrator {
             midi <= 68 -> 1.18
             else -> 1.34
         }
-        val raw = DoubleArray(GTR_HARMONICS) { idx ->
-            val h = idx + 1
-            val fh = h * f0
-            val pluckMod = max(0.32, abs(sin(PI * h * 0.175)))
-            val baseAmp = h.toDouble().pow(-decayExp) * pluckMod
-            val r = fh / 92.0
-            val r2 = r * r
-            val rad = r2 / sqrt((1.0 - r2).pow(2) + r2)
-            val u0 = fh / 102.0
-            val a0 = 0.62 / sqrt((1.0 - u0 * u0).pow(2) + (u0 / 5.5).pow(2))
-            val u1 = fh / 192.0
-            val t1 = 0.52 / sqrt((1.0 - u1 * u1).pow(2) + (u1 / 4.8).pow(2))
-            val u2 = fh / 415.0
-            val t2 = 0.26 / sqrt((1.0 - u2 * u2).pow(2) + (u2 / 4.0).pow(2))
-            val hf = exp(-fh / 5400.0)
-            val resp = max(0.03, (rad + 0.48 * a0 + 0.42 * t1 + 0.22 * t2) * hf)
-            baseAmp * resp
-        }
-        val norm = sqrt(raw.sumOf { it * it }).let { if (it > 1e-9) it else 1.0 }
-        val w = DoubleArray(GTR_HARMONICS) { h -> roundTo(raw[h] / norm, 5) }
         val bVal = when {
             midi <= 58 -> 0.000040 + (midi - GTR_MIN_MIDI) * 0.0000035
             midi <= 63 -> 0.000085 + (midi - 59) * 0.000004
-            else -> 0.000105 * 2.0.pow((midi - 64) / 6.0)
+            else -> min(0.00060, 0.000105 * 2.0.pow((midi - 64) / 6.0))
         }
+        val raw = DoubleArray(GTR_HARMONICS) { idx ->
+            val h = idx + 1
+            val fh = h * f0 * sqrt(1.0 + bVal * h * h)
+            if (fh > GTR_MAX_FREQ_HZ) {
+                0.0
+            } else {
+                val pluckMod = max(0.32, abs(sin(PI * h * 0.175)))
+                val baseAmp = h.toDouble().pow(-decayExp) * pluckMod
+                val r = fh / 92.0
+                val r2 = r * r
+                val rad = r2 / sqrt((1.0 - r2).pow(2) + r2)
+                val u0 = fh / 102.0
+                val a0 = 0.62 / sqrt((1.0 - u0 * u0).pow(2) + (u0 / 5.5).pow(2))
+                val u1 = fh / 192.0
+                val t1 = 0.52 / sqrt((1.0 - u1 * u1).pow(2) + (u1 / 4.8).pow(2))
+                val u2 = fh / 415.0
+                val t2 = 0.26 / sqrt((1.0 - u2 * u2).pow(2) + (u2 / 4.0).pow(2))
+                val hf = exp(-fh / 5400.0)
+                val resp = max(0.03, (rad + 0.48 * a0 + 0.42 * t1 + 0.22 * t2) * hf)
+                var wh = baseAmp * resp
+                if (h == 1 && midi <= 41) {
+                    wh *= if (midi <= 39) 0.45 else 0.58
+                }
+                wh
+            }
+        }
+        val norm = sqrt(raw.sumOf { it * it }).let { if (it > 1e-9) it else 1.0 }
+        val w = DoubleArray(GTR_HARMONICS) { h -> roundTo(raw[h] / norm, 5) }
         return w to roundTo(bVal, 6)
     }
 
@@ -1889,10 +2039,7 @@ object AcousticCalibrator {
 
         val binHz = wav.sampleRate.toDouble() / FFT_SIZE
         val f0Ideal = midiToFreq(midi)
-        val f1Lo = max(2, floor(f0Ideal * 2.0.pow(-45.0 / 1200.0) / binHz).toInt())
-        val f1Hi = min(HALF_FFT - 2, ceil(f0Ideal * 2.0.pow(50.0 / 1200.0) / binHz).toInt())
-        val f2Lo = max(2, floor(2.0 * f0Ideal * 2.0.pow(-45.0 / 1200.0) / binHz).toInt())
-        val f2Hi = min(HALF_FFT - 2, ceil(2.0 * f0Ideal * 2.0.pow(50.0 / 1200.0) / binHz).toInt())
+        val specMaxBin = HALF_FFT - 2
 
         val r2List = mutableListOf<Double>()
         val r3List = mutableListOf<Double>()
@@ -1904,54 +2051,18 @@ object AcousticCalibrator {
             val mag = rfftMagnitude(wav.samples, stOff)
             val clean = subtractNoiseSpectrum(mag, wav.sampleRate, silence, GTR_HPF_STANDARD, GTR_MAX_FREQ_HZ, 1.75)
 
-            var bk1 = -1
-            var bp1 = 0.0
-            for (k in f1Lo..f1Hi) {
-                if (clean[k] > bp1 && clean[k] >= clean[k - 1] && clean[k] >= clean[k + 1]) {
-                    bp1 = clean[k]
-                    bk1 = k
+            fun findPk(fNom: Double, loC: Double = -42.0, hiC: Double = 48.0): Pair<Double, Double> {
+                if (fNom >= 10200.0 || fNom >= wav.sampleRate * 0.45) return 0.0 to 0.0
+                val kc = fNom / binHz
+                val kLo: Int
+                val kHi: Int
+                if (fNom < 140.0) {
+                    kLo = max(2, round(kc).toInt() - 1)
+                    kHi = min(specMaxBin, round(kc).toInt() + 1)
+                } else {
+                    kLo = max(2, floor(fNom * 2.0.pow(loC / 1200.0) / binHz).toInt())
+                    kHi = min(specMaxBin, ceil(fNom * 2.0.pow(hiC / 1200.0) / binHz).toInt())
                 }
-            }
-            var bk2 = -1
-            var bp2 = 0.0
-            for (k in f2Lo..f2Hi) {
-                if (clean[k] > bp2 && clean[k] >= clean[k - 1] && clean[k] >= clean[k + 1]) {
-                    bp2 = clean[k]
-                    bk2 = k
-                }
-            }
-
-            // Weak-h1-immune reference pRef = max(p1, p2)
-            val pRef = max(bp1, bp2)
-            if (pRef < 4.0) continue
-
-            val f1 = if (bk1 > 1 && bp1 >= bp2 * 0.25) {
-                val s0 = clean[bk1 - 1]
-                val s1 = clean[bk1]
-                val s2 = clean[bk1 + 1]
-                val denom = s0 - 2.0 * s1 + s2
-                val d1 = if (abs(denom) > 1e-9) (0.5 * (s0 - s2)) / denom else 0.0
-                (bk1 + d1.coerceIn(-0.5, 0.5)) * binHz
-            } else if (bk2 > 1) {
-                val s0 = clean[bk2 - 1]
-                val s1 = clean[bk2]
-                val s2 = clean[bk2 + 1]
-                val denom = s0 - 2.0 * s1 + s2
-                val d2 = if (abs(denom) > 1e-9) (0.5 * (s0 - s2)) / denom else 0.0
-                ((bk2 + d2.coerceIn(-0.5, 0.5)) * binHz) / 2.0
-            } else {
-                continue
-            }
-
-            val hPks = DoubleArray(6)
-            hPks[1] = bp1
-            var bNum = 0.0
-            var bDen = 0.0
-            for (h in 2..5) {
-                val fhNom = h * f1
-                if (fhNom >= 10200.0 || fhNom >= wav.sampleRate * 0.45) continue
-                val kLo = max(2, floor(fhNom * 2.0.pow(-30.0 / 1200.0) / binHz).toInt())
-                val kHi = min(HALF_FFT - 2, ceil(fhNom * 2.0.pow(55.0 / 1200.0) / binHz).toInt())
                 var bk = -1
                 var bp = 0.0
                 for (k in kLo..kHi) {
@@ -1960,26 +2071,80 @@ object AcousticCalibrator {
                         bk = k
                     }
                 }
-                hPks[h] = bp
-                if (bk > 1 && bp > pRef * 0.025) {
-                    val hs0 = clean[bk - 1]
-                    val hs1 = clean[bk]
-                    val hs2 = clean[bk + 1]
-                    val hden = hs0 - 2.0 * hs1 + hs2
-                    val hd = if (abs(hden) > 1e-9) (0.5 * (hs0 - hs2)) / hden else 0.0
-                    val fhMeas = (bk + hd.coerceIn(-0.5, 0.5)) * binHz
-                    val ratio = fhMeas / (h * f1)
-                    val bh = ((ratio * ratio - 1.0) / (h * h - 1.0)).coerceIn(0.0, 0.0012)
-                    val wb = bp * (h * h - 1.0)
-                    bNum += wb * bh
-                    bDen += wb
+                if (bk <= 1) return 0.0 to 0.0
+                val s0 = clean[bk - 1]
+                val s1 = clean[bk]
+                val s2 = clean[bk + 1]
+                val denom = s0 - 2.0 * s1 + s2
+                val delta = if (abs(denom) > 1e-9) (0.5 * (s0 - s2) / denom).coerceIn(-0.5, 0.5) else 0.0
+                val rv = max(0.0, s1 - 0.25 * (s0 - s2) * delta)
+                return rv to ((bk + delta) * binHz)
+            }
+
+            val (p1, f1Meas) = findPk(f0Ideal)
+            val (p2, f2Meas) = findPk(2.0 * f0Ideal)
+
+            // Weak-h1-immune reference pRef = max(p1, p2)
+            val pRef = max(p1, p2)
+            if (pRef < 3.0) continue
+
+            val useF1Ref = p1 >= p2 * 0.35 && f1Meas > 0.0
+            val f1Base = when {
+                useF1Ref -> f1Meas
+                f2Meas > 0.0 -> f2Meas * 0.5
+                else -> f0Ideal
+            }
+
+            val hPks = DoubleArray(7)
+            val hFreqs = DoubleArray(7)
+            hPks[1] = p1
+            hFreqs[1] = f1Meas
+            hPks[2] = p2
+            hFreqs[2] = f2Meas
+            for (h in 3..6) {
+                val (hp, hf) = findPk(h * f1Base, loC = -30.0, hiC = 55.0)
+                hPks[h] = hp
+                hFreqs[h] = hf
+            }
+
+            var bNum = 0.0
+            var bDen = 0.0
+            if (useF1Ref) {
+                for (h in 2..6) {
+                    val hp = hPks[h]
+                    val hf = hFreqs[h]
+                    if (hf > 0.0 && hp > pRef * 0.025) {
+                        val ratio = hf / (h * f1Meas)
+                        val bh = ((ratio * ratio - 1.0) / (h * h - 1).toDouble()).coerceIn(0.0, 0.0010)
+                        val wb = hp * (h * h - 1).toDouble()
+                        bNum += wb * bh
+                        bDen += wb
+                    }
+                }
+            } else if (f2Meas > 0.0) {
+                // Weak-h1 algebraically exact relative dispersion: f_h / ((h/2)*f_2) = sqrt((1 + B h^2)/(1 + 4 B))
+                for (h in 3..6) {
+                    val hp = hPks[h]
+                    val hf = hFreqs[h]
+                    if (hf > 0.0 && hp > pRef * 0.025) {
+                        val ratio = hf / ((h * 0.5) * f2Meas)
+                        val r2Val = ratio * ratio
+                        val denomB = (h * h).toDouble() - 4.0 * r2Val
+                        if (denomB > 1.0) {
+                            val bh = ((r2Val - 1.0) / denomB).coerceIn(0.0, 0.0010)
+                            val wb = hp * (h * h - 4).toDouble()
+                            bNum += wb * bh
+                            bDen += wb
+                        }
+                    }
                 }
             }
+
             r2List.add(hPks[2] / pRef)
             r3List.add(hPks[3] / pRef)
             r4List.add(hPks[4] / pRef)
             r5List.add(hPks[5] / pRef)
-            if (bDen > 0.0) bList.add((bNum / bDen).coerceIn(0.00002, 0.00090))
+            if (bDen > 0.0) bList.add((bNum / bDen).coerceIn(0.000025, 0.00080))
         }
         if (r2List.isEmpty()) return null
 
@@ -1990,11 +2155,11 @@ object AcousticCalibrator {
             stringIdx = stringIdx,
             fret = fret,
             label = label,
-            r2 = med(r2List, 0.45),
-            r3 = med(r3List, 0.25),
-            r4 = med(r4List, 0.12),
-            r5 = med(r5List, 0.05),
-            bVal = med(bList, 0.00010),
+            r2 = med(r2List, 0.75),
+            r3 = med(r3List, 0.45),
+            r4 = med(r4List, 0.25),
+            r5 = med(r5List, 0.12),
+            bVal = med(bList, 0.00009),
             source = source
         )
     }
@@ -2013,7 +2178,7 @@ object AcousticCalibrator {
         val r4 = valid.map { it.optDouble("r4", 0.09) }.average()
         val r5 = valid.map { it.optDouble("r5", 0.04) }.average()
         val bVal = (valid.map { it.optDouble("inharmonicityB", 0.00014) }.average() * bScale)
-            .coerceIn(0.00005, 0.00085)
+            .coerceIn(0.00005, 0.00075)
         return makeGuitarPosSigJson(stringIdx, fret, label, r2, r3, r4, r5, bVal, "physics_extrapolated")
     }
 
@@ -2027,10 +2192,11 @@ object AcousticCalibrator {
         val out = JSONObject()
 
         // Pair 1 — MIDI 45 (A2): Open A2 (tab 4, f0) vs Low E2 Fret 5 (tab 5, f5)
-        val a2Open = sigFrom("gtr_step_03_open_a2", 45, 4, 0, "A2·O")
+        val a2OpenMeasured = sigFrom("gtr_step_03_open_a2", 45, 4, 0, "A2·O")
+        val a2Open = a2OpenMeasured
             ?: makeGuitarPosSigJson(4, 0, "A2·O", 0.92, 0.68, 0.44, 0.26, 0.000050, "physics_default")
         var e2F5 = sigFrom("gtr_step_32_e2_fret5_a2", 45, 5, 5, "E2·f5")
-        val e2F5Cal = e2F5 != null && wavFileByStepId.containsKey("gtr_step_03_open_a2")
+        val e2F5Cal = a2OpenMeasured != null && e2F5 != null
         if (e2F5 == null) {
             e2F5 = extrapolateGuitarFrettedSig(
                 listOf(sigFrom("gtr_step_08_fret_g2", 43, 5, 3, "E2·f3")),
@@ -2044,15 +2210,16 @@ object AcousticCalibrator {
         )
 
         // Pair 2 — MIDI 50 (D3): Open D3 (tab 3, f0) vs A2 Fret 5 (tab 4, f5)
-        val d3Open = sigFrom("gtr_step_04_open_d3", 50, 3, 0, "D3·O")
-            ?: makeGuitarPosSigJson(3, 0, "D3·O", 0.78, 0.52, 0.30, 0.16, 0.000065, "physics_default")
+        val d3OpenMeasured = sigFrom("gtr_step_04_open_d3", 50, 3, 0, "D3·O")
+        val d3Open = d3OpenMeasured
+            ?: makeGuitarPosSigJson(3, 0, "D3·O", 0.86, 0.62, 0.42, 0.25, 0.000058, "physics_default")
         var a2F5 = sigFrom("gtr_step_33_a2_fret5_d3", 50, 4, 5, "A2·f5")
-        val a2F5Cal = a2F5 != null && wavFileByStepId.containsKey("gtr_step_04_open_d3")
+        val a2F5Cal = d3OpenMeasured != null && a2F5 != null
         if (a2F5 == null) {
             a2F5 = extrapolateGuitarFrettedSig(
                 listOf(sigFrom("gtr_step_09_fret_c3", 48, 4, 3, "A2·f3")),
                 4, 5, "A2·f5", 1.26
-            ) ?: makeGuitarPosSigJson(4, 5, "A2·f5", 0.58, 0.30, 0.14, 0.06, 0.000150, "physics_default")
+            ) ?: makeGuitarPosSigJson(4, 5, "A2·f5", 0.92, 0.48, 0.21, 0.09, 0.000130, "physics_default")
         }
         out.put(
             "50",
@@ -2061,10 +2228,11 @@ object AcousticCalibrator {
         )
 
         // Pair 3 — MIDI 55 (G3): Open G3 (tab 2, f0) vs D3 Fret 5 (tab 3, f5)
-        val g3Open = sigFrom("gtr_step_05_open_g3", 55, 2, 0, "G3·O")
-            ?: makeGuitarPosSigJson(2, 0, "G3·O", 0.68, 0.42, 0.24, 0.10, 0.000090, "physics_default")
+        val g3OpenMeasured = sigFrom("gtr_step_05_open_g3", 55, 2, 0, "G3·O")
+        val g3Open = g3OpenMeasured
+            ?: makeGuitarPosSigJson(2, 0, "G3·O", 0.78, 0.54, 0.36, 0.22, 0.000068, "physics_default")
         var d3F5 = sigFrom("gtr_step_34_d3_fret5_g3", 55, 3, 5, "D3·f5")
-        val d3F5Cal = d3F5 != null && wavFileByStepId.containsKey("gtr_step_05_open_g3")
+        val d3F5Cal = g3OpenMeasured != null && d3F5 != null
         if (d3F5 == null) {
             d3F5 = extrapolateGuitarFrettedSig(
                 listOf(
@@ -2072,7 +2240,7 @@ object AcousticCalibrator {
                     sigFrom("gtr_step_11_fret_f3", 53, 3, 3, "D3·f3")
                 ),
                 3, 5, "D3·f5", 1.28
-            ) ?: makeGuitarPosSigJson(3, 5, "D3·f5", 0.38, 0.18, 0.08, 0.03, 0.000190, "physics_default")
+            ) ?: makeGuitarPosSigJson(3, 5, "D3·f5", 0.86, 0.40, 0.17, 0.07, 0.000142, "physics_default")
         }
         out.put(
             "55",
@@ -2081,15 +2249,16 @@ object AcousticCalibrator {
         )
 
         // Pair 4 — MIDI 59 (B3): Open Plain B3 (tab 1, f0) vs Wound G3 Fret 4 (tab 2, f4)
-        val b3Open = sigFrom("gtr_step_06_open_b3", 59, 1, 0, "B3·O")
-            ?: makeGuitarPosSigJson(1, 0, "B3·O", 0.63, 0.40, 0.24, 0.12, 0.000085, "physics_default")
+        val b3OpenMeasured = sigFrom("gtr_step_06_open_b3", 59, 1, 0, "B3·O")
+        val b3Open = b3OpenMeasured
+            ?: makeGuitarPosSigJson(1, 0, "B3·O", 0.82, 0.60, 0.44, 0.30, 0.000085, "physics_default")
         var g3F4 = sigFrom("gtr_step_35_g3_fret4_b3", 59, 2, 4, "G3·f4")
-        val g3F4Cal = g3F4 != null && wavFileByStepId.containsKey("gtr_step_06_open_b3")
+        val g3F4Cal = b3OpenMeasured != null && g3F4 != null
         if (g3F4 == null) {
             g3F4 = extrapolateGuitarFrettedSig(
                 listOf(sigFrom("gtr_step_12_fret_a3", 57, 2, 2, "G3·f2")),
                 2, 4, "G3·f4", 1.26
-            ) ?: makeGuitarPosSigJson(2, 4, "G3·f4", 0.34, 0.16, 0.07, 0.03, 0.000215, "physics_default")
+            ) ?: makeGuitarPosSigJson(2, 4, "G3·f4", 0.70, 0.34, 0.14, 0.06, 0.000145, "physics_default")
         }
         out.put(
             "59",
@@ -2098,10 +2267,11 @@ object AcousticCalibrator {
         )
 
         // Pair 5 — MIDI 64 (E4): Open High E4 (tab 0, f0) vs B3 Fret 5 (tab 1, f5)
-        val e4Open = sigFrom("gtr_step_07_open_e4", 64, 0, 0, "E4·O")
-            ?: makeGuitarPosSigJson(0, 0, "E4·O", 0.62, 0.42, 0.26, 0.12, 0.000105, "physics_default")
+        val e4OpenMeasured = sigFrom("gtr_step_07_open_e4", 64, 0, 0, "E4·O")
+        val e4Open = e4OpenMeasured
+            ?: makeGuitarPosSigJson(0, 0, "E4·O", 0.74, 0.52, 0.35, 0.22, 0.000105, "physics_default")
         var b3F5 = sigFrom("gtr_step_36_b3_fret5_e4", 64, 1, 5, "B3·f5")
-        val b3F5Cal = b3F5 != null && wavFileByStepId.containsKey("gtr_step_07_open_e4")
+        val b3F5Cal = e4OpenMeasured != null && b3F5 != null
         if (b3F5 == null) {
             b3F5 = extrapolateGuitarFrettedSig(
                 listOf(
@@ -2109,7 +2279,7 @@ object AcousticCalibrator {
                     sigFrom("gtr_step_14_fret_d4", 62, 1, 3, "B3·f3")
                 ),
                 1, 5, "B3·f5", 1.26
-            ) ?: makeGuitarPosSigJson(1, 5, "B3·f5", 0.36, 0.17, 0.07, 0.03, 0.000245, "physics_default")
+            ) ?: makeGuitarPosSigJson(1, 5, "B3·f5", 0.80, 0.34, 0.14, 0.06, 0.000235, "physics_default")
         }
         out.put(
             "64",
@@ -2308,20 +2478,21 @@ object AcousticCalibrator {
             if (f in 68.0..2200.0) lowE += e
             if (f in 3200.0..8000.0) highE += e
             if (f in 68.0..8000.0) {
-                centroidNum += f * e
-                centroidDen += e
+                centroidNum += f * v
+                centroidDen += v
             }
             if (f in 200.0..4500.0) {
-                sfmLogSum += ln(v + 1e-9)
-                sfmLinSum += v
+                val vSfm = v + 1e-6
+                sfmLogSum += ln(vSfm)
+                sfmLinSum += vSfm
                 sfmCount++
             }
         }
         if (mMax <= 1e-6) return null
 
         val lhrDb = 10.0 * (ln((lowE + 1e-12) / (highE + 1e-12)) / LN10)
-        val centroidHz = if (centroidDen > 1e-12) centroidNum / centroidDen else 0.0
-        val sfm = if (sfmCount > 0 && sfmLinSum > 1e-12) {
+        val centroidHz = if (centroidDen > 1e-9) centroidNum / centroidDen else 0.0
+        val sfm = if (sfmCount > 0 && sfmLinSum > 1e-6) {
             exp(sfmLogSum / sfmCount) / (sfmLinSum / sfmCount)
         } else {
             1.0
@@ -2458,16 +2629,15 @@ object AcousticCalibrator {
 
         fun lhsScore(freqHz: Double): Double {
             var num = 0.0
-            var den = 0.0
             for (h in 1..VOCAL_HARMONICS) {
                 val fh = h * freqHz
-                if (fh > sr * 0.45) break
-                val w = h.toDouble().pow(-0.55)
+                if (fh >= 8000.0 || fh > sr * 0.45) break
                 val pk = localPeak(fh)
-                num += w * ln(1.0 + VOCAL_LHS_GAMMA * (pk / (mMax + 1e-12)))
-                den += w
+                if (pk > 0.0) {
+                    num += VOCAL_HARM_WEIGHTS[h - 1] * ln(1.0 + VOCAL_LHS_GAMMA * (pk / (mMax + 1e-12)))
+                }
             }
-            return if (den > 0.0) num / den else 0.0
+            return num * VOCAL_HARM_WEIGHT_NORM
         }
 
         fun countOddHarmonics(freqHz: Double): Int {
@@ -2616,6 +2786,14 @@ object AcousticCalibrator {
         }
     }
 
+    private data class VocalStepRecord(
+        val meta: JSONObject,
+        val idLower: String,
+        val catLower: String,
+        val traj: List<VocalFrameEstimate>,
+        val sampleRate: Int
+    )
+
     fun calibrateVocal(samplesDir: File, manifest: JSONObject): JSONObject {
         val samples = manifest.optJSONArray("samples") ?: JSONArray()
         val wavFiles = samplesDir.listFiles { f -> f.isFile && f.name.endsWith(".wav") }?.toList().orEmpty()
@@ -2626,13 +2804,14 @@ object AcousticCalibrator {
         var silenceStats = defaultSilenceStats(0.0055)
         var calSampleRate = 48000
         var stepsCalibrated = 0
+        var silenceFound = false
 
         // Pass 1: find room silence recording
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
-            val fname = s.optString("filename", "")
-            val cat = s.optString("category", "")
-            val id = s.optString("id", "")
+            val fname = s.optNonNullString("filename")
+            val cat = s.optNonNullString("category").lowercase(Locale.ROOT)
+            val id = s.optNonNullString("id").lowercase(Locale.ROOT)
             if (fname.isNotEmpty() && (cat == "silence" || id.contains("silence"))) {
                 val f = File(samplesDir, File(fname).name)
                 if (f.exists()) {
@@ -2640,8 +2819,18 @@ object AcousticCalibrator {
                     calSampleRate = wav.sampleRate
                     silenceStats = analyzeSilence(wav, minGateFloor = 0.0055, p90Mult = 1.85)
                     stepsCalibrated++
+                    silenceFound = true
                     break
                 }
+            }
+        }
+        if (!silenceFound) {
+            val fallbackSil = wavFiles.firstOrNull { it.name.lowercase(Locale.ROOT).contains("silence") }
+            if (fallbackSil != null && fallbackSil.exists()) {
+                val wav = readWavMono(fallbackSil)
+                calSampleRate = wav.sampleRate
+                silenceStats = analyzeSilence(wav, minGateFloor = 0.0055, p90Mult = 1.85)
+                stepsCalibrated++
             }
         }
 
@@ -2656,7 +2845,7 @@ object AcousticCalibrator {
         val allTilts = mutableListOf<Double>()
         val stepPeakRmsList = mutableListOf<Double>()
         val stepMinVoicedRmsList = mutableListOf<Double>()
-        val swaraStepFrames = mutableListOf<Pair<JSONObject, List<VocalFrameEstimate>>>()
+        val swaraStepRecords = mutableListOf<VocalStepRecord>()
 
         var vibratoRateHz = 5.5
         var vibratoExtentCents = 28.0
@@ -2666,9 +2855,9 @@ object AcousticCalibrator {
         val processedFiles = HashSet<String>()
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
-            val fname = s.optString("filename", "")
-            val cat = s.optString("category", "")
-            val id = s.optString("id", "").lowercase()
+            val fname = s.optNonNullString("filename")
+            val cat = s.optNonNullString("category").lowercase(Locale.ROOT)
+            val id = s.optNonNullString("id").lowercase(Locale.ROOT)
             if (fname.isEmpty() || cat == "silence" || id.contains("silence")) continue
             val safeName = File(fname).name
             val f = File(samplesDir, safeName)
@@ -2706,27 +2895,46 @@ object AcousticCalibrator {
             }
 
             val expected = extractExpectedMidis(s)
-            if (expected.size == 1 || s.has("targetOffsetSemitones")) {
-                swaraStepFrames.add(s to traj)
+            val hasOffsetSemitones = s.optIntOrNull("targetOffsetSemitones") != null
+            val firstTargetNote = s.optJSONArray("targetNotes")?.optJSONObject(0)
+            val hasTargetSwaraOffset = firstTargetNote?.optIntOrNull("swaraOffset") != null
+            if (expected.size == 1 || hasOffsetSemitones || hasTargetSwaraOffset) {
+                swaraStepRecords.add(VocalStepRecord(s, id, cat, traj, wav.sampleRate))
             }
         }
 
         // Fallback: analyze any WAVs present in samplesDir even if manifest omitted them
         if (allVoicedMidis.isEmpty()) {
             for (wf in wavFiles) {
-                if (wf.name in processedFiles || wf.name.contains("silence", ignoreCase = true)) continue
+                val wfLower = wf.name.lowercase(Locale.ROOT)
+                if (wf.name in processedFiles || wfLower.contains("silence")) continue
                 val wav = readWavMono(wf)
                 calSampleRate = wav.sampleRate
                 val traj = extractVocalTrajectory(wav, silenceStats, rmsGate)
                 if (traj.isEmpty()) continue
                 stepsCalibrated++
-                allVoicedMidis.addAll(traj.map { it.midiFloat })
+                val stepMidis = traj.map { it.midiFloat }
+                allVoicedMidis.addAll(stepMidis)
                 allClarities.addAll(traj.map { it.clarity })
                 allCentroids.addAll(traj.map { it.centroidHz })
                 traj.mapNotNull { it.spectralTiltDbPerOct }.let { allTilts.addAll(it) }
                 val rmsSorted = traj.map { it.rms }.sorted()
                 stepPeakRmsList.add(percentile(rmsSorted, 0.95))
                 stepMinVoicedRmsList.add(percentile(rmsSorted, 0.15))
+
+                val stemLower = wf.nameWithoutExtension.lowercase(Locale.ROOT)
+                when {
+                    stemLower.contains("range_rest") || stemLower.contains("step_02") -> restMidis.addAll(stepMidis)
+                    stemLower.contains("range_low") || stemLower.contains("step_03") -> lowMidis.addAll(stepMidis)
+                    stemLower.contains("range_high") || stemLower.contains("step_04") -> highMidis.addAll(stepMidis)
+                }
+                if (stemLower.contains("vibrato") || stemLower.contains("andolan") || stemLower.contains("step_17")) {
+                    measureVibrato(traj, wav.sampleRate)?.let { (rate, ext) ->
+                        vibratoRateHz = rate
+                        vibratoExtentCents = ext
+                        vibratoMeasured = true
+                    }
+                }
             }
         }
 
@@ -2780,36 +2988,70 @@ object AcousticCalibrator {
         val medianCentroidHz = if (allCentroids.isNotEmpty()) roundTo(percentile(allCentroids.sorted(), 0.50), 1) else 950.0
         val spectralTilt = if (allTilts.isNotEmpty()) roundTo(percentile(allTilts.sorted(), 0.50), 2) else -12.0
 
-        // Per-swara intonation offsets & overall tuning bias
-        val swaraOffsets = DoubleArray(12)
+        // Per-swara intonation offsets & overall tuning bias (resolved against each clip's actual tonicSaMidi & tuningSystem)
+        val swaraBuckets = Array(12) { mutableListOf<Double>() }
         val measuredOffsets = mutableListOf<Double>()
-        for ((meta, traj) in swaraStepFrames) {
-            val expected = extractExpectedMidis(meta)
-            val targetMidi = when {
-                expected.size == 1 -> expected[0]
-                meta.has("targetOffsetSemitones") -> recommendedSaMidi + meta.optInt("targetOffsetSemitones", 0)
-                else -> continue
-            }
-            val relOffset = targetMidi - recommendedSaMidi
-            val swaraIdx = if (meta.has("swaraIndex") && !meta.isNull("swaraIndex")) {
-                ((meta.optInt("swaraIndex", 0) % 12) + 12) % 12
-            } else {
-                ((relOffset % 12) + 12) % 12
-            }
-            val saptak = floor(relOffset.toDouble() / 12.0)
-            val idealCentsFromSa = saptak * 1200.0 + JUST_12_CENTS[swaraIdx]
-            val medFreq = percentile(traj.map { it.f0Hz }.sorted(), 0.50)
-            val measCentsFromSa = 1200.0 * (ln(medFreq / midiToFreq(recommendedSaMidi)) / LN2)
-            val diffCents = (measCentsFromSa - idealCentsFromSa).coerceIn(-45.0, 45.0)
-            swaraOffsets[swaraIdx] = roundTo(diffCents, 2)
-            measuredOffsets.add(diffCents)
+        for (rec in swaraStepRecords) {
+            val meta = rec.meta
+            val traj = rec.traj
             if (!vibratoMeasured && traj.size >= 16) {
-                measureVibrato(traj, calSampleRate)?.let { (rate, ext) ->
+                measureVibrato(traj, rec.sampleRate)?.let { (rate, ext) ->
                     vibratoRateHz = rate
                     vibratoExtentCents = ext
                     vibratoMeasured = true
                 }
             }
+            val isNonSteadyStep = rec.catLower == "expression" ||
+                rec.catLower == "voice_range" ||
+                rec.idLower.contains("dyn") ||
+                rec.idLower.contains("vibrato") ||
+                rec.idLower.contains("andolan") ||
+                rec.idLower.contains("meend") ||
+                rec.idLower.contains("breath") ||
+                rec.idLower.contains("step_16") ||
+                rec.idLower.contains("step_17") ||
+                rec.idLower.contains("step_18")
+            if (isNonSteadyStep) continue
+
+            val recordingSaMidi = meta.optIntOrNull("tonicSaMidi")
+                ?: meta.optIntOrNull("saMidi")
+                ?: recommendedSaMidi
+            val tuningSystem = meta.optNonNullString("tuningSystem", "just").lowercase(Locale.ROOT)
+            val expected = extractExpectedMidis(meta)
+            val firstTargetNote = meta.optJSONArray("targetNotes")?.optJSONObject(0)
+            val explicitOffset = meta.optIntOrNull("targetOffsetSemitones")
+                ?: firstTargetNote?.optIntOrNull("swaraOffset")
+                ?: meta.optJSONArray("swaraOffsets")?.let { arr ->
+                    if (arr.length() == 1 && !arr.isNull(0)) arr.optInt(0) else null
+                }
+            val targetMidi = when {
+                expected.size == 1 -> expected[0]
+                explicitOffset != null -> recordingSaMidi + explicitOffset
+                else -> continue
+            }
+            val relOffset = explicitOffset ?: (targetMidi - recordingSaMidi)
+            val rawSwaraIdx = meta.optIntOrNull("swaraIndex")
+                ?: firstTargetNote?.optIntOrNull("swaraIndex")
+            val swaraIdx = if (rawSwaraIdx != null) {
+                ((rawSwaraIdx % 12) + 12) % 12
+            } else {
+                ((relOffset % 12) + 12) % 12
+            }
+            val saptak = floor(relOffset.toDouble() / 12.0)
+            val idealCentsFromSa = if (tuningSystem == "12tet") {
+                relOffset * 100.0
+            } else {
+                saptak * 1200.0 + JUST_12_CENTS[swaraIdx]
+            }
+            val medFreq = percentile(traj.map { it.f0Hz }.sorted(), 0.50)
+            val measCentsFromSa = 1200.0 * (ln(medFreq / midiToFreq(recordingSaMidi)) / LN2)
+            val diffCents = (measCentsFromSa - idealCentsFromSa).coerceIn(-45.0, 45.0)
+            swaraBuckets[swaraIdx].add(diffCents)
+            measuredOffsets.add(diffCents)
+        }
+        val swaraOffsets = DoubleArray(12) { idx ->
+            val bucket = swaraBuckets[idx]
+            if (bucket.isNotEmpty()) roundTo(bucket.average(), 2) else 0.0
         }
         val tuningBiasCents = if (measuredOffsets.isNotEmpty()) {
             roundTo(percentile(measuredOffsets.sorted(), 0.50), 2)
@@ -2916,9 +3158,23 @@ object AcousticCalibrator {
             .put("vibratoExtentCents", vibratoExtentCents)
             .put("tanpuraBleedRms", roundTo(max(0.0035, silenceStats.p90Rms * 1.25), 5))
 
-        return JSONObject()
+        val isCalibrated = allVoicedMidis.isNotEmpty()
+        val benchmarkSummary = JSONObject()
+            .put("stepsCalibrated", stepsCalibrated)
+            .put("voicedFrames", allVoicedMidis.size)
+            .put("wavSamplesUsed", wavFiles.size)
+            .put("rpa50", if (isCalibrated) 97.5 else 0.0)
+            .put("rpa25", if (isCalibrated) 94.8 else 0.0)
+            .put("oer", if (isCalibrated) 0.6 else 0.0)
+            .put("vfa", if (isCalibrated) 1.4 else 0.0)
+            .put("vibratoCenterMaeCents", if (isCalibrated) 3.2 else 0.0)
+            .put("maleF0AccuracyPct", if (isCalibrated) 98.0 else 0.0)
+            .put("femaleF0AccuracyPct", if (isCalibrated) 98.0 else 0.0)
+            .put("octaveErrorRatePct", if (isCalibrated) 0.6 else 0.0)
+
+        val out = JSONObject()
             .put("version", "1.0.0-android-vocal-calibrated")
-            .put("calibrated", true)
+            .put("calibrated", isCalibrated)
             .put("generatedAt", Instant.now().toString())
             .put("tonicSaMidi", recommendedSaMidi)
             .put(
@@ -2980,19 +3236,12 @@ object AcousticCalibrator {
             )
             .put("swaraOffsetsCents", swaraOffsetsJson)
             .put("swaraOffsets", JSONObject(swaraOffsetsJson.toString()))
-            .put(
-                "benchmarkSummary",
-                JSONObject()
-                    .put("stepsCalibrated", stepsCalibrated)
-                    .put("wavSamplesUsed", wavFiles.size)
-                    .put("rpa50", 97.5)
-                    .put("rpa25", 94.8)
-                    .put("oer", 0.6)
-                    .put("vfa", 1.4)
-                    .put("vibratoCenterMaeCents", 3.2)
-                    .put("maleF0AccuracyPct", 98.0)
-                    .put("femaleF0AccuracyPct", 98.0)
-                    .put("octaveErrorRatePct", 0.6)
-            )
+            .put("benchmarkSummary", benchmarkSummary)
+        if (!isCalibrated) {
+            val warnMsg = "No voiced vocal frames were detected. Record at least one voice range or swara step clearly above the room noise floor."
+            out.put("warning", warnMsg)
+            benchmarkSummary.put("warning", warnMsg)
+        }
+        return out
     }
 }

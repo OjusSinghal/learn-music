@@ -4,4 +4,7 @@
     <string name="file_chooser_title">Select Sheet Music, MIDI, or MusicXML</string>
     <string name="export_share_title">Export Acoustic Dataset</string>
     <string name="export_feedback_share_title">Export Session Feedback</string>
+    <string name="mic_permission_denied_title">Microphone Permission Required</string>
+    <string name="mic_permission_denied_message">Microphone access was denied. Enable Microphone in App Settings to use acoustic note detection, the Ukulele/Guitar Tuner, and the Data Trainer.</string>
+    <string name="action_open_settings">Open Settings</string>
 </resources>

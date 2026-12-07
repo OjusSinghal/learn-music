@@ -257,56 +257,68 @@ class FeedbackApiAndStoreTest {
     @Test
     fun filtersFeedbackComputesSummaryMathAndExportsJson() {
         // Seed 4 entries across instruments and levels (no Thread.sleep needed; deterministic (timestamp, id) tie-breaker)
-        httpPostJson(
-            "/api/feedback",
-            JSONObject()
-                .put("id", "fb_1")
-                .put("instrument", "ukulele")
-                .put("levelNumber", 1)
-                .put("lessonId", "uku_l1_2")
-                .put("partId", "uku_l1_2_p1")
-                .put("rating", 5)
-                .put("tags", JSONArray(listOf("Great song", "Love lyrics")))
-                .put("comment", "Entry 1")
-                .toString()
+        assertEquals(
+            200,
+            httpPostJson(
+                "/api/feedback",
+                JSONObject()
+                    .put("id", "fb_1")
+                    .put("instrument", "ukulele")
+                    .put("levelNumber", 1)
+                    .put("lessonId", "uku_l1_2")
+                    .put("partId", "uku_l1_2_p1")
+                    .put("rating", 5)
+                    .put("tags", JSONArray(listOf("Great song", "Love lyrics")))
+                    .put("comment", "Entry 1")
+                    .toString()
+            ).status
         )
-        httpPostJson(
-            "/api/feedback",
-            JSONObject()
-                .put("id", "fb_2")
-                .put("instrument", "ukulele")
-                .put("levelNumber", 1)
-                .put("lessonId", "uku_l1_2")
-                .put("partId", "uku_l1_2_p2")
-                .put("rating", 4)
-                .put("tags", JSONArray(listOf("Great song", "Too easy")))
-                .put("comment", "Entry 2")
-                .toString()
+        assertEquals(
+            200,
+            httpPostJson(
+                "/api/feedback",
+                JSONObject()
+                    .put("id", "fb_2")
+                    .put("instrument", "ukulele")
+                    .put("levelNumber", 1)
+                    .put("lessonId", "uku_l1_2")
+                    .put("partId", "uku_l1_2_p2")
+                    .put("rating", 4)
+                    .put("tags", JSONArray(listOf("Great song", "Too easy")))
+                    .put("comment", "Entry 2")
+                    .toString()
+            ).status
         )
-        httpPostJson(
-            "/api/feedback",
-            JSONObject()
-                .put("id", "fb_3")
-                .put("instrument", "guitar")
-                .put("levelNumber", 2)
-                .put("lessonId", "gtr_l2_4")
-                .put("partId", "gtr_l2_4_p3")
-                .put("isInstrumental", true)
-                .put("rating", 4)
-                .put("tags", JSONArray(listOf("Great song")))
-                .put("comment", "Entry 3")
-                .toString()
+        assertEquals(
+            200,
+            httpPostJson(
+                "/api/feedback",
+                JSONObject()
+                    .put("id", "fb_3")
+                    .put("instrument", "guitar")
+                    .put("levelNumber", 2)
+                    .put("lessonId", "gtr_l2_4")
+                    .put("partId", "gtr_l2_4_p3")
+                    .put("isInstrumental", true)
+                    .put("rating", 4)
+                    .put("tags", JSONArray(listOf("Great song")))
+                    .put("comment", "Entry 3")
+                    .toString()
+            ).status
         )
-        httpPostJson(
-            "/api/feedback",
-            JSONObject()
-                .put("id", "fb_4")
-                .put("instrument", "piano")
-                .put("levelNumber", 2)
-                .put("lessonId", "l2_4")
-                .put("partId", "l2_4_p1")
-                .put("comment", "Comment only entry")
-                .toString()
+        assertEquals(
+            200,
+            httpPostJson(
+                "/api/feedback",
+                JSONObject()
+                    .put("id", "fb_4")
+                    .put("instrument", "piano")
+                    .put("levelNumber", 2)
+                    .put("lessonId", "l2_4")
+                    .put("partId", "l2_4_p1")
+                    .put("comment", "Comment only entry")
+                    .toString()
+            ).status
         )
 
         // All entries: newest first (fb_4 -> fb_3 -> fb_2 -> fb_1), summary avg = (5+4+4)/3 = 4.33
@@ -647,38 +659,47 @@ class FeedbackApiAndStoreTest {
         }
 
         // 4. Query-filtered GET /api/feedback/export preserves attachment filename & recomputes subset summary
-        httpPostJson(
-            "/api/feedback",
-            JSONObject()
-                .put("id", "exp_1")
-                .put("instrument", "ukulele")
-                .put("levelNumber", 1)
-                .put("lessonId", "uku_l1_1")
-                .put("partId", "uku_l1_1_p1")
-                .put("rating", 5)
-                .toString()
+        assertEquals(
+            200,
+            httpPostJson(
+                "/api/feedback",
+                JSONObject()
+                    .put("id", "exp_1")
+                    .put("instrument", "ukulele")
+                    .put("levelNumber", 1)
+                    .put("lessonId", "uku_l1_1")
+                    .put("partId", "uku_l1_1_p1")
+                    .put("rating", 5)
+                    .toString()
+            ).status
         )
-        httpPostJson(
-            "/api/feedback",
-            JSONObject()
-                .put("id", "exp_2")
-                .put("instrument", "guitar")
-                .put("levelNumber", 2)
-                .put("lessonId", "gtr_l2_1")
-                .put("partId", "gtr_l2_1_p2")
-                .put("rating", 3)
-                .toString()
+        assertEquals(
+            200,
+            httpPostJson(
+                "/api/feedback",
+                JSONObject()
+                    .put("id", "exp_2")
+                    .put("instrument", "guitar")
+                    .put("levelNumber", 2)
+                    .put("lessonId", "gtr_l2_1")
+                    .put("partId", "gtr_l2_1_p2")
+                    .put("rating", 3)
+                    .toString()
+            ).status
         )
-        httpPostJson(
-            "/api/feedback",
-            JSONObject()
-                .put("id", "exp_3")
-                .put("instrument", "ukulele")
-                .put("levelNumber", 2)
-                .put("lessonId", "uku_l2_1")
-                .put("partId", "uku_l2_1_p1")
-                .put("rating", 4)
-                .toString()
+        assertEquals(
+            200,
+            httpPostJson(
+                "/api/feedback",
+                JSONObject()
+                    .put("id", "exp_3")
+                    .put("instrument", "ukulele")
+                    .put("levelNumber", 2)
+                    .put("lessonId", "uku_l2_1")
+                    .put("partId", "uku_l2_1_p1")
+                    .put("rating", 4)
+                    .toString()
+            ).status
         )
 
         val filteredInst = httpGet("/api/feedback/export?instrument=ukulele")
@@ -698,5 +719,154 @@ class FeedbackApiAndStoreTest {
         assertEquals(3, fbJson.getInt("totalCount"))
         assertEquals("exp_2", fbJson.getJSONArray("entries").getJSONObject(0).getString("id"))
         assertEquals(3.0, fbJson.getJSONObject("summary").getDouble("averageRating"), 0.001)
+    }
+
+    @Test
+    fun enforcesSessionLruEvictionNonFiniteDoublesReservedMetricsCorruptBackupAndStartupTmpSweep() {
+        // 1. sanitizeSessionMetrics rejects invalid types for reserved keys (cannot leak through extra-keys loop)
+        val metricsPayload = JSONObject()
+            .put("id", "fb_reserved_metrics")
+            .put("instrument", "piano")
+            .put("rating", 4)
+            .put(
+                "sessionMetrics",
+                JSONObject()
+                    .put("stars", 2.5)
+                    .put(" stars ", 2.5)
+                    .put("completed", "yes")
+                    .put("accuracy", "not_a_number")
+                    .put("tempoMultiplier", "Infinity")
+                    .put("practiceMode", 12345)
+                    .put("playAlongEnabled", "true")
+                    .put("backingEnabled", 1)
+                    .put("vocalEnabled", "false")
+                    .put("customMetric", 77)
+            )
+        val metricsRes = httpPostJson("/api/feedback", metricsPayload.toString())
+        assertEquals(200, metricsRes.status)
+        val cleanedMetrics = metricsRes.json().getJSONObject("entry").getJSONObject("sessionMetrics")
+        assertFalse("Invalid float stars must be rejected", cleanedMetrics.has("stars"))
+        assertFalse("Invalid string completed must be rejected", cleanedMetrics.has("completed"))
+        assertFalse("Invalid string accuracy must be rejected", cleanedMetrics.has("accuracy"))
+        assertFalse("Invalid string tempoMultiplier must be rejected", cleanedMetrics.has("tempoMultiplier"))
+        assertFalse("Invalid int practiceMode must be rejected", cleanedMetrics.has("practiceMode"))
+        assertFalse("Invalid string playAlongEnabled must be rejected", cleanedMetrics.has("playAlongEnabled"))
+        assertFalse("Invalid int backingEnabled must be rejected", cleanedMetrics.has("backingEnabled"))
+        assertFalse("Invalid string vocalEnabled must be rejected", cleanedMetrics.has("vocalEnabled"))
+        assertEquals(77, cleanedMetrics.getInt("customMetric"))
+
+        // 2. Non-finite Double strings ("NaN", "Infinity", "-Infinity") in saveSessionRecordingMeta fall back safely
+        val nonFiniteMeta = JSONObject()
+            .put("instrument", "piano")
+            .put("sessionId", "nan_safe_session")
+            .put("playback", JSONObject().put("tempoMultiplier", "NaN"))
+            .put("accuracyBreakdown", JSONObject().put("accuracy", "Infinity"))
+            .put("audio", JSONObject().put("durationSec", "-Infinity"))
+        val nfResp = httpPostJson("/api/sessions/recording/meta", nonFiniteMeta.toString())
+        assertEquals(200, nfResp.status)
+        val nfEntry = nfResp.json().getJSONObject("entry")
+        assertEquals(1.0, nfEntry.getDouble("tempoMultiplier"), 1e-6)
+        assertEquals(0.0, nfEntry.getDouble("accuracy"), 1e-6)
+        assertEquals(0.0, nfEntry.getDouble("durationSec"), 1e-6)
+
+        // 3. listSessionRecordings re-sorts out-of-order index.json newest-first on read
+        dataStore.sessionIndexFile.writeText(
+            JSONObject()
+                .put(
+                    "recordings",
+                    JSONArray()
+                        .put(JSONObject().put("key", "piano:old").put("instrument", "piano").put("sessionId", "old").put("completedAt", "2026-01-01T00:00:01Z"))
+                        .put(JSONObject().put("key", "piano:newest").put("instrument", "piano").put("sessionId", "newest").put("completedAt", "2026-01-01T00:00:09Z"))
+                        .put(JSONObject().put("key", "piano:mid").put("instrument", "piano").put("sessionId", "mid").put("completedAt", "2026-01-01T00:00:05Z"))
+                )
+                .put("updated_at", "2026-01-01T00:00:09Z")
+                .toString(2),
+            Charsets.UTF_8
+        )
+        val sortedList = dataStore.listSessionRecordings("piano").getJSONArray("recordings")
+        assertEquals(3, sortedList.length())
+        assertEquals("newest", sortedList.getJSONObject(0).getString("sessionId"))
+        assertEquals("mid", sortedList.getJSONObject(1).getString("sessionId"))
+        assertEquals("old", sortedList.getJSONObject(2).getString("sessionId"))
+
+        // 4. Corrupt JSON recovery creates .corrupt.bak backups BEFORE overwriting (feedback, manifest, session index)
+        val corruptFeedbackText = "{broken_feedback!!!"
+        dataStore.feedbackLogFile.writeText(corruptFeedbackText, Charsets.UTF_8)
+        assertTrue(dataStore.saveFeedback(JSONObject().put("id", "fb_bak_test").put("instrument", "piano").put("rating", 5)).getBoolean("ok"))
+        val fbBak = File(dataStore.feedbackDir, "feedback_log.json.corrupt.bak")
+        assertTrue("Expected feedback_log.json.corrupt.bak", fbBak.exists())
+        assertEquals(corruptFeedbackText, fbBak.readText(Charsets.UTF_8))
+
+        val corruptManifestText = "{broken_manifest!!!"
+        dataStore.pianoManifestFile.writeText(corruptManifestText, Charsets.UTF_8)
+        assertTrue(dataStore.saveDatasetSample("piano", JSONObject().put("id", "bak_step"), "").getBoolean("success"))
+        val manifestBak = File(dataStore.pianoDatasetDir, "manifest.json.corrupt.bak")
+        assertTrue("Expected manifest.json.corrupt.bak", manifestBak.exists())
+        assertEquals(corruptManifestText, manifestBak.readText(Charsets.UTF_8))
+
+        val corruptIndexText = "{broken_index!!!"
+        dataStore.sessionIndexFile.writeText(corruptIndexText, Charsets.UTF_8)
+        assertTrue(dataStore.saveSessionRecordingMeta(JSONObject().put("instrument", "piano").put("sessionId", "bak_sess")).getBoolean("success"))
+        val idxBak = File(dataStore.sessionRecordingsDir, "index.json.corrupt.bak")
+        assertTrue("Expected index.json.corrupt.bak", idxBak.exists())
+        assertEquals(corruptIndexText, idxBak.readText(Charsets.UTF_8))
+
+        // 5. Startup *.tmp sweep cleans orphaned temp files on AppDataStore initialization
+        val sweepBase = tempFolder.newFolder("tmp_sweep_store")
+        val strayTmp1 = File(File(sweepBase, "learning_feedback").apply { mkdirs() }, "feedback_log.json.99.tmp").apply { writeText("partial") }
+        val strayTmp2 = File(File(sweepBase, "audio_dataset/samples").apply { mkdirs() }, "step_01.wav.42.tmp").apply { writeText("partial") }
+        val strayTmp3 = File(File(sweepBase, "session_recordings/piano").apply { mkdirs() }, "s1.wav.7.tmp").apply { writeText("partial") }
+        AppDataStore(baseDir = sweepBase)
+        assertFalse("Startup sweep must delete stray feedback .tmp", strayTmp1.exists())
+        assertFalse("Startup sweep must delete stray dataset .tmp", strayTmp2.exists())
+        assertFalse("Startup sweep must delete stray session .tmp", strayTmp3.exists())
+
+        // 6. LRU session recording eviction cap (default 200 MB, tested with small 12 KB cap)
+        val lruBase = tempFolder.newFolder("lru_cap_store")
+        val lruStore = AppDataStore(baseDir = lruBase, maxSessionRecordingsBytes = 12_000L)
+        fun makeRiffWav(size: Int): ByteArray = ByteArray(size) { i ->
+            when (i) {
+                0 -> 'R'.code.toByte()
+                1 -> 'I'.code.toByte()
+                2 -> 'F'.code.toByte()
+                3 -> 'F'.code.toByte()
+                else -> (i and 0xFF).toByte()
+            }
+        }
+        val wav4k = makeRiffWav(4_000)
+
+        lruStore.saveSessionRecordingAudio("piano", "s1", wav4k)
+        lruStore.saveSessionRecordingMeta(JSONObject().put("instrument", "piano").put("sessionId", "s1").put("completedAt", "2026-01-01T00:00:01Z"))
+        lruStore.saveSessionRecordingAudio("piano", "s2", wav4k)
+        lruStore.saveSessionRecordingMeta(JSONObject().put("instrument", "piano").put("sessionId", "s2").put("completedAt", "2026-01-01T00:00:02Z"))
+
+        // Plant a stale orphaned .wav (no index entry)
+        val orphanWav = File(File(lruStore.sessionRecordingsDir, "piano"), "orphan_stale.wav").apply {
+            writeBytes(wav4k)
+            setLastModified(System.currentTimeMillis() - 60_000L)
+        }
+        assertTrue(orphanWav.exists())
+
+        // Saving s3 pushes over 12 KB -> prunes orphan_stale.wav first, then evicts oldest indexed s1, preserving s2 & s3
+        lruStore.saveSessionRecordingAudio("piano", "s3", wav4k)
+        lruStore.saveSessionRecordingMeta(JSONObject().put("instrument", "piano").put("sessionId", "s3").put("completedAt", "2026-01-01T00:00:03Z"))
+
+        assertFalse("Stale orphan WAV must be pruned when over budget", orphanWav.exists())
+        assertFalse("Oldest indexed WAV s1 must be evicted", File(lruStore.sessionRecordingsDir, "piano/s1.wav").exists())
+        assertFalse("Oldest indexed JSON s1 must be evicted", File(lruStore.sessionRecordingsDir, "piano/s1.json").exists())
+        assertTrue("Newer s2 WAV must remain", File(lruStore.sessionRecordingsDir, "piano/s2.wav").exists())
+        assertTrue("Current s3 WAV must remain", File(lruStore.sessionRecordingsDir, "piano/s3.wav").exists())
+
+        val remainingRecs = lruStore.listSessionRecordings("piano").getJSONArray("recordings")
+        assertEquals(2, remainingRecs.length())
+        assertEquals("s3", remainingRecs.getJSONObject(0).getString("sessionId"))
+        assertEquals("s2", remainingRecs.getJSONObject(1).getString("sessionId"))
+
+        // Currently-written session is NEVER deleted even if larger than the cap itself
+        val wav15k = makeRiffWav(15_000)
+        lruStore.saveSessionRecordingAudio("piano", "s4_huge", wav15k)
+        assertTrue("Currently-written WAV must never be self-evicted", File(lruStore.sessionRecordingsDir, "piano/s4_huge.wav").exists())
+        assertFalse("Older s2 must be evicted to make room", File(lruStore.sessionRecordingsDir, "piano/s2.wav").exists())
+        assertFalse("Older s3 must be evicted to make room", File(lruStore.sessionRecordingsDir, "piano/s3.wav").exists())
     }
 }

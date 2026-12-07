@@ -985,13 +985,25 @@ export class SoundCollectionTrainer {
                 this.dom.btnRecalibrateDetector.innerHTML = `<span>${copy.recalBusy}</span>`;
                 try {
                     const data = await this.storage.recalibrate();
-                    if (this.mic && typeof this.mic.reloadCalibrationProfile === "function") {
-                        this.mic.reloadCalibrationProfile(data.profile, activeInst);
+                    const isCalibrated = data?.calibrated !== false && data?.profile?.calibrated !== false;
+                    if (data?.profile) {
+                        if (this.mic && typeof this.mic.reloadCalibrationProfile === "function") {
+                            this.mic.reloadCalibrationProfile(data.profile, activeInst);
+                        }
+                        if (typeof this.onProfileUpdated === "function") {
+                            this.onProfileUpdated(data.profile, activeInst);
+                        }
                     }
-                    if (typeof this.onProfileUpdated === "function") {
-                        this.onProfileUpdated(data.profile, activeInst);
-                    }
-                    if (activeInst === "vocal") {
+                    if (!isCalibrated) {
+                        const reason = data?.message
+                            || data?.profile?.message
+                            || data?.reason
+                            || "Needs anchor samples — record a few reference notes before calibrating.";
+                        this.dom.btnRecalibrateDetector.innerHTML = `<span>Needs anchor samples</span>`;
+                        if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
+                            window.showAppToast(reason, "info");
+                        }
+                    } else if (activeInst === "vocal") {
                         const vp = data.profile?.voiceProfile || {};
                         const recVoice = (vp.detectedVoiceType || vp.voiceType || this.vocalConfig.voiceType) === "female"
                             ? "Female"
@@ -1019,10 +1031,13 @@ export class SoundCollectionTrainer {
                         const instDisplay = activeInst === "ukulele"
                             ? "Ukulele"
                             : (activeInst === "guitar" ? "Guitar" : "Piano");
-                        this.dom.btnRecalibrateDetector.innerHTML = `<span>✓ Calibrated (${polyF1 ?? 100}% ${metricLabel})</span>`;
+                        const metricSuffix = Number.isFinite(Number(polyF1))
+                            ? ` (${polyF1}% ${metricLabel})`
+                            : "";
+                        this.dom.btnRecalibrateDetector.innerHTML = `<span>✓ Calibrated${metricSuffix}</span>`;
                         if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
                             window.showAppToast(
-                                `${instDisplay} detector calibrated (${polyF1 ?? 100}% ${metricLabel})`,
+                                `${instDisplay} detector calibrated${metricSuffix}`,
                                 "success"
                             );
                         }
@@ -1144,7 +1159,7 @@ export class SoundCollectionTrainer {
 
         // Attach existing mic stream if present
         if (this.mic && this.mic.stream) {
-            this.recorder.ensureMicrophone(this.mic.stream);
+            Promise.resolve(this.recorder.ensureMicrophone(this.mic.stream)).catch(() => {});
         }
 
         this.renderActiveStep();
@@ -2082,7 +2097,13 @@ export class SoundCollectionTrainer {
         const step = this.filteredSteps[this.currentStepIdx];
         if (!step) return;
 
-        const micReady = await this.recorder.ensureMicrophone();
+        let micReady = false;
+        try {
+            micReady = await this.recorder.ensureMicrophone();
+        } catch (err) {
+            if (this.recorder) this.recorder.lastError = err;
+            micReady = false;
+        }
         if (!micReady || !this.isOpen) {
             if (!this.isOpen) {
                 const sharedWithActiveMic = Boolean(
@@ -2093,6 +2114,18 @@ export class SoundCollectionTrainer {
                     this.recorder.stream === this.mic.stream
                 );
                 this.recorder.releaseMicrophone({ stopTracks: !sharedWithActiveMic });
+            } else {
+                const err = this.recorder?.lastError;
+                const denied = err && (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+                const msg = denied
+                    ? "Microphone access was denied. Enable mic permission in app settings to record training samples."
+                    : (err?.message
+                        ? `Unable to access microphone: ${err.message}`
+                        : "Unable to access microphone for recording.");
+                this.resetCountdownStage("MIC OFF", "!");
+                if (typeof window !== "undefined" && typeof window.showAppToast === "function") {
+                    window.showAppToast(msg, "error");
+                }
             }
             return;
         }

@@ -3,8 +3,11 @@ package com.ojussinghal.learnmusic
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -15,6 +18,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.nio.ByteBuffer
@@ -22,7 +27,9 @@ import java.nio.ByteOrder
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import kotlin.math.PI
 import kotlin.math.pow
@@ -310,7 +317,7 @@ class LocalAppServerTest {
             .put("metadata", JSONObject().put("id", "step_01_silence").put("category", "silence").put("filename", "step_01_silence.wav"))
             .put("audioBase64", silB64)
         val pianoC4Req = JSONObject()
-            .put("metadata", JSONObject().put("id", "step_09_c4").put("category", "anchor").put("filename", "step_09_c4.wav").put("expectedMidis", JSONArray(listOf(60))))
+            .put("metadata", JSONObject().put("id", "step_09_c4").put("category", "single_treble").put("filename", "step_09_c4.wav").put("expectedMidis", JSONArray(listOf(60))))
             .put("audioBase64", c4B64)
 
         assertEquals(200, httpPost("/api/dataset/sample", pianoSilReq.toString().toByteArray()).first)
@@ -429,7 +436,7 @@ class LocalAppServerTest {
 
         // Seed 1 Piano & 1 Ukulele sample so we can verify strict 3-way isolation on vocal reset
         val pReq = JSONObject()
-            .put("metadata", JSONObject().put("id", "step_09_c4").put("category", "anchor").put("filename", "step_09_c4.wav").put("expectedMidis", JSONArray(listOf(60))))
+            .put("metadata", JSONObject().put("id", "step_09_c4").put("category", "single_treble").put("filename", "step_09_c4.wav").put("expectedMidis", JSONArray(listOf(60))))
             .put("audioBase64", Base64.getEncoder().encodeToString(pianoWav))
         val uReq = JSONObject()
             .put("metadata", JSONObject().put("id", "uku_step_05_open_a4").put("category", "open_strings").put("filename", "uku_step_05_open_a4.wav").put("expectedMidis", JSONArray(listOf(69))))
@@ -587,7 +594,7 @@ class LocalAppServerTest {
 
         // Seed 1 Piano, 1 Ukulele & 1 Vocal sample to verify strict 4-way isolation on guitar reset
         val pReq = JSONObject()
-            .put("metadata", JSONObject().put("id", "step_09_c4").put("category", "anchor").put("filename", "step_09_c4.wav").put("expectedMidis", JSONArray(listOf(60))))
+            .put("metadata", JSONObject().put("id", "step_09_c4").put("category", "single_treble").put("filename", "step_09_c4.wav").put("expectedMidis", JSONArray(listOf(60))))
             .put("audioBase64", Base64.getEncoder().encodeToString(pianoWav))
         val uReq = JSONObject()
             .put("metadata", JSONObject().put("id", "uku_step_05_open_a4").put("category", "open_strings").put("filename", "uku_step_05_open_a4.wav").put("expectedMidis", JSONArray(listOf(69))))
@@ -1031,5 +1038,481 @@ class LocalAppServerTest {
         assertFalse(recalErrJson.getBoolean("success"))
         assertTrue(recalErrJson.has("error") && !recalErrJson.isNull("error"))
         assertTrue(recalErrJson.getString("error").isNotBlank())
+    }
+
+    @Test
+    fun enforcesStrictHostAndOriginValidationAndRemovesWildcardCors() {
+        val port = server.port
+
+        // 1. Disallowed Host headers (DNS rebinding / wrong port / missing HTTP/1.1 Host / duplicate Host) -> 403
+        val badHostRequests = listOf(
+            "GET /api/songs HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n",
+            "GET /api/songs HTTP/1.1\r\nHost: 127.0.0.1.evil.example:$port\r\nConnection: close\r\n\r\n",
+            "GET /api/songs HTTP/1.1\r\nHost: 127.0.0.1:${port + 1}\r\nConnection: close\r\n\r\n",
+            "GET /api/songs HTTP/1.1\r\nHost: localhost:${port + 1}\r\nConnection: close\r\n\r\n",
+            "GET /api/songs HTTP/1.1\r\nHost: 192.168.1.25:$port\r\nConnection: close\r\n\r\n",
+            "GET /api/songs HTTP/1.1\r\nConnection: close\r\n\r\n",
+            "GET /api/songs HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nHost: localhost:$port\r\nConnection: close\r\n\r\n"
+        )
+        for (req in badHostRequests) {
+            val res = rawHttpExchange(req.toByteArray(Charsets.US_ASCII))
+            assertEquals("Expected 403 for bad Host request: $req", 403, res.statusCode)
+            assertNull("Must not reflect CORS header on 403", res.header("access-control-allow-origin"))
+        }
+
+        // Valid loopback Hosts succeed and NEVER emit wildcard Access-Control-Allow-Origin: *
+        for (validHost in listOf("127.0.0.1:$port", "localhost:$port", "127.0.0.1", "LOCALHOST")) {
+            val req = "GET /api/songs HTTP/1.1\r\nHost: $validHost\r\nConnection: close\r\n\r\n"
+            val res = rawHttpExchange(req.toByteArray(Charsets.US_ASCII))
+            assertEquals("Expected 200 for valid Host $validHost", 200, res.statusCode)
+            assertNull("Origin-less request must not set Access-Control-Allow-Origin", res.header("access-control-allow-origin"))
+            assertEquals("Origin", res.header("vary"))
+        }
+
+        // HTTP/1.0 without Host is allowed
+        val http10 = rawHttpExchange("GET /api/songs HTTP/1.0\r\n\r\n".toByteArray(Charsets.US_ASCII))
+        assertEquals(200, http10.statusCode)
+        assertNull(http10.header("access-control-allow-origin"))
+
+        // 2. Disallowed Origin headers -> 403 across GET, HEAD, POST, OPTIONS
+        val badOrigins = listOf(
+            "https://evil.example",
+            "http://evil.example:$port",
+            "null",
+            "",
+            "http://127.0.0.1:${port + 1}",
+            "http://localhost:${port + 1}",
+            "http://127.0.0.1",
+            "http://127.0.0.1:$port.evil.com"
+        )
+        for (method in listOf("GET", "HEAD", "POST", "OPTIONS")) {
+            for (badOrigin in badOrigins) {
+                val res = rawHttpRequest(
+                    method = method,
+                    rawTarget = "/api/songs",
+                    extraHeaders = mapOf("Origin" to badOrigin, "Content-Length" to "0")
+                )
+                assertEquals("Expected 403 for $method with Origin '$badOrigin'", 403, res.statusCode)
+                assertNull(res.header("access-control-allow-origin"))
+                if (method == "HEAD") {
+                    assertEquals("HEAD 403 must send 0-byte body", 0, res.body.size)
+                }
+            }
+        }
+
+        // Duplicate Origin headers -> 403
+        val dupOriginReq = (
+            "GET /api/songs HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Origin: http://127.0.0.1:$port\r\n" +
+                "Origin: http://localhost:$port\r\n" +
+                "Connection: close\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(403, rawHttpExchange(dupOriginReq).statusCode)
+
+        // 3. Valid exact loopback Origin is reflected + Vary: Origin on GET and OPTIONS
+        for (goodOrigin in listOf("http://127.0.0.1:$port", "http://localhost:$port")) {
+            val getRes = rawHttpRequest("GET", "/api/songs", extraHeaders = mapOf("Origin" to goodOrigin))
+            assertEquals(200, getRes.statusCode)
+            assertEquals(goodOrigin, getRes.header("access-control-allow-origin"))
+            assertEquals("Origin", getRes.header("vary"))
+
+            val optRes = rawHttpRequest("OPTIONS", "/api/songs", extraHeaders = mapOf("Origin" to goodOrigin))
+            assertEquals(200, optRes.statusCode)
+            assertEquals(goodOrigin, optRes.header("access-control-allow-origin"))
+            assertEquals("Origin", optRes.header("vary"))
+            assertTrue(optRes.header("access-control-allow-methods")?.contains("OPTIONS") == true)
+            assertEquals(0, optRes.body.size)
+        }
+    }
+
+    @Test
+    fun enforcesHttp11FramingLimitsChunkedEdgeCasesHeadApiAndOccupiedPortFallback() {
+        val port = server.port
+
+        // 1. 414 URI Too Long (> 8 KB request line)
+        val longTarget = "/api/songs?" + "a".repeat(9_000)
+        val res414 = rawHttpRequest("GET", longTarget)
+        assertEquals(414, res414.statusCode)
+
+        // 2. 431 Header Line Too Long & >100 Headers — including HEAD returning 0-byte body
+        val longHeaderVal = "x".repeat(9_000)
+        val get431Line = rawHttpRequest("GET", "/api/songs", extraHeaders = mapOf("X-Long" to longHeaderVal))
+        assertEquals(431, get431Line.statusCode)
+        val head431Line = rawHttpRequest("HEAD", "/api/songs", extraHeaders = mapOf("X-Long" to longHeaderVal))
+        assertEquals(431, head431Line.statusCode)
+        assertEquals("HEAD 431 must have 0-byte body", 0, head431Line.body.size)
+
+        val tooManyHeaders = LinkedHashMap<String, String>()
+        for (i in 1..102) tooManyHeaders["X-Hdr-$i"] = "v$i"
+        val head431Count = rawHttpRequest("HEAD", "/api/songs", extraHeaders = tooManyHeaders)
+        assertEquals(431, head431Count.statusCode)
+        assertEquals("HEAD 431 (count) must have 0-byte body", 0, head431Count.body.size)
+
+        // 3. Malformed request line & truncated headers (EOF before blank line) -> 400
+        assertEquals(400, rawHttpExchange("MALFORMED_LINE\r\n\r\n".toByteArray(Charsets.US_ASCII)).statusCode)
+        assertEquals(400, rawHttpExchange("GET /api/songs BADPROTO\r\nHost: 127.0.0.1:$port\r\n\r\n".toByteArray(Charsets.US_ASCII)).statusCode)
+        val truncHeaders = "GET /api/songs HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nX-Cut: 1".toByteArray(Charsets.US_ASCII)
+        assertEquals(400, rawHttpExchange(truncHeaders, shutdownOutput = true).statusCode)
+
+        // 4. Both Transfer-Encoding and Content-Length -> 400 (RFC 9112 §6.3)
+        val teAndClReq = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Content-Length: 5\r\n" +
+                "Connection: close\r\n\r\n0\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(400, rawHttpExchange(teAndClReq).statusCode)
+
+        // 5. Duplicate Transfer-Encoding cannot bypass 501 (gzip + chunked -> 501; chunked + chunked -> 400)
+        val dupTeBypassReq = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Transfer-Encoding: gzip\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Connection: close\r\n\r\n0\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(501, rawHttpExchange(dupTeBypassReq).statusCode)
+
+        val dupChunkedReq = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Connection: close\r\n\r\n0\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(400, rawHttpExchange(dupChunkedReq).statusCode)
+
+        // 6. Reject leading '+' on Content-Length and chunk hex size -> 400
+        assertEquals(
+            400,
+            rawHttpRequest("POST", "/api/songs/save", extraHeaders = mapOf("Content-Length" to "+2"), body = "{}".toByteArray()).statusCode
+        )
+        val plusHexChunk = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Connection: close\r\n\r\n+2\r\n{}\r\n0\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(400, rawHttpExchange(plusHexChunk).statusCode)
+
+        // 7. Chunked edge cases: overflow 413, bad hex 400, truncated chunk 400, missing CRLF 400, trailers 200, Expect: 100-continue + chunked 200
+        val overflowChunk = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Connection: close\r\n\r\n3200001\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(413, rawHttpExchange(overflowChunk, shutdownOutput = true).statusCode)
+
+        val badHexChunk = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Connection: close\r\n\r\nZZ\r\nab\r\n0\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(400, rawHttpExchange(badHexChunk).statusCode)
+
+        val truncatedChunk = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Connection: close\r\n\r\n20\r\nshort"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(400, rawHttpExchange(truncatedChunk, shutdownOutput = true).statusCode)
+
+        val missingCrlfChunk = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:$port\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Connection: close\r\n\r\n2\r\n{}XX0\r\n\r\n"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(400, rawHttpExchange(missingCrlfChunk).statusCode)
+
+        // Valid chunked with trailers + Expect: 100-continue
+        val trailerSong = JSONObject()
+            .put("id", "chunked_trailer_song")
+            .put("title", "Chunked Trailer Etude")
+            .put("bpm", 90)
+            .put("notes", JSONArray().put(JSONObject().put("pitch", 60).put("time", 0.0).put("duration", 0.5)))
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        Socket("127.0.0.1", port).use { sock ->
+            sock.soTimeout = 5_000
+            val out = sock.getOutputStream()
+            val inp = sock.getInputStream()
+            val hdr = (
+                "POST /api/songs/save HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1:$port\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Expect: 100-continue\r\n" +
+                    "Transfer-Encoding: chunked\r\n" +
+                    "Connection: close\r\n\r\n"
+                ).toByteArray(Charsets.US_ASCII)
+            out.write(hdr)
+            out.flush()
+            assertEquals("HTTP/1.1 100 Continue", readAsciiLine(inp))
+            assertEquals("", readAsciiLine(inp))
+
+            out.write("${trailerSong.size.toString(16)}\r\n".toByteArray(Charsets.US_ASCII))
+            out.write(trailerSong)
+            out.write("\r\n0\r\nX-Checksum: ok\r\n\r\n".toByteArray(Charsets.US_ASCII))
+            out.flush()
+
+            val res = parseRawHttpResponse(inp.readBytes())
+            assertEquals(200, res.statusCode)
+            assertEquals("chunked_trailer_song", JSONObject(res.bodyText()).getString("id"))
+        }
+
+        // 8. 405 Method Not Allowed includes Allow header
+        val res405 = rawHttpRequest("DELETE", "/api/songs")
+        assertEquals(405, res405.statusCode)
+        assertEquals("GET, HEAD, POST, OPTIONS", res405.header("allow"))
+
+        // 9. HEAD on /api/* & /api/dataset/*/zip returns 0-byte body + Content-Length; HEAD invalid Range -> 416 0-byte body
+        for (apiRoute in listOf(
+            "/api/songs",
+            "/api/dataset/summary",
+            "/api/dataset/ukulele/summary",
+            "/api/dataset/zip",
+            "/api/dataset/ukulele/zip",
+            "/api/sessions/recordings",
+            "/api/backing/packs",
+            "/api/feedback"
+        )) {
+            val headRes = rawHttpRequest("HEAD", apiRoute)
+            assertEquals("Expected 200 on HEAD $apiRoute", 200, headRes.statusCode)
+            assertEquals("Expected 0-byte body on HEAD $apiRoute", 0, headRes.body.size)
+            val cl = headRes.header("content-length")?.toLongOrNull() ?: -1L
+            assertTrue("Expected positive Content-Length on HEAD $apiRoute", cl > 0L)
+            if (apiRoute.endsWith("/zip")) {
+                assertTrue(headRes.header("content-disposition")?.contains(".zip") == true)
+            }
+        }
+
+        val wavBytes = synthesizeMonoWavBytes(48000, 0.2, 60.0)
+        assertEquals(200, httpPost("/api/sessions/recording/audio?instrument=piano&sessionId=head_416_check", wavBytes, "audio/wav").first)
+        val head416 = rawHttpRequest("HEAD", "/session_recordings/piano/head_416_check.wav", extraHeaders = mapOf("Range" to "bytes=999999-"))
+        assertEquals(416, head416.statusCode)
+        assertEquals(0, head416.body.size)
+        assertEquals("bytes */${wavBytes.size}", head416.header("content-range"))
+
+        // 10. Duplicate query param first-wins (matching server.py parse_qs)
+        assertEquals(
+            200,
+            httpPost("/api/feedback", JSONObject().put("id", "q_uku").put("instrument", "ukulele").put("rating", 5).toString().toByteArray()).first
+        )
+        assertEquals(
+            200,
+            httpPost("/api/feedback", JSONObject().put("id", "q_gtr").put("instrument", "guitar").put("rating", 4).toString().toByteArray()).first
+        )
+        val (dupQCode, _, dupQBody) = httpGet("/api/feedback?instrument=ukulele&instrument=guitar")
+        assertEquals(200, dupQCode)
+        val dupQEntries = JSONObject(dupQBody.decodeToString()).getJSONArray("entries")
+        assertEquals(1, dupQEntries.length())
+        assertEquals("q_uku", dupQEntries.getJSONObject(0).getString("id"))
+
+        // 11. Occupied preferred port retries and falls back cleanly to an ephemeral port; stop() closes idle client sockets promptly
+        ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).use { occupied ->
+            val occupiedPort = occupied.localPort
+            val fallbackServer = LocalAppServer(
+                dataStore = dataStore,
+                staticAssetReader = { null },
+                preferredPort = occupiedPort
+            )
+            try {
+                val bound = fallbackServer.start()
+                assertTrue("Expected valid fallback port > 0", bound > 0)
+                assertFalse("Fallback port must differ from occupied port", bound == occupiedPort)
+                assertEquals(200, rawHttpRequest("GET", "/api/songs", port = bound).statusCode)
+
+                // Open an idle socket that sends nothing, then call stop() -> socket must unblock well under 15s soTimeout
+                Socket("127.0.0.1", bound).use { idleClient ->
+                    idleClient.soTimeout = 4_000
+                    val startNs = System.nanoTime()
+                    val stopper = Thread {
+                        Thread.sleep(80)
+                        fallbackServer.stop()
+                    }
+                    stopper.start()
+                    val closedFast = try {
+                        idleClient.getInputStream().read() == -1
+                    } catch (_: Exception) {
+                        true
+                    }
+                    stopper.join(2_000)
+                    val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                    assertTrue("Expected idle client socket to unblock on stop()", closedFast)
+                    assertTrue("Expected stop() to close active clients quickly (took ${elapsedMs}ms)", elapsedMs < 3_000L)
+                }
+            } finally {
+                fallbackServer.stop()
+            }
+        }
+    }
+
+    @Test
+    fun enforcesPianoResetIsolationStreamingZipBase64HygieneAndConcurrentWrites() {
+        val pianoSil = synthesizeMonoWavBytes(48000, 0.30, null)
+        val pianoC4 = synthesizeMonoWavBytes(48000, 0.35, 60.0)
+        val ukuA4 = synthesizeMonoWavBytes(48000, 0.30, 69.0)
+        val gtrE2 = synthesizeMonoWavBytes(48000, 0.30, 40.0)
+        val vocSa = synthesizeMonoWavBytes(48000, 0.30, 49.0)
+
+        // 1. Empty dataset streaming ZIP produces a valid ZIP with 0 WAVs
+        val emptyZipFile = File(tempFolder.root, "empty_streamed.zip")
+        val emptyZipLen = dataStore.writeDatasetZipToFile("piano", emptyZipFile)
+        assertTrue(emptyZipLen > 0L)
+        assertTrue(emptyZipFile.exists())
+        val emptyEntries = mutableListOf<String>()
+        ZipInputStream(emptyZipFile.inputStream()).use { zis ->
+            while (true) {
+                val e = zis.nextEntry ?: break
+                emptyEntries.add(e.name)
+            }
+        }
+        assertTrue(emptyEntries.none { it.endsWith(".wav") })
+
+        // 2. Invalid Base64 sample upload returns 400; whitespace-padded Base64 succeeds 200
+        val badB64Req = JSONObject()
+            .put("metadata", JSONObject().put("id", "bad_b64").put("filename", "bad_b64.wav"))
+            .put("audioBase64", "!!!not_valid_base64@@@")
+        assertEquals(400, httpPost("/api/dataset/sample", badB64Req.toString().toByteArray()).first)
+
+        val rawB64 = Base64.getEncoder().encodeToString(pianoC4)
+        val spacedB64 = "  ${rawB64.substring(0, 24)} \t\r\n ${rawB64.substring(24)}  "
+        val wsReq = JSONObject()
+            .put("metadata", JSONObject().put("id", "step_09_c4").put("category", "single_treble").put("filename", "old_c4_name.wav").put("expectedMidis", JSONArray(listOf(60))))
+            .put("audioBase64", spacedB64)
+        assertEquals(200, httpPost("/api/dataset/sample", wsReq.toString().toByteArray()).first)
+        assertArrayEquals(pianoC4, dataStore.getSampleWavFile("piano", "old_c4_name.wav")!!.readBytes())
+
+        // 3. Re-recording same stepId with a DIFFERENT filename deletes old orphaned WAV
+        val renameReq = JSONObject()
+            .put("metadata", JSONObject().put("id", "step_09_c4").put("category", "single_treble").put("filename", "step_09_c4.wav").put("expectedMidis", JSONArray(listOf(60))))
+            .put("audioBase64", rawB64)
+        assertEquals(200, httpPost("/api/dataset/sample", renameReq.toString().toByteArray()).first)
+        assertNull("Old orphaned WAV must be deleted on filename change", dataStore.getSampleWavFile("piano", "old_c4_name.wav"))
+        assertNotNull(dataStore.getSampleWavFile("piano", "step_09_c4.wav"))
+
+        // 4. Long filename (>250 chars) caps stem safely while preserving .wav
+        val longName = "x".repeat(300) + ".wav"
+        val longResp = dataStore.saveDatasetSample(
+            "piano",
+            JSONObject().put("id", "long_step").put("filename", longName),
+            Base64.getEncoder().encodeToString(pianoSil)
+        )
+        val savedLongName = longResp.getString("filename")
+        assertTrue(savedLongName.endsWith(".wav"))
+        assertTrue("Expected capped filename length <= 100, got ${savedLongName.length}", savedLongName.length <= 100)
+        assertNotNull(dataStore.getSampleWavFile("piano", savedLongName))
+
+        // 5. writeDatasetZipToFile streams valid ZIP matching HTTP /api/dataset/zip
+        val streamedZip = File(tempFolder.root, "piano_streamed.zip")
+        val writtenBytes = dataStore.writeDatasetZipToFile("piano", streamedZip)
+        assertEquals(streamedZip.length(), writtenBytes)
+        val zipEntries = mutableSetOf<String>()
+        ZipInputStream(streamedZip.inputStream()).use { zis ->
+            while (true) {
+                val e = zis.nextEntry ?: break
+                zipEntries.add(e.name)
+            }
+        }
+        assertTrue(zipEntries.contains("manifest.json"))
+        assertTrue(zipEntries.contains("samples/step_09_c4.wav"))
+        assertTrue(zipEntries.contains("samples/$savedLongName"))
+
+        // 6. Seed Ukulele, Guitar & Vocal samples, calibrate Piano, then POST /api/dataset/reset -> ONLY Piano cleared!
+        assertEquals(
+            200,
+            httpPost(
+                "/api/dataset/ukulele/sample",
+                JSONObject().put("metadata", JSONObject().put("id", "uku_1").put("filename", "uku_1.wav"))
+                    .put("audioBase64", Base64.getEncoder().encodeToString(ukuA4)).toString().toByteArray()
+            ).first
+        )
+        assertEquals(
+            200,
+            httpPost(
+                "/api/dataset/guitar/sample",
+                JSONObject().put("metadata", JSONObject().put("id", "gtr_1").put("filename", "gtr_1.wav"))
+                    .put("audioBase64", Base64.getEncoder().encodeToString(gtrE2)).toString().toByteArray()
+            ).first
+        )
+        assertEquals(
+            200,
+            httpPost(
+                "/api/dataset/vocal/sample",
+                JSONObject().put("metadata", JSONObject().put("id", "voc_1").put("filename", "voc_1.wav"))
+                    .put("audioBase64", Base64.getEncoder().encodeToString(vocSa)).toString().toByteArray()
+            ).first
+        )
+        assertEquals(200, httpPost("/api/dataset/recalibrate", ByteArray(0)).first)
+        assertEquals(200, httpGet("/api/dataset/profile").first)
+
+        assertEquals(200, httpPost("/api/dataset/reset", ByteArray(0)).first)
+        assertEquals(404, httpGet("/api/dataset/profile").first)
+        assertEquals(0, JSONObject(httpGet("/api/dataset/summary").third.decodeToString()).getInt("wav_file_count"))
+        assertEquals(1, JSONObject(httpGet("/api/dataset/ukulele/summary").third.decodeToString()).getInt("wav_file_count"))
+        assertEquals(1, JSONObject(httpGet("/api/dataset/guitar/summary").third.decodeToString()).getInt("wav_file_count"))
+        assertEquals(1, JSONObject(httpGet("/api/dataset/vocal/summary").third.decodeToString()).getInt("wav_file_count"))
+
+        // 7. Concurrent POST writes to feedback, dataset samples, and session recordings stay corruption-free
+        val pool = Executors.newFixedThreadPool(8)
+        try {
+            val startLatch = CountDownLatch(1)
+            val tasks = (1..8).map { idx ->
+                pool.submit(Callable {
+                    startLatch.await(5, TimeUnit.SECONDS)
+                    val fbRes = httpPost(
+                        "/api/feedback",
+                        JSONObject().put("id", "conc_fb_$idx").put("instrument", "piano").put("rating", (idx % 5) + 1)
+                            .put("comment", "Concurrent feedback #$idx").toString().toByteArray()
+                    )
+                    assertEquals(200, fbRes.first)
+
+                    val dsRes = httpPost(
+                        "/api/dataset/sample",
+                        JSONObject()
+                            .put("metadata", JSONObject().put("id", "conc_step_$idx").put("category", "single_treble").put("filename", "conc_step_$idx.wav").put("expectedMidis", JSONArray(listOf(60))))
+                            .put("audioBase64", rawB64).toString().toByteArray()
+                    )
+                    assertEquals(200, dsRes.first)
+
+                    val sessRes = httpPost(
+                        "/api/sessions/recording/meta",
+                        JSONObject().put("instrument", "piano").put("sessionId", "conc_sess_$idx").put("pieceTitle", "Conc $idx").toString().toByteArray()
+                    )
+                    assertEquals(200, sessRes.first)
+                })
+            }
+            startLatch.countDown()
+            tasks.forEach { it.get(15, TimeUnit.SECONDS) }
+
+            assertEquals(8, JSONObject(httpGet("/api/feedback").third.decodeToString()).getInt("totalCount"))
+            assertEquals(8, JSONObject(httpGet("/api/dataset/summary").third.decodeToString()).getInt("total_samples"))
+            assertEquals(8, JSONObject(httpGet("/api/sessions/recordings?instrument=piano").third.decodeToString()).getInt("total_recordings"))
+
+            // 8. Concurrent recalibrate() vs resetDataset() never leaves a stale profile after reset
+            val raceTasks = listOf(
+                pool.submit(Callable {
+                    try {
+                        dataStore.recalibrate("piano")
+                    } catch (_: IllegalStateException) {
+                        // Expected if resetDataset won the mutation-generation guard mid-calibration
+                    }
+                }),
+                pool.submit(Callable {
+                    dataStore.resetDataset("piano")
+                })
+            )
+            raceTasks.forEach { it.get(15, TimeUnit.SECONDS) }
+            // After final reset, calling resetDataset ensures clean state and zero leftover files
+            dataStore.resetDataset("piano")
+            assertNull(dataStore.getCustomCalibratedProfile("piano"))
+        } finally {
+            pool.shutdownNow()
+        }
     }
 }

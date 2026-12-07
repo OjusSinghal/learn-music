@@ -343,6 +343,22 @@ const FALLBACK_CSS = `
     box-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.26) !important;
     color: #F1F5F9 !important;
 }
+@media (max-width: 900px) {
+    .ukulele-fretboard-host {
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+        touch-action: pan-x;
+    }
+    .uku-fretboard {
+        min-width: 620px;
+        touch-action: pan-x;
+    }
+    .uku-fret-cell,
+    .uku-open-cell {
+        touch-action: pan-x;
+    }
+}
 `;
 
 function _clamp(val, min, max) {
@@ -558,7 +574,17 @@ export class UkuleleFretboard {
         this.tunerDotElements = [];
 
         this.container.innerHTML = "";
-        this.container.className = "uku-fretboard";
+        if (this.container.classList && typeof this.container.classList.add === "function") {
+            this.container.classList.add("ukulele-fretboard-host");
+        } else {
+            const existing = String(this.container.className || "").trim();
+            if (!existing.split(/\s+/).includes("ukulele-fretboard-host")) {
+                this.container.className = existing ? `${existing} ukulele-fretboard-host` : "ukulele-fretboard-host";
+            }
+        }
+
+        const boardEl = document.createElement("div");
+        boardEl.className = "uku-fretboard";
 
         // 1. Top Header Strip: Chord Badge (Left) + Proportional Fret Numbers 1..12 (Right)
         const headerEl = document.createElement("div");
@@ -585,7 +611,7 @@ export class UkuleleFretboard {
             fretNumbersEl.appendChild(numEl);
         }
         headerEl.appendChild(fretNumbersEl);
-        this.container.appendChild(headerEl);
+        boardEl.appendChild(headerEl);
 
         // 2. Main Interactive Neck Body: Nut Open-String Column + 12-Fret Rosewood Neck
         const bodyEl = document.createElement("div");
@@ -705,7 +731,8 @@ export class UkuleleFretboard {
         }
 
         bodyEl.appendChild(neckEl);
-        this.container.appendChild(bodyEl);
+        boardEl.appendChild(bodyEl);
+        this.container.appendChild(boardEl);
 
         if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
             window.removeEventListener("pointerup", this._boundWindowPointerUp);

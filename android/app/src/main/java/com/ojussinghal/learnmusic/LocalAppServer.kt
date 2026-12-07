@@ -17,6 +17,7 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -25,6 +26,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.min
 
 /**
@@ -49,6 +51,10 @@ class LocalAppServer(
     private val staticAssetStreamOpener: ((String) -> StaticAssetStream?)? = null
 ) {
     private val running = AtomicBoolean(false)
+    private val lifecycleLock = Any()
+    private val activeClients = ConcurrentHashMap.newKeySet<Socket>()
+    private val staticAssetLengthCache = ConcurrentHashMap<String, Long>()
+    private val currentAllowedOrigin = ThreadLocal<String?>()
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private var workerPool: ExecutorService? = null
@@ -101,13 +107,17 @@ class LocalAppServer(
         }
     }
 
-    fun start(): Int {
-        if (running.get()) return port
-        val loopback = InetAddress.getByName("127.0.0.1")
-        val socket = bindServerSocket(loopback)
+    fun start(): Int = synchronized(lifecycleLock) {
+        if (!running.compareAndSet(false, true)) return@synchronized port
+        val socket = try {
+            val loopback = InetAddress.getByName("127.0.0.1")
+            bindServerSocket(loopback)
+        } catch (t: Throwable) {
+            running.set(false)
+            throw t
+        }
         serverSocket = socket
         port = socket.localPort
-        running.set(true)
 
         val workerSeq = AtomicInteger(0)
         val pool = ThreadPoolExecutor(
@@ -140,11 +150,14 @@ class LocalAppServer(
                     if (!running.get()) break
                     continue
                 }
+                activeClients.add(client)
                 try {
                     currentPool.execute { handleClient(client) }
                 } catch (_: RejectedExecutionException) {
+                    activeClients.remove(client)
                     closeQuietly(client)
                 } catch (_: Exception) {
+                    activeClients.remove(client)
                     closeQuietly(client)
                 }
             }
@@ -152,25 +165,67 @@ class LocalAppServer(
             isDaemon = true
             start()
         }
-        return port
+        port
     }
 
-    fun stop() {
+    fun stop() = synchronized(lifecycleLock) {
         running.set(false)
         closeQuietly(serverSocket)
         serverSocket = null
+        val snapshot = activeClients.toList()
+        activeClients.clear()
+        for (client in snapshot) {
+            closeQuietly(client)
+        }
         workerPool?.shutdownNow()
         workerPool = null
         acceptThread?.interrupt()
         acceptThread = null
     }
 
+    private sealed class OriginValidation {
+        object Absent : OriginValidation()
+        class Allowed(val origin: String) : OriginValidation()
+        object Forbidden : OriginValidation()
+    }
+
+    private fun isAllowedHost(rawHost: String?, httpVersion: String, hostCount: Int): Boolean {
+        if (hostCount > 1) return false
+        if (rawHost == null) {
+            return httpVersion == "HTTP/1.0"
+        }
+        val normalized = rawHost.trim().lowercase(Locale.ROOT)
+        val actualPort = port
+        return normalized == "127.0.0.1:$actualPort" ||
+            normalized == "localhost:$actualPort" ||
+            normalized == "127.0.0.1" ||
+            normalized == "localhost"
+    }
+
+    private fun validateOrigin(rawOrigin: String?, originCount: Int): OriginValidation {
+        if (originCount == 0) return OriginValidation.Absent
+        if (originCount > 1 || rawOrigin == null) return OriginValidation.Forbidden
+        val trimmed = rawOrigin.trim()
+        val actualPort = port
+        return if (
+            trimmed.equals("http://127.0.0.1:$actualPort", ignoreCase = true) ||
+            trimmed.equals("http://localhost:$actualPort", ignoreCase = true)
+        ) {
+            OriginValidation.Allowed(trimmed)
+        } else {
+            OriginValidation.Forbidden
+        }
+    }
+
     private fun handleClient(socket: Socket) {
-        socket.use { client ->
-            try {
+        var rawOutputStream: java.io.OutputStream? = null
+        try {
+            socket.use { client ->
+                if (!running.get()) return
                 client.soTimeout = 15_000
                 val input = BufferedInputStream(client.getInputStream())
-                val output = BufferedOutputStream(client.getOutputStream())
+                rawOutputStream = client.getOutputStream()
+                val output = BufferedOutputStream(rawOutputStream!!)
 
                 val requestLine = try {
                     readLine(input, MAX_REQUEST_LINE_BYTES)
@@ -178,42 +233,109 @@ class LocalAppServer(
                     writeJson(output, 414, JSONObject().put("error", "Request line too long"))
                     return
                 } ?: return
-                val parts = requestLine.trim().split(" ")
-                if (parts.size < 2) {
+                val parts = requestLine.trim().split(" ").filter { it.isNotEmpty() }
+                if (parts.size < 2 || parts.size > 3) {
                     writeJson(output, 400, JSONObject().put("error", "Malformed request line"))
                     return
                 }
                 val method = parts[0].uppercase(Locale.ROOT)
+                val isHead = method == "HEAD"
                 val rawTarget = parts[1]
+                val httpVersion = parts.getOrNull(2)?.uppercase(Locale.ROOT) ?: "HTTP/1.0"
+                if (parts.size == 3 && !httpVersion.startsWith("HTTP/")) {
+                    writeJson(output, 400, JSONObject().put("error", "Malformed HTTP version"), headOnly = isHead)
+                    return
+                }
 
                 val headers = HashMap<String, String>()
                 var headerCount = 0
+                var hostCount = 0
+                var originCount = 0
                 var conflictingContentLength = false
                 while (true) {
                     val line = try {
                         readLine(input, MAX_HEADER_LINE_BYTES)
                     } catch (_: LineTooLongException) {
-                        writeJson(output, 431, JSONObject().put("error", "Header line too long"))
+                        writeJson(output, 431, JSONObject().put("error", "Header line too long"), headOnly = isHead)
                         return
-                    } ?: break
+                    }
+                    if (line == null) {
+                        writeJson(output, 400, JSONObject().put("error", "Truncated request headers"), headOnly = isHead)
+                        return
+                    }
                     if (line.isEmpty()) break
                     headerCount++
                     if (headerCount > MAX_HEADER_COUNT) {
-                        writeJson(output, 431, JSONObject().put("error", "Too many request headers"))
+                        writeJson(output, 431, JSONObject().put("error", "Too many request headers"), headOnly = isHead)
                         return
                     }
                     val sep = line.indexOf(':')
-                    if (sep > 0) {
-                        val headerName = line.substring(0, sep).trim().lowercase(Locale.ROOT)
-                        val headerVal = line.substring(sep + 1).trim()
-                        if (headerName == "content-length") {
+                    if (sep <= 0) {
+                        writeJson(output, 400, JSONObject().put("error", "Malformed request header"), headOnly = isHead)
+                        return
+                    }
+                    val headerName = line.substring(0, sep).trim().lowercase(Locale.ROOT)
+                    if (headerName.isEmpty()) {
+                        writeJson(output, 400, JSONObject().put("error", "Malformed request header"), headOnly = isHead)
+                        return
+                    }
+                    val headerVal = line.substring(sep + 1).trim()
+                    when (headerName) {
+                        "host" -> {
+                            hostCount++
+                            headers["host"] = headerVal
+                        }
+                        "origin" -> {
+                            originCount++
+                            headers["origin"] = headerVal
+                        }
+                        "content-length" -> {
                             val existing = headers["content-length"]
                             if (existing != null && existing != headerVal) {
                                 conflictingContentLength = true
                             }
+                            headers["content-length"] = headerVal
                         }
-                        headers[headerName] = headerVal
+                        "transfer-encoding" -> {
+                            val existing = headers["transfer-encoding"]
+                            headers["transfer-encoding"] = if (existing == null) headerVal else "$existing, $headerVal"
+                        }
+                        else -> headers[headerName] = headerVal
                     }
+                }
+
+                // Strict loopback Host & Origin enforcement (blocks cross-origin exfiltration, CSRF & DNS rebinding)
+                if (!isAllowedHost(headers["host"], httpVersion, hostCount)) {
+                    writeJson(output, 403, JSONObject().put("error", "Forbidden host"), headOnly = isHead)
+                    return
+                }
+                when (val originCheck = validateOrigin(headers["origin"], originCount)) {
+                    OriginValidation.Forbidden -> {
+                        writeJson(output, 403, JSONObject().put("error", "Forbidden origin"), headOnly = isHead)
+                        return
+                    }
+                    is OriginValidation.Allowed -> currentAllowedOrigin.set(originCheck.origin)
+                    OriginValidation.Absent -> currentAllowedOrigin.set(null)
+                }
+
+                // RFC 9112 §6.3: reject requests carrying both Transfer-Encoding and Content-Length
+                if (headers.containsKey("transfer-encoding") && headers.containsKey("content-length")) {
+                    writeJson(
+                        output,
+                        400,
+                        JSONObject().put("error", "Conflicting Transfer-Encoding and Content-Length headers"),
+                        headOnly = isHead
+                    )
+                    return
+                }
+                if (conflictingContentLength) {
+                    writeJson(
+                        output,
+                        400,
+                        JSONObject().put("error", "Conflicting Content-Length headers"),
+                        headOnly = isHead
+                    )
+                    return
                 }
 
                 val pathOnly = rawTarget.substringBefore('?')
@@ -224,7 +346,7 @@ class LocalAppServer(
                         output,
                         400,
                         JSONObject().put("error", "Malformed percent-encoding in URL path"),
-                        headOnly = method == "HEAD"
+                        headOnly = isHead
                     )
                     return
                 }
@@ -236,16 +358,34 @@ class LocalAppServer(
                 }
 
                 when (method) {
-                    "GET", "HEAD" -> handleGet(decodedPath, queryParams, headers, output, headOnly = method == "HEAD")
+                    "GET", "HEAD" -> handleGet(decodedPath, queryParams, headers, output, headOnly = isHead)
                     "POST" -> {
                         val body = readPostBody(input, output, headers, conflictingContentLength) ?: return
                         handlePost(decodedPath, queryParams, body, output)
                     }
-                    else -> writeJson(output, 405, JSONObject().put("error", "Method not allowed"))
+                    else -> writeJson(
+                        output,
+                        405,
+                        JSONObject().put("error", "Method not allowed"),
+                        headOnly = isHead,
+                        extraHeaders = mapOf("Allow" to "GET, HEAD, POST, OPTIONS")
+                    )
                 }
-            } catch (_: Exception) {
-                // Client disconnected or malformed request
             }
+        } catch (_: OutOfMemoryError) {
+            try {
+                rawOutputStream?.apply {
+                    write(OOM_503_RESPONSE)
+                    flush()
+                }
+            } catch (_: Throwable) {
+                // Ignore secondary write failures under memory pressure
+            }
+        } catch (_: Exception) {
+            // Client disconnected or malformed request
+        } finally {
+            currentAllowedOrigin.remove()
+            activeClients.remove(socket)
         }
     }
 
@@ -319,63 +459,19 @@ class LocalAppServer(
                 return
             }
             path == "/api/dataset/zip" -> {
-                val zipBytes = dataStore.buildDatasetZipBytes("piano")
-                writeResponse(
-                    output,
-                    200,
-                    "OK",
-                    "application/zip",
-                    if (headOnly) ByteArray(0) else zipBytes,
-                    extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"piano_acoustic_dataset.zip\"",
-                        "Content-Length" to zipBytes.size.toString()
-                    )
-                )
+                serveDatasetZip("piano", "piano_acoustic_dataset.zip", headers, output, headOnly)
                 return
             }
             path == "/api/dataset/ukulele/zip" -> {
-                val zipBytes = dataStore.buildDatasetZipBytes("ukulele")
-                writeResponse(
-                    output,
-                    200,
-                    "OK",
-                    "application/zip",
-                    if (headOnly) ByteArray(0) else zipBytes,
-                    extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"ukulele_acoustic_dataset.zip\"",
-                        "Content-Length" to zipBytes.size.toString()
-                    )
-                )
+                serveDatasetZip("ukulele", "ukulele_acoustic_dataset.zip", headers, output, headOnly)
                 return
             }
             path == "/api/dataset/guitar/zip" -> {
-                val zipBytes = dataStore.buildDatasetZipBytes("guitar")
-                writeResponse(
-                    output,
-                    200,
-                    "OK",
-                    "application/zip",
-                    if (headOnly) ByteArray(0) else zipBytes,
-                    extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"guitar_acoustic_dataset.zip\"",
-                        "Content-Length" to zipBytes.size.toString()
-                    )
-                )
+                serveDatasetZip("guitar", "guitar_acoustic_dataset.zip", headers, output, headOnly)
                 return
             }
             path == "/api/dataset/vocal/zip" -> {
-                val zipBytes = dataStore.buildDatasetZipBytes("vocal")
-                writeResponse(
-                    output,
-                    200,
-                    "OK",
-                    "application/zip",
-                    if (headOnly) ByteArray(0) else zipBytes,
-                    extraHeaders = mapOf(
-                        "Content-Disposition" to "attachment; filename=\"vocal_acoustic_dataset.zip\"",
-                        "Content-Length" to zipBytes.size.toString()
-                    )
-                )
+                serveDatasetZip("vocal", "vocal_acoustic_dataset.zip", headers, output, headOnly)
                 return
             }
             path.startsWith("/audio_dataset/ukulele/samples/") -> {
@@ -536,13 +632,14 @@ class LocalAppServer(
 
         val explicitStream = staticAssetStreamOpener?.invoke(normalized)
         if (explicitStream != null) {
-            serveStaticAssetStreamWithRange(explicitStream, mime, headers, output, headOnly, cacheControl)
+            serveStaticAssetStreamWithRange(normalized, explicitStream, mime, headers, output, headOnly, cacheControl)
             return
         }
 
         val bundledStream = dataStore.openBundledAsset(normalized)
         if (bundledStream != null) {
             serveInputStreamAssetWithRange(
+                assetPath = normalized,
                 firstStream = bundledStream,
                 reopenStream = { dataStore.openBundledAsset(normalized) },
                 mimeType = mime,
@@ -754,7 +851,8 @@ class LocalAppServer(
         headers: Map<String, String>,
         output: BufferedOutputStream,
         headOnly: Boolean,
-        cacheControl: String? = null
+        cacheControl: String? = null,
+        extraResponseHeaders: Map<String, String> = emptyMap()
     ) {
         val raf = try {
             RandomAccessFile(file, "r")
@@ -770,6 +868,7 @@ class LocalAppServer(
                 return
             }
             val extra = LinkedHashMap<String, String>()
+            extra.putAll(extraResponseHeaders)
             extra["Accept-Ranges"] = "bytes"
             if (cacheControl != null) {
                 extra["Cache-Control"] = cacheControl
@@ -801,7 +900,36 @@ class LocalAppServer(
         }
     }
 
+    private fun serveDatasetZip(
+        instrument: String,
+        downloadFilename: String,
+        headers: Map<String, String>,
+        output: BufferedOutputStream,
+        headOnly: Boolean
+    ) {
+        val tmpZip = dataStore.createTempZipFile(instrument)
+        try {
+            dataStore.writeDatasetZipToFile(instrument, tmpZip)
+            serveFileWithRange(
+                file = tmpZip,
+                mimeType = "application/zip",
+                headers = headers,
+                output = output,
+                headOnly = headOnly,
+                extraResponseHeaders = mapOf(
+                    "Content-Disposition" to "attachment; filename=\"$downloadFilename\""
+                )
+            )
+        } finally {
+            try {
+                if (tmpZip.exists()) tmpZip.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun serveStaticAssetStreamWithRange(
+        assetPath: String,
         assetStream: StaticAssetStream,
         mimeType: String,
         headers: Map<String, String>,
@@ -809,7 +937,7 @@ class LocalAppServer(
         headOnly: Boolean,
         cacheControl: String? = null
     ) {
-        val knownLen = assetStream.totalLength
+        val knownLen = assetStream.totalLength ?: staticAssetLengthCache[assetPath]
         if (knownLen == null) {
             val first = assetStream.openStreamAt(0L)
             if (first == null) {
@@ -817,6 +945,7 @@ class LocalAppServer(
                 return
             }
             serveInputStreamAssetWithRange(
+                assetPath = assetPath,
                 firstStream = first,
                 reopenStream = { assetStream.openStreamAt(0L) },
                 mimeType = mimeType,
@@ -827,6 +956,7 @@ class LocalAppServer(
             )
             return
         }
+        staticAssetLengthCache.putIfAbsent(assetPath, knownLen)
 
         val rangeResult = parseByteRange(headers["range"], knownLen)
         if (rangeResult is ByteRangeResult.Unsatisfiable) {
@@ -882,6 +1012,7 @@ class LocalAppServer(
     }
 
     private fun serveInputStreamAssetWithRange(
+        assetPath: String? = null,
         firstStream: InputStream,
         reopenStream: () -> InputStream?,
         mimeType: String,
@@ -898,6 +1029,9 @@ class LocalAppServer(
                 -1L
             }
             if (channelSize >= 0L) {
+                if (assetPath != null) {
+                    staticAssetLengthCache[assetPath] = channelSize
+                }
                 fisStream.use { fis ->
                     val rangeResult = parseByteRange(headers["range"], channelSize)
                     if (rangeResult is ByteRangeResult.Unsatisfiable) {
@@ -938,8 +1072,60 @@ class LocalAppServer(
             }
         }
 
+        // Fast path: if this immutable bundled asset's exact length is already cached, stream directly in one open.
+        val cachedLen = assetPath?.let { staticAssetLengthCache[it] }
+        if (cachedLen != null) {
+            firstStream.use { input ->
+                val rangeResult = parseByteRange(headers["range"], cachedLen)
+                if (rangeResult is ByteRangeResult.Unsatisfiable) {
+                    writeRangeNotSatisfiable(output, cachedLen)
+                    return
+                }
+                val extra = LinkedHashMap<String, String>()
+                extra["Accept-Ranges"] = "bytes"
+                if (cacheControl != null) {
+                    extra["Cache-Control"] = cacheControl
+                }
+                val statusCode: Int
+                val statusText: String
+                val start: Long
+                val length: Long
+                when (rangeResult) {
+                    is ByteRangeResult.Partial -> {
+                        statusCode = 206
+                        statusText = "Partial Content"
+                        start = rangeResult.start
+                        length = rangeResult.end - rangeResult.start + 1L
+                        extra["Content-Range"] = "bytes ${rangeResult.start}-${rangeResult.end}/$cachedLen"
+                        extra["Content-Length"] = length.toString()
+                    }
+                    ByteRangeResult.Full -> {
+                        statusCode = 200
+                        statusText = "OK"
+                        start = 0L
+                        length = cachedLen
+                        extra["Content-Length"] = cachedLen.toString()
+                    }
+                    ByteRangeResult.Unsatisfiable -> return
+                }
+                if (headOnly || length <= 0L) {
+                    writeHeaders(output, statusCode, statusText, mimeType, extra)
+                    output.flush()
+                    return
+                }
+                if (start > 0L && !skipExact(input, start)) {
+                    writeRangeNotSatisfiable(output, cachedLen)
+                    return
+                }
+                writeHeaders(output, statusCode, statusText, mimeType, extra)
+                copyStreamChunked(input, length, output)
+                output.flush()
+            }
+            return
+        }
+
         // Generic InputStream (e.g., compressed APK AssetInputStream):
-        // Single 64 KB buffer measures exact length (and serves <= 64 KB assets in one open without re-reading).
+        // Single 64 KB buffer measures exact length (and serves <= 64 KB assets — including exact 65,536-byte files — in one open).
         val probeBuf = ByteArray(STREAM_CHUNK_BYTES)
         var bufferedLen = 0
         var eof = false
@@ -955,12 +1141,22 @@ class LocalAppServer(
                 totalLen += n.toLong()
             }
             if (!eof) {
-                while (true) {
-                    val n = input.read(probeBuf)
-                    if (n <= 0) break
-                    totalLen += n.toLong()
+                val extraByte = input.read()
+                if (extraByte == -1) {
+                    eof = true
+                } else {
+                    totalLen += 1L
+                    while (true) {
+                        val n = input.read(probeBuf)
+                        if (n <= 0) break
+                        totalLen += n.toLong()
+                    }
                 }
             }
+        }
+
+        if (assetPath != null) {
+            staticAssetLengthCache[assetPath] = totalLen
         }
 
         if (eof) {
@@ -1099,33 +1295,40 @@ class LocalAppServer(
         object Unsatisfiable : ByteRangeResult()
     }
 
+    private fun parseAsciiNonNegativeLong(raw: String): Long? {
+        if (raw.isEmpty() || !raw.all { it in '0'..'9' }) return null
+        return raw.toLongOrNull()
+    }
+
     private fun parseByteRange(rangeHeader: String?, totalLen: Long): ByteRangeResult {
         if (rangeHeader == null) return ByteRangeResult.Full
         val trimmed = rangeHeader.trim()
         if (!trimmed.lowercase(Locale.ROOT).startsWith("bytes=")) return ByteRangeResult.Full
+        val rawSpecs = trimmed.substring(6).trim()
+        // Serve full 200 OK on multi-range requests (RFC 9110 §14.2) instead of silently truncating to the first span.
+        if (rawSpecs.contains(',')) return ByteRangeResult.Full
         if (totalLen <= 0L) return ByteRangeResult.Unsatisfiable
 
-        val spec = trimmed.substring(6).substringBefore(',').trim()
-        val dash = spec.indexOf('-')
+        val dash = rawSpecs.indexOf('-')
         if (dash < 0) return ByteRangeResult.Unsatisfiable
 
-        val startStr = spec.substring(0, dash).trim()
-        val endStr = spec.substring(dash + 1).trim()
+        val startStr = rawSpecs.substring(0, dash).trim()
+        val endStr = rawSpecs.substring(dash + 1).trim()
         if (startStr.isEmpty() && endStr.isEmpty()) return ByteRangeResult.Unsatisfiable
 
         if (startStr.isEmpty()) {
-            val suffix = endStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+            val suffix = parseAsciiNonNegativeLong(endStr) ?: return ByteRangeResult.Unsatisfiable
             if (suffix <= 0L) return ByteRangeResult.Unsatisfiable
             val start = maxOf(0L, totalLen - suffix)
             return ByteRangeResult.Partial(start, totalLen - 1L)
         }
 
-        val start = startStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+        val start = parseAsciiNonNegativeLong(startStr) ?: return ByteRangeResult.Unsatisfiable
         if (start < 0L || start >= totalLen) return ByteRangeResult.Unsatisfiable
         val end = if (endStr.isEmpty()) {
             totalLen - 1L
         } else {
-            val parsedEnd = endStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+            val parsedEnd = parseAsciiNonNegativeLong(endStr) ?: return ByteRangeResult.Unsatisfiable
             min(parsedEnd, totalLen - 1L)
         }
         if (end < start) return ByteRangeResult.Unsatisfiable
@@ -1163,7 +1366,8 @@ class LocalAppServer(
         output: BufferedOutputStream,
         status: Int,
         json: JSONObject,
-        headOnly: Boolean = false
+        headOnly: Boolean = false,
+        extraHeaders: Map<String, String> = emptyMap()
     ) {
         val bytes = json.toString().toByteArray(Charsets.UTF_8)
         val reason = when (status) {
@@ -1177,15 +1381,19 @@ class LocalAppServer(
             414 -> "URI Too Long"
             431 -> "Request Header Fields Too Large"
             501 -> "Not Implemented"
+            503 -> "Service Unavailable"
             else -> "Error"
         }
+        val headersOut = LinkedHashMap<String, String>(extraHeaders.size + 1)
+        headersOut.putAll(extraHeaders)
+        headersOut["Content-Length"] = bytes.size.toString()
         writeResponse(
             output,
             status,
             reason,
             "application/json; charset=utf-8",
             if (headOnly) ByteArray(0) else bytes,
-            extraHeaders = mapOf("Content-Length" to bytes.size.toString())
+            extraHeaders = headersOut
         )
     }
 
@@ -1199,7 +1407,11 @@ class LocalAppServer(
         val sb = StringBuilder()
         sb.append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
         sb.append("Content-Type: ").append(contentType).append("\r\n")
-        sb.append("Access-Control-Allow-Origin: *\r\n")
+        val allowedOrigin = currentAllowedOrigin.get()
+        if (allowedOrigin != null) {
+            sb.append("Access-Control-Allow-Origin: ").append(allowedOrigin).append("\r\n")
+        }
+        sb.append("Vary: Origin\r\n")
         sb.append("Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n")
         sb.append("Access-Control-Allow-Headers: Content-Type, Range\r\n")
         sb.append("Access-Control-Expose-Headers: Accept-Ranges, Content-Range, Content-Length\r\n")
@@ -1297,11 +1509,25 @@ class LocalAppServer(
         }
 
         val expectHeader = headers["expect"]?.trim()?.lowercase(Locale.ROOT)
+        val hasTransferEncoding = headers.containsKey("transfer-encoding")
         val transferEncoding = headers["transfer-encoding"]?.trim()?.lowercase(Locale.ROOT)
 
-        if (!transferEncoding.isNullOrEmpty()) {
-            if (transferEncoding != "chunked") {
-                writeJson(output, 501, JSONObject().put("error", "Unsupported Transfer-Encoding"))
+        if (hasTransferEncoding) {
+            if (headers.containsKey("content-length")) {
+                writeJson(output, 400, JSONObject().put("error", "Conflicting Transfer-Encoding and Content-Length headers"))
+                return null
+            }
+            val teTokens = transferEncoding.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if (teTokens.isEmpty()) {
+                writeJson(output, 400, JSONObject().put("error", "Empty Transfer-Encoding header"))
+                return null
+            }
+            if (teTokens.size != 1 || teTokens[0] != "chunked") {
+                if (teTokens.all { it == "chunked" }) {
+                    writeJson(output, 400, JSONObject().put("error", "Duplicate chunked Transfer-Encoding"))
+                } else {
+                    writeJson(output, 501, JSONObject().put("error", "Unsupported Transfer-Encoding"))
+                }
                 return null
             }
             if (expectHeader == "100-continue") {
@@ -1325,7 +1551,7 @@ class LocalAppServer(
         val contentLength: Long = if (rawContentLength == null) {
             0L
         } else {
-            val parsed = rawContentLength.toLongOrNull()
+            val parsed = parseAsciiNonNegativeLong(rawContentLength)
             if (parsed == null || parsed < 0L) {
                 writeJson(output, 400, JSONObject().put("error", "Invalid Content-Length"))
                 return null
@@ -1365,6 +1591,9 @@ class LocalAppServer(
 
             val hexPart = sizeLine.substringBefore(';').trim()
             if (hexPart.isEmpty()) return ChunkedReadResult.Invalid("Missing chunk size")
+            if (!hexPart.all { hexDigitValue(it) >= 0 }) {
+                return ChunkedReadResult.Invalid("Invalid chunk size")
+            }
             val chunkSize = hexPart.toLongOrNull(16)
                 ?: return ChunkedReadResult.Invalid("Invalid chunk size")
             if (chunkSize < 0L) return ChunkedReadResult.Invalid("Negative chunk size")
@@ -1375,7 +1604,7 @@ class LocalAppServer(
                         readLine(input, MAX_HEADER_LINE_BYTES)
                     } catch (_: LineTooLongException) {
                         return ChunkedReadResult.Invalid("Chunk trailer line too long")
-                    } ?: break
+                    } ?: return ChunkedReadResult.Invalid("Unexpected EOF in chunk trailers")
                     if (trailer.isEmpty()) break
                     trailerCount++
                     if (trailerCount > MAX_HEADER_COUNT) {
@@ -1449,9 +1678,9 @@ class LocalAppServer(
             val k = if (idx >= 0) pair.substring(0, idx) else pair
             val v = if (idx >= 0) pair.substring(idx + 1) else ""
             try {
-                out[URLDecoder.decode(k, "UTF-8")] = URLDecoder.decode(v, "UTF-8")
+                out.putIfAbsent(URLDecoder.decode(k, "UTF-8"), URLDecoder.decode(v, "UTF-8"))
             } catch (_: Exception) {
-                out[k] = v
+                out.putIfAbsent(k, v)
             }
         }
         return out
@@ -1462,7 +1691,7 @@ class LocalAppServer(
         private const val MAX_REQUEST_LINE_BYTES = 8 * 1024
         private const val MAX_HEADER_LINE_BYTES = 8 * 1024
         private const val MAX_HEADER_COUNT = 100
-        private const val BIND_RETRY_ATTEMPTS = 3
+        private const val BIND_RETRY_ATTEMPTS = 10
         private const val BIND_RETRY_DELAY_MS = 50L
         private const val MAX_WORKER_THREADS = 32
         private const val MAX_QUEUED_CONNECTIONS = 128
@@ -1470,18 +1699,30 @@ class LocalAppServer(
         const val STREAM_CHUNK_BYTES = 64 * 1024 // 64 KB chunked streaming
         const val IMMUTABLE_CACHE_CONTROL = "public, max-age=86400"
         private val VALID_INSTRUMENTS = setOf("piano", "ukulele", "guitar", "vocal")
+        private val OOM_503_RESPONSE: ByteArray = (
+            "HTTP/1.1 503 Service Unavailable\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Vary: Origin\r\n" +
+                "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+                "Connection: close\r\n" +
+                "Content-Length: 38\r\n\r\n" +
+                "{\"error\":\"Insufficient server memory\"}"
+            ).toByteArray(Charsets.US_ASCII)
 
         internal fun skipExact(stream: InputStream, bytesToSkip: Long): Boolean {
             var remaining = bytesToSkip
-            val discard = ByteArray(min(STREAM_CHUNK_BYTES.toLong(), maxOf(1L, remaining)).toInt())
+            var discard: ByteArray? = null
             while (remaining > 0L) {
                 val skipped = stream.skip(remaining)
                 if (skipped > 0L) {
                     remaining -= skipped
                     continue
                 }
-                val toRead = min(discard.size.toLong(), remaining).toInt()
-                val read = stream.read(discard, 0, toRead)
+                val buf = discard ?: ByteArray(min(STREAM_CHUNK_BYTES.toLong(), remaining).toInt()).also {
+                    discard = it
+                }
+                val toRead = min(buf.size.toLong(), remaining).toInt()
+                val read = stream.read(buf, 0, toRead)
                 if (read <= 0) return false
                 remaining -= read.toLong()
             }
@@ -1527,66 +1768,111 @@ class LocalAppServer(
         fun assetManagerStreamOpener(
             assetManager: AssetManager,
             rootPrefix: String = "www"
-        ): (String) -> StaticAssetStream? = { relPath ->
-            val normalizedRoot = rootPrefix.trimEnd('/')
-            val normalizedRelPath = relPath.trimStart('/')
-            val fullPath = if (normalizedRoot.isEmpty()) {
-                normalizedRelPath
-            } else {
-                "$normalizedRoot/$normalizedRelPath"
-            }
-            val afdLen = try {
-                assetManager.openFd(fullPath).use { afd -> afd.length }
-            } catch (_: Exception) {
-                -1L
-            }
-            if (afdLen >= 0L) {
-                StaticAssetStream(totalLength = afdLen) { offset ->
-                    var fd: android.content.res.AssetFileDescriptor? = null
-                    try {
-                        fd = assetManager.openFd(fullPath)
-                        val stream = fd.createInputStream()
-                        fd = null // Ownership transferred to AutoCloseInputStream
-                        if (offset > 0L && !skipExact(stream, offset)) {
-                            stream.close()
+        ): (String) -> StaticAssetStream? {
+            val uncompressedLengths = ConcurrentHashMap<String, Long>()
+            val knownCompressedAssets = ConcurrentHashMap.newKeySet<String>()
+            return { relPath ->
+                val normalizedRoot = rootPrefix.trimEnd('/')
+                val normalizedRelPath = relPath.trimStart('/')
+                val fullPath = if (normalizedRoot.isEmpty()) {
+                    normalizedRelPath
+                } else {
+                    "$normalizedRoot/$normalizedRelPath"
+                }
+
+                val cachedAfdLen = uncompressedLengths[fullPath]
+                if (cachedAfdLen != null) {
+                    openUncompressedAssetStream(assetManager, fullPath, cachedAfdLen)
+                } else if (knownCompressedAssets.contains(fullPath)) {
+                    openCompressedAssetStream(assetManager, fullPath, initialProbe = null)
+                } else {
+                    val afdLen = try {
+                        assetManager.openFd(fullPath).use { afd -> afd.length }
+                    } catch (_: Exception) {
+                        -1L
+                    }
+                    if (afdLen >= 0L) {
+                        uncompressedLengths[fullPath] = afdLen
+                        openUncompressedAssetStream(assetManager, fullPath, afdLen)
+                    } else {
+                        val probe = try {
+                            assetManager.open(fullPath)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (probe == null) {
                             null
                         } else {
-                            stream
+                            knownCompressedAssets.add(fullPath)
+                            openCompressedAssetStream(assetManager, fullPath, initialProbe = probe)
                         }
-                    } catch (_: Exception) {
-                        try {
-                            fd?.close()
-                        } catch (_: Exception) {
-                        }
-                        null
                     }
                 }
-            } else {
-                val probe = try {
-                    assetManager.open(fullPath)
-                } catch (_: Exception) {
-                    null
-                }
-                if (probe == null) {
+            }
+        }
+
+        private fun openUncompressedAssetStream(
+            assetManager: AssetManager,
+            fullPath: String,
+            afdLen: Long
+        ): StaticAssetStream = StaticAssetStream(totalLength = afdLen) { offset ->
+            var fd: android.content.res.AssetFileDescriptor? = null
+            var stream: InputStream? = null
+            try {
+                fd = assetManager.openFd(fullPath)
+                stream = fd.createInputStream()
+                fd = null // Ownership transferred to AutoCloseInputStream
+                if (offset > 0L && !skipExact(stream, offset)) {
+                    stream.close()
                     null
                 } else {
+                    stream
+                }
+            } catch (_: Exception) {
+                try {
+                    stream?.close()
+                } catch (_: Exception) {
+                }
+                try {
+                    fd?.close()
+                } catch (_: Exception) {
+                }
+                null
+            }
+        }
+
+        private fun openCompressedAssetStream(
+            assetManager: AssetManager,
+            fullPath: String,
+            initialProbe: InputStream?
+        ): StaticAssetStream {
+            val probeRef = if (initialProbe != null) AtomicReference<InputStream?>(initialProbe) else null
+            return StaticAssetStream(totalLength = null) { offset ->
+                var stream: InputStream? = null
+                try {
+                    stream = if (offset == 0L && probeRef != null) {
+                        probeRef.getAndSet(null) ?: assetManager.open(fullPath)
+                    } else {
+                        probeRef?.getAndSet(null)?.let { stale ->
+                            try {
+                                stale.close()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        assetManager.open(fullPath)
+                    }
+                    if (offset > 0L && !skipExact(stream, offset)) {
+                        stream.close()
+                        null
+                    } else {
+                        stream
+                    }
+                } catch (_: Exception) {
                     try {
-                        probe.close()
+                        stream?.close()
                     } catch (_: Exception) {
                     }
-                    StaticAssetStream(totalLength = null) { offset ->
-                        try {
-                            val stream = assetManager.open(fullPath)
-                            if (offset > 0L && !skipExact(stream, offset)) {
-                                stream.close()
-                                null
-                            } else {
-                                stream
-                            }
-                        } catch (_: Exception) {
-                            null
-                        }
-                    }
+                    null
                 }
             }
         }

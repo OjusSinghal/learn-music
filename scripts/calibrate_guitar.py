@@ -422,7 +422,11 @@ def read_wav_mono(path):
         raw = wf.readframes(nframes)
     samples = [s[0] / 32768.0 for s in struct.iter_unpack("<h", raw)]
     if channels > 1:
-        samples = samples[::channels]
+        inv_ch = 1.0 / float(channels)
+        samples = [
+            sum(samples[i : i + channels]) * inv_ch
+            for i in range(0, len(samples) - channels + 1, channels)
+        ]
     return samples, sr
 
 
@@ -927,18 +931,12 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
         frames.append((wr, rr, start, frame))
 
     if not frames:
-        w_def, b_def = default_guitar_physics(midi)
-        return {
-            "midi": midi,
-            "note": midi_to_name(midi),
-            "peakRms": 0.0,
-            "inharmonicityB": b_def,
-            "centsOffset": 0.0,
-            "weights": w_def,
-        }
+        return None
 
     valid_frames = [f for f in frames if f[0] >= f[1] * 0.78] or frames
     peak_rms = max(f[0] for f in valid_frames)
+    if peak_rms < 1e-4:
+        return None
     above = [f for f in valid_frames if f[0] >= peak_rms * 0.38]
     active_frames = above[2:12] if len(above) > 4 else (above[1:9] if len(above) > 2 else above[:6])
     if not active_frames:
@@ -951,7 +949,9 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
     clean_specs = [subtract_noise_spectrum(rfft_magnitude(f[3]), sr, silence_profile, hpf_hz=hpf_hz) for f in active_frames]
     spec_len = len(clean_specs[0])
     avg_spec = [sum(cs[k] for cs in clean_specs) / len(clean_specs) for k in range(spec_len)]
-    max_avg = max(avg_spec) if avg_spec else 1.0
+    max_avg = max(avg_spec) if avg_spec else 0.0
+    if max_avg <= 1e-6:
+        return None
 
     # Harmonic-refined steady f0 anchor (immune to weak/missing h1 on E2..D#3)
     if midi >= 52:
@@ -1047,10 +1047,9 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
                 h2_cents = 1200.0 * math.log2(h2_f0 / f0_ideal)
 
     norm = math.sqrt(sum(w * w for w in weights))
-    if norm < 1e-9:
-        norm_weights, best_B = default_guitar_physics(midi)
-    else:
-        norm_weights = [round(w / norm, 5) for w in weights]
+    if norm < 1e-6:
+        return None
+    norm_weights = [round(w / norm, 5) for w in weights]
 
     if measured_cents:
         cents_offset = round(sum(measured_cents) / len(measured_cents), 2)
@@ -2567,6 +2566,19 @@ def evaluate_streaming_clip(samples, sr, detector, expected_midis=None, is_chord
 def compute_metrics(results):
     tp = fp = fn = exact = oct_err = 0
     total = len(results)
+    if total == 0:
+        return {
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "exactCount": 0,
+            "totalSteps": 0,
+            "exactMatchPct": 0.0,
+            "octaveErrors": 0,
+        }
     for r in results:
         gt = r["truth"]
         pred = r["pred"]
@@ -2695,7 +2707,9 @@ def run_benchmark(
         if step["category"] in ("open_strings", "fretboard_anchors") and len(step.get("expectedMidis", [])) == 1:
             m = int(step["expectedMidis"][0])
             pcm, sr = wav_cache[step["id"]]
-            anchor_map[m] = extract_anchor_template(pcm, sr, m, silence_profile)
+            anchor = extract_anchor_template(pcm, sr, m, silence_profile)
+            if anchor is not None:
+                anchor_map[m] = anchor
 
     # Pass 4a: Dynamics RMS bounds (soft pluck / hard strum)
     soft_peak = 0.032
@@ -2973,9 +2987,36 @@ def run_benchmark(
     emp_a0 = round(midi_to_freq(max(bass_anchors, key=lambda a: a["peakRms"])["midi"]), 1) if bass_anchors else 102.0
     emp_t1 = round(midi_to_freq(max(mid_anchors, key=lambda a: a["peakRms"])["midi"]), 1) if mid_anchors else 192.0
 
+    is_calibrated = bool(use_real_wavs and len(anchor_map) > 0)
+    benchmark_summary = {
+        "mode": "real_wav" if use_real_wavs else "synthetic_ood_benchmark",
+        "anchorsCalibrated": len(anchor_map) if use_real_wavs else 0,
+        "anchorsExtracted": len(anchor_map) if use_real_wavs else 0,
+        "wavSamplesUsed": len(wav_cache) if use_real_wavs else 0,
+        "overall": {
+            "yin": overall_summary["1. Single-Frame Monophonic YIN"],
+            "rawFft": overall_summary["2. Raw FFT Peak Picking"],
+            "naiveNmf": overall_summary["3. Naive Uncalibrated NMF (No Strum Agg)"],
+            "guitarKlNmfLoocv": overall_summary["4. Guitar KL-NMF + Strum-Agg (LOOCV)"],
+            "hybridScoreInformed": overall_summary["5. Score-Informed Hybrid Guitar Engine"],
+        },
+        "singleNoteLoocv": single_summary["4. Guitar KL-NMF + Strum-Agg (LOOCV)"],
+        "strummedChordsZeroShot": chord_summary["4. Guitar KL-NMF + Strum-Agg (LOOCV)"],
+        "strummedChordsHybrid": chord_summary["5. Score-Informed Hybrid Guitar Engine"],
+        "silenceFalsePositives": sil_fp_prop,
+        "negativeNoiseFalsePositives": neg_fp_prop,
+        "chordSymbolAccuracyPct": chord_sym_pct,
+        "stringPositionFrame1Acc": f"{sp_frame1_hits}/{sp_total}",
+        "stringPositionSteadyAcc": f"{sp_steady_hits}/{sp_total}",
+        "tunerCentsMae": tuner_mae,
+        "meanSingleLatencyMs": avg_single_lat,
+        "meanChordLatencyMs": avg_chord_lat,
+        "weakH1Stress": f"{weak_h1_stress_passed[0]}/{weak_h1_stress_passed[1]}" if weak_h1_stress_passed else None,
+    }
+
     profile_payload = {
-        "version": "1.0.0-guitar-calibrated" if use_real_wavs else "1.0.0-guitar-default",
-        "calibrated": bool(use_real_wavs),
+        "version": "1.0.0-guitar-calibrated" if is_calibrated else "1.0.0-guitar-default",
+        "calibrated": is_calibrated,
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "instrument": {
             "type": "guitar",
@@ -3008,9 +3049,9 @@ def run_benchmark(
             "maxVoices": MAX_VOICES,
         },
         "acoustics": {
-            "helmholtzHz": emp_a0 if use_real_wavs else 102.0,
+            "helmholtzHz": emp_a0 if is_calibrated else 102.0,
             "helmholtzQ": 5.5,
-            "topPlateHz": emp_t1 if use_real_wavs else 192.0,
+            "topPlateHz": emp_t1 if is_calibrated else 192.0,
             "topPlateQ": 4.8,
             "crossDipoleHz": 415.0,
             "pluckBendCentsMax": 16.0,
@@ -3029,31 +3070,12 @@ def run_benchmark(
         "templates": {str(k): v for k, v in sorted(full_templates.items())},
         "inharmonicity": {str(k): v for k, v in sorted(full_inharm.items())},
         "stringProfiles": string_profiles,
-        "benchmarkSummary": {
-            "mode": "real_wav" if use_real_wavs else "synthetic_ood_benchmark",
-            "anchorsCalibrated": len(anchor_map) if use_real_wavs else 0,
-            "wavSamplesUsed": len(wav_cache) if use_real_wavs else 0,
-            "overall": {
-                "yin": overall_summary["1. Single-Frame Monophonic YIN"],
-                "rawFft": overall_summary["2. Raw FFT Peak Picking"],
-                "naiveNmf": overall_summary["3. Naive Uncalibrated NMF (No Strum Agg)"],
-                "guitarKlNmfLoocv": overall_summary["4. Guitar KL-NMF + Strum-Agg (LOOCV)"],
-                "hybridScoreInformed": overall_summary["5. Score-Informed Hybrid Guitar Engine"],
-            },
-            "singleNoteLoocv": single_summary["4. Guitar KL-NMF + Strum-Agg (LOOCV)"],
-            "strummedChordsZeroShot": chord_summary["4. Guitar KL-NMF + Strum-Agg (LOOCV)"],
-            "strummedChordsHybrid": chord_summary["5. Score-Informed Hybrid Guitar Engine"],
-            "silenceFalsePositives": sil_fp_prop,
-            "negativeNoiseFalsePositives": neg_fp_prop,
-            "chordSymbolAccuracyPct": chord_sym_pct,
-            "stringPositionFrame1Acc": f"{sp_frame1_hits}/{sp_total}",
-            "stringPositionSteadyAcc": f"{sp_steady_hits}/{sp_total}",
-            "tunerCentsMae": tuner_mae,
-            "meanSingleLatencyMs": avg_single_lat,
-            "meanChordLatencyMs": avg_chord_lat,
-            "weakH1Stress": f"{weak_h1_stress_passed[0]}/{weak_h1_stress_passed[1]}" if weak_h1_stress_passed else None,
-        },
+        "benchmarkSummary": benchmark_summary,
     }
+    if use_real_wavs and not is_calibrated:
+        warn_msg = "No single-note guitar anchor templates could be extracted. Record at least one open-string or fretboard anchor step."
+        profile_payload["warning"] = warn_msg
+        benchmark_summary["warning"] = warn_msg
 
     if use_real_wavs:
         write_profile_files(profile_payload, out_json, out_js)

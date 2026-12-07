@@ -133,7 +133,11 @@ def read_wav_mono(path):
         raw = wf.readframes(nframes)
     samples = [s[0] / 32768.0 for s in struct.iter_unpack("<h", raw)]
     if channels > 1:
-        samples = samples[::channels]
+        inv_ch = 1.0 / float(channels)
+        samples = [
+            sum(samples[i : i + channels]) * inv_ch
+            for i in range(0, len(samples) - channels + 1, channels)
+        ]
     return samples, sr
 
 
@@ -277,7 +281,11 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
         rms = compute_rms(frame)
         frames.append((rms, start, frame))
 
+    if not frames:
+        return None
     peak_rms = max(f[0] for f in frames)
+    if peak_rms < 1e-4:
+        return None
     # Pick tonal frames shortly after hammer attack (rms >= 0.45 * peak_rms)
     active_frames = [f for f in frames if f[0] >= peak_rms * 0.45][:8]
     if not active_frames:
@@ -289,6 +297,9 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
     # Estimate inharmonicity B by grid-searching B in [0.0, 0.0006] to maximize harmonic peak alignment
     clean_specs = [subtract_noise_spectrum(rfft_magnitude(f[2]), sr, silence_profile) for f in active_frames]
     avg_spec = [sum(cs[k] for cs in clean_specs) / len(clean_specs) for k in range(len(clean_specs[0]))]
+    max_avg = max(avg_spec) if avg_spec else 0.0
+    if max_avg <= 1e-6:
+        return None
 
     best_B = 0.00020 if midi < 60 else 0.00012
     best_score = -1.0
@@ -335,14 +346,16 @@ def extract_anchor_template(samples, sr, midi, silence_profile):
             # Parabolic peak refinement
             s0, s1, s2 = avg_spec[best_k - 1], avg_spec[best_k], avg_spec[best_k + 1]
             denom = s0 - 2.0 * s1 + s2
-            delta = 0.5 * (s0 - s2) / denom if abs(denom) > 1e-9 else 0.0
+            delta = max(-0.5, min(0.5, 0.5 * (s0 - s2) / denom)) if abs(denom) > 1e-9 else 0.0
             refined_freq = (best_k + delta) * bin_hz
-            weights[h - 1] = s1 - 0.25 * (s0 - s2) * delta
-            if h <= 3 and weights[h - 1] > 0.15 * max(avg_spec):
+            weights[h - 1] = max(0.0, s1 - 0.25 * (s0 - s2) * delta)
+            if h <= 3 and weights[h - 1] > 0.15 * max_avg:
                 cents = 1200.0 * math.log2(refined_freq / fh)
                 measured_cents.append(cents)
 
-    norm = math.sqrt(sum(w * w for w in weights)) or 1.0
+    norm = math.sqrt(sum(w * w for w in weights))
+    if norm < 1e-6:
+        return None
     norm_weights = [round(w / norm, 5) for w in weights]
     cents_offset = round(sum(measured_cents) / len(measured_cents), 2) if measured_cents else 0.0
 
@@ -846,6 +859,19 @@ def compute_metrics(results):
     tp = fp = fn = exact = 0
     octave_errors = 0
     total_steps = len(results)
+    if total_steps == 0:
+        return {
+            "tp": 0,
+            "fp": 0,
+            "fn": 0,
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "exactMatchPct": 0.0,
+            "exactCount": 0,
+            "totalSteps": 0,
+            "octaveErrors": 0,
+        }
     for r in results:
         gt = r["truth"]
         pred = r["pred"]
@@ -888,13 +914,24 @@ def main():
     sr_global = 48000
     for item in samples_meta:
         wav_path = SAMPLES_DIR / item["filename"]
-        pcm, sr = read_wav_mono(wav_path)
-        wav_cache[item["id"]] = (pcm, sr)
-        sr_global = sr
+        if wav_path.exists():
+            pcm, sr = read_wav_mono(wav_path)
+            wav_cache[item["id"]] = (pcm, sr)
+            sr_global = sr
 
     # 1. Calibrate Room Silence Floor from step_01_silence
-    silence_pcm, silence_sr = wav_cache["step_01_silence"]
-    silence_profile = analyze_silence(silence_pcm, silence_sr)
+    if "step_01_silence" in wav_cache:
+        silence_pcm, silence_sr = wav_cache["step_01_silence"]
+        silence_profile = analyze_silence(silence_pcm, silence_sr)
+    else:
+        silence_profile = {
+            "medianRms": 0.0012,
+            "p90Rms": 0.0038,
+            "p98Rms": 0.0068,
+            "recommendedRmsGate": 0.0065,
+            "bandHz": 25.0,
+            "noiseBands": [0.0] * 400,
+        }
     print(
         f"Silence calibrated: medianRMS={silence_profile['medianRms']}, "
         f"p90RMS={silence_profile['p90Rms']}, gate={silence_profile['recommendedRmsGate']}"
@@ -903,16 +940,18 @@ def main():
     # 2. Extract 19 Single-Note Harmonic Anchor Templates (steps 02..20)
     anchor_map = {}
     for item in samples_meta:
-        if item["category"] in ("single_bass", "single_treble") and len(item["targetNotes"]) == 1:
+        if item["category"] in ("single_bass", "single_treble") and len(item["targetNotes"]) == 1 and item["id"] in wav_cache:
             midi = item["targetNotes"][0]["midi"]
             pcm, sr = wav_cache[item["id"]]
-            anchor_map[midi] = extract_anchor_template(pcm, sr, midi, silence_profile)
+            anchor = extract_anchor_template(pcm, sr, midi, silence_profile)
+            if anchor is not None:
+                anchor_map[midi] = anchor
 
     # Analyze soft vs loud dynamics (steps 21..22)
-    soft_pcm, _ = wav_cache["step_21_dyn_soft"]
-    loud_pcm, _ = wav_cache["step_22_dyn_loud"]
-    soft_peak = round(max(compute_rms(soft_pcm[i : i + WIN_SIZE]) for i in range(0, len(soft_pcm) - WIN_SIZE, HOP_SIZE)), 5)
-    loud_peak = round(max(compute_rms(loud_pcm[i : i + WIN_SIZE]) for i in range(0, len(loud_pcm) - WIN_SIZE, HOP_SIZE)), 5)
+    soft_pcm = wav_cache.get("step_21_dyn_soft", ([0.0] * WIN_SIZE, sr_global))[0]
+    loud_pcm = wav_cache.get("step_22_dyn_loud", ([0.0] * WIN_SIZE, sr_global))[0]
+    soft_peak = round(max((compute_rms(soft_pcm[i : i + WIN_SIZE]) for i in range(0, len(soft_pcm) - WIN_SIZE, HOP_SIZE)), default=0.02), 5)
+    loud_peak = round(max((compute_rms(loud_pcm[i : i + WIN_SIZE]) for i in range(0, len(loud_pcm) - WIN_SIZE, HOP_SIZE)), default=0.20), 5)
 
     full_templates, full_inharmonicity = build_61key_dictionary(anchor_map, exclude_midi=None)
     uncal_templates, uncal_inharmonicity = build_uncalibrated_dictionary()
@@ -935,6 +974,8 @@ def main():
 
     for item in samples_meta:
         sid = item["id"]
+        if sid not in wav_cache:
+            continue
         cat = item["category"]
         pcm, sr = wav_cache[sid]
         truth = {n["midi"] for n in item["targetNotes"]}
@@ -1024,8 +1065,27 @@ def main():
         )
 
     # 4. Export Calibrated Profile JSON & Browser ES Module
+    is_calibrated = len(anchor_map) > 0
+    benchmark_summary = {
+        "anchorsCalibrated": len(anchor_map),
+        "anchorsExtracted": len(anchor_map),
+        "wavSamplesUsed": len(wav_cache),
+        "overall": {
+            "baselineYin": m_yin,
+            "uncalibratedPolyNmf": m_uncal,
+            "calibratedPolyLoocv": m_cal,
+            "hybridScoreCalibrated": m_hyb,
+        },
+        "polyphonicSubset": {
+            "baselineYin": poly_yin,
+            "uncalibratedPolyNmf": poly_uncal,
+            "calibratedPolyZeroShot": poly_cal,
+            "hybridScoreCalibrated": poly_hyb,
+        },
+    }
     profile_payload = {
         "version": "2.0.0-61key-calibrated",
+        "calibrated": is_calibrated,
         "generatedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "keyboard": {
             "keys": 61,
@@ -1049,21 +1109,12 @@ def main():
         "anchors": {str(k): v for k, v in sorted(anchor_map.items())},
         "templates": {str(k): v for k, v in sorted(full_templates.items())},
         "inharmonicity": {str(k): v for k, v in sorted(full_inharmonicity.items())},
-        "benchmarkSummary": {
-            "overall": {
-                "baselineYin": m_yin,
-                "uncalibratedPolyNmf": m_uncal,
-                "calibratedPolyLoocv": m_cal,
-                "hybridScoreCalibrated": m_hyb,
-            },
-            "polyphonicSubset": {
-                "baselineYin": poly_yin,
-                "uncalibratedPolyNmf": poly_uncal,
-                "calibratedPolyZeroShot": poly_cal,
-                "hybridScoreCalibrated": poly_hyb,
-            },
-        },
+        "benchmarkSummary": benchmark_summary,
     }
+    if not is_calibrated:
+        warn_msg = "No single-note piano anchor templates could be extracted. Record at least one bass or treble key anchor step in addition to room silence."
+        profile_payload["warning"] = warn_msg
+        benchmark_summary["warning"] = warn_msg
 
     with open(PROFILE_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(profile_payload, f, indent=2)

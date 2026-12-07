@@ -17,6 +17,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Socket
 import java.net.URL
+import java.util.concurrent.atomic.AtomicInteger
 
 class LocalAppServerRangeAndMediaTest {
 
@@ -541,13 +542,13 @@ class LocalAppServerRangeAndMediaTest {
         assertNull(nonBytesUnit.contentRange)
         assertArrayEquals(wasmBytes, nonBytesUnit.body)
 
-        // 5. Multi-range header serves first span cleanly as 206
+        // 5. Multi-range header serves full 200 OK per RFC 9110 §14.2 instead of silently truncating to first span
         val multiRange = httpRequest("GET", "/audio_packs/byo_campfire/vocal.m4a", "bytes=10-25, 100-120")
-        assertEquals(206, multiRange.status)
+        assertEquals(200, multiRange.status)
         assertEquals("bytes", multiRange.acceptRanges)
-        assertEquals("bytes 10-25/${packAudioBytes.size}", multiRange.contentRange)
-        assertEquals(16L, multiRange.contentLength)
-        assertArrayEquals(packAudioBytes.copyOfRange(10, 26), multiRange.body)
+        assertNull(multiRange.contentRange)
+        assertEquals(packAudioBytes.size.toLong(), multiRange.contentLength)
+        assertArrayEquals(packAudioBytes, multiRange.body)
 
         // 6. LocalAppServer.skipExact handles streams whose skip() returns 0 and detects early EOF
         val payload = deterministicBytes(256, seed = 5)
@@ -565,5 +566,133 @@ class LocalAppServerRangeAndMediaTest {
             override fun skip(n: Long): Long = 0L
         }
         assertTrue(!LocalAppServer.skipExact(shortStream, 50L))
+    }
+
+    @Test
+    fun cachesCompressedAssetLengthsHandlesExact64KbBoundaryFileInputStreamRangeAndEncodedPackUrls() {
+        // 1. Exact 65,536-byte compressed asset served in 1 open (no unnecessary reopen) + >64 KB cached on 2nd request
+        val exact64kBytes = deterministicBytes(LocalAppServer.STREAM_CHUNK_BYTES, seed = 31)
+        val largeCompressedBytes = deterministicBytes(150_000, seed = 67)
+        val exact64kOpens = AtomicInteger(0)
+        val largeOpens = AtomicInteger(0)
+
+        val cacheServer = LocalAppServer(
+            dataStore = dataStore,
+            staticAssetReader = { null },
+            preferredPort = 0,
+            staticAssetStreamOpener = { rel ->
+                when (rel) {
+                    "js/exact64k.js" -> StaticAssetStream(totalLength = null) { offset ->
+                        exact64kOpens.incrementAndGet()
+                        val raw: InputStream = ByteArrayInputStream(exact64kBytes)
+                        if (offset > 0L && !LocalAppServer.skipExact(raw, offset)) {
+                            raw.close()
+                            null
+                        } else {
+                            raw
+                        }
+                    }
+                    "js/large_compressed.js" -> StaticAssetStream(totalLength = null) { offset ->
+                        largeOpens.incrementAndGet()
+                        val raw: InputStream = ByteArrayInputStream(largeCompressedBytes)
+                        if (offset > 0L && !LocalAppServer.skipExact(raw, offset)) {
+                            raw.close()
+                            null
+                        } else {
+                            raw
+                        }
+                    }
+                    else -> null
+                }
+            }
+        )
+        cacheServer.start()
+        try {
+            fun reqOn(base: String, method: String, path: String, range: String? = null): HttpResult {
+                val conn = (URL("$base$path").openConnection() as HttpURLConnection).apply {
+                    requestMethod = method
+                    connectTimeout = 5_000
+                    readTimeout = 5_000
+                    if (range != null) setRequestProperty("Range", range)
+                }
+                val status = conn.responseCode
+                val contentType = conn.contentType ?: ""
+                val contentRange = conn.getHeaderField("Content-Range")
+                val acceptRanges = conn.getHeaderField("Accept-Ranges")
+                val cacheControl = conn.getHeaderField("Cache-Control")
+                val contentLength = conn.getHeaderFieldLong("Content-Length", -1L)
+                val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+                val body = if (method == "HEAD") ByteArray(0) else (stream?.use { it.readBytes() } ?: ByteArray(0))
+                conn.disconnect()
+                return HttpResult(status, contentType, contentRange, acceptRanges, cacheControl, contentLength, body)
+            }
+
+            // Exact 65,536-byte asset: 1 single open on first GET (probe detects EOF without reopening)
+            val exactRes = reqOn(cacheServer.baseUrl, "GET", "/js/exact64k.js")
+            assertEquals(200, exactRes.status)
+            assertEquals(exact64kBytes.size.toLong(), exactRes.contentLength)
+            assertArrayEquals(exact64kBytes, exactRes.body)
+            assertEquals("Exact 65,536-byte asset must not reopen stream", 1, exact64kOpens.get())
+
+            // >64 KB compressed asset: Request #1 measures & streams (2 opens); Request #2 hits cached length (1 open); HEAD hits cache (0 opens)
+            val large1 = reqOn(cacheServer.baseUrl, "GET", "/js/large_compressed.js", "bytes=0-1023")
+            assertEquals(206, large1.status)
+            assertEquals("bytes 0-1023/${largeCompressedBytes.size}", large1.contentRange)
+            assertArrayEquals(largeCompressedBytes.copyOfRange(0, 1024), large1.body)
+            assertEquals(2, largeOpens.get())
+
+            val large2 = reqOn(cacheServer.baseUrl, "GET", "/js/large_compressed.js", "bytes=70000-71023")
+            assertEquals(206, large2.status)
+            assertEquals("bytes 70000-71023/${largeCompressedBytes.size}", large2.contentRange)
+            assertArrayEquals(largeCompressedBytes.copyOfRange(70000, 71024), large2.body)
+            assertEquals("Cached length must skip measurement pass on 2nd request", 3, largeOpens.get())
+
+            val largeHead = reqOn(cacheServer.baseUrl, "HEAD", "/js/large_compressed.js")
+            assertEquals(200, largeHead.status)
+            assertEquals(largeCompressedBytes.size.toLong(), largeHead.contentLength)
+            assertEquals(0, largeHead.body.size)
+            assertEquals("Cached HEAD must perform 0 stream opens", 3, largeOpens.get())
+
+            // 2. FileInputStream Range 206 & 416 fast-path (when staticAssetStreamOpener == null)
+            val fisServer = LocalAppServer(
+                dataStore = dataStore,
+                staticAssetReader = { null },
+                preferredPort = 0,
+                staticAssetStreamOpener = null
+            )
+            fisServer.start()
+            try {
+                val fis206 = reqOn(fisServer.baseUrl, "GET", "/audio_backing/demos/demo_uku_never_again_vocal.m4a", "bytes=1000-2023")
+                assertEquals(206, fis206.status)
+                assertEquals("bytes 1000-2023/${demoM4aBytes.size}", fis206.contentRange)
+                assertArrayEquals(demoM4aBytes.copyOfRange(1000, 2024), fis206.body)
+
+                val fis416 = reqOn(fisServer.baseUrl, "GET", "/audio_backing/demos/demo_uku_never_again_vocal.m4a", "bytes=999999-")
+                assertEquals(416, fis416.status)
+                assertEquals("bytes */${demoM4aBytes.size}", fis416.contentRange)
+            } finally {
+                fisServer.stop()
+            }
+        } finally {
+            cacheServer.stop()
+        }
+
+        // 3. Percent-encoded /audio_packs/ URLs round-trip cleanly for filenames with spaces, #, ?, %
+        val specialBytes = deterministicBytes(2048, seed = 88)
+        dataStore.saveBackingPackFile("byo_special", "my song #1 (50%?) take.m4a", specialBytes)
+        val packsJson = JSONObject(httpRequest("GET", "/api/backing/packs").body.decodeToString())
+        val packs = packsJson.getJSONArray("packs")
+        var encodedUrl: String? = null
+        for (i in 0 until packs.length()) {
+            val p = packs.getJSONObject(i)
+            if (p.getString("id") == "byo_special") {
+                encodedUrl = p.getJSONArray("files").getJSONObject(0).getString("url")
+            }
+        }
+        assertNotNull(encodedUrl)
+        assertEquals("/audio_packs/byo_special/my%20song%20%231%20%2850%25%3F%29%20take.m4a", encodedUrl)
+        val fetchRes = httpRequest("GET", encodedUrl!!)
+        assertEquals(200, fetchRes.status)
+        assertArrayEquals(specialBytes, fetchRes.body)
     }
 }

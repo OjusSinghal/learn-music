@@ -27,7 +27,7 @@ export class SheetMusicScanner {
             throw new Error("Gemini API Key is required for AI sheet transcription.");
         }
 
-        const match = base64DataUrl.match(/^data:(image\/[a-zA-Z+]+);base64,(.+)$/);
+        const match = base64DataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
         if (!match) {
             throw new Error("Invalid image format. Please upload PNG, JPG, or WebP.");
         }
@@ -60,7 +60,7 @@ Return ONLY a valid JSON object matching this exact schema, with no markdown cod
   ]
 }`;
 
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey.trim()}`;
+        const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
 
         const requestBody = {
             contents: [
@@ -84,7 +84,10 @@ Return ONLY a valid JSON object matching this exact schema, with no markdown cod
 
         const response = await fetch(url, {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+                "Content-Type": "application/json",
+                "x-goog-api-key": apiKey.trim()
+            },
             body: JSON.stringify(requestBody)
         });
 

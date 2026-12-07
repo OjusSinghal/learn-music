@@ -362,6 +362,9 @@ export class UkuleleSynthesizer {
             : { startTime: typeof opts === "number" ? opts : null };
         if (!this.ctx) return;
         if (this.muted && !options.ignoreMute) return;
+        if (this.ctx.state === "suspended") {
+            Promise.resolve(this.resume()).catch(() => {});
+        }
         if (!this.masterGain) this._setupUkuleleBus();
 
         const now = this.ctx.currentTime || 0;
@@ -511,6 +514,9 @@ export class UkuleleSynthesizer {
      */
     playStrum(notesArray, durationSec = 0.75, strumDir = "down", options = {}) {
         if (!this.ctx || (this.muted && !options.ignoreMute) || !Array.isArray(notesArray) || notesArray.length === 0) return;
+        if (this.ctx.state === "suspended") {
+            Promise.resolve(this.resume()).catch(() => {});
+        }
         if (!this.masterGain) this._setupUkuleleBus();
 
         const dir = (options.strumDirection || options.strumDir || strumDir) === "up" ? "up" : "down";

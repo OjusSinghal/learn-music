@@ -1,7 +1,10 @@
 package com.ojussinghal.learnmusic
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -10,7 +13,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Pure-Kotlin snapshot of an Android `AudioDeviceInfo` endpoint so routing classification,
@@ -85,6 +92,14 @@ class RouteChangeDispatcher(
 
     fun lastRoute(): AudioRouteInfo? = synchronized(lock) { lastPublishedRoute }
 
+    fun clearIfMatches(route: AudioRouteInfo) {
+        synchronized(lock) {
+            if (lastPublishedRoute == route) {
+                lastPublishedRoute = null
+            }
+        }
+    }
+
     fun reset() {
         synchronized(lock) { lastPublishedRoute = null }
     }
@@ -100,12 +115,15 @@ class RouteChangeDispatcher(
  *    pin (`clearCommunicationDevice()` on API 31+, `stopBluetoothSco()` on API 26..30) so WebView
  *    `getUserMedia()` stays on Built-in Mic + 48 kHz A2DP stereo output instead of collapsing
  *    Bluetooth earbuds into 8–16 kHz mono HFP/SCO.
- * 3. Wraps `AudioManager.AudioDeviceCallback` (`start()` / `stop()`) with deduplicated change
- *    delivery to the WebView.
+ * 3. Wraps `AudioManager.AudioDeviceCallback` plus dynamic SCO/communication/mode listeners
+ *    (`OnCommunicationDeviceChangedListener` & `OnModeChangedListener` on API 31+;
+ *    `ACTION_SCO_AUDIO_STATE_UPDATED` BroadcastReceiver on API 26..30) with deduplicated,
+ *    stop-guarded delivery to the WebView.
  */
 class AudioRouteMonitor(
     private val audioManager: AudioManager?,
     private val mainHandler: Handler? = null,
+    private val appContext: Context? = null,
     private val onRouteChanged: (AudioRouteInfo) -> Unit = {}
 ) {
     constructor(
@@ -114,36 +132,73 @@ class AudioRouteMonitor(
     ) : this(
         audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
         mainHandler = Handler(Looper.getMainLooper()),
+        appContext = context.applicationContext ?: context,
         onRouteChanged = onRouteChanged
     )
 
-    private val lifecycleLock = Any()
-    private var deviceCallback: AudioDeviceCallback? = null
+    internal var dispatchPoster: ((Runnable) -> Unit)? = null
 
-    private val dispatcher = RouteChangeDispatcher { route ->
+    private val lifecycleLock = Any()
+    private val active = AtomicBoolean(false)
+    private var deviceCallback: AudioDeviceCallback? = null
+    private var commDeviceListener: Any? = null
+    private var modeChangedListener: Any? = null
+    private var scoStateReceiver: BroadcastReceiver? = null
+
+    private val dispatcher = RouteChangeDispatcher(::dispatchRoute)
+
+    private fun dispatchRoute(route: AudioRouteInfo) {
+        if (!active.get()) {
+            dispatcher.clearIfMatches(route)
+            return
+        }
+        val task = Runnable {
+            if (active.get()) {
+                onRouteChanged(route)
+            } else {
+                dispatcher.clearIfMatches(route)
+            }
+        }
+        val poster = dispatchPoster
         val handler = mainHandler
-        if (handler != null) {
-            handler.post { onRouteChanged(route) }
-        } else {
-            onRouteChanged(route)
+        when {
+            poster != null -> poster(task)
+            handler != null -> handler.post(task)
+            else -> task.run()
+        }
+    }
+
+    private fun callbackExecutor(): Executor = Executor { runnable ->
+        val poster = dispatchPoster
+        val handler = mainHandler
+        when {
+            poster != null -> poster(runnable)
+            handler != null -> handler.post(runnable)
+            else -> runnable.run()
         }
     }
 
     /**
-     * Registers `AudioDeviceCallback` (idempotent) and checks whether the route changed since the
-     * last published snapshot (e.g., earbuds connected/disconnected while paused).
+     * Registers `AudioDeviceCallback` and dynamic SCO/communication/mode listeners (idempotent),
+     * and checks whether the route changed since the last published snapshot (e.g., earbuds
+     * connected/disconnected while paused).
      */
     fun start() {
-        val mgr = audioManager ?: return
+        val mgr = audioManager
+        if (mgr == null) {
+            active.set(true)
+            return
+        }
         synchronized(lifecycleLock) {
+            active.set(true)
             if (deviceCallback != null) return
             val cb = object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<AudioDeviceInfo>) {
-                    refreshAndNotify()
+                    if (active.get()) refreshAndNotify()
                 }
 
                 override fun onAudioDevicesRemoved(removedDevices: Array<AudioDeviceInfo>) {
-                    refreshAndNotify()
+                    if (active.get()) refreshAndNotify()
                 }
             }
             deviceCallback = cb
@@ -154,26 +209,85 @@ class AudioRouteMonitor(
                 deviceCallback = null
                 return
             }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val exec = callbackExecutor()
+                commDeviceListener = Api31Listeners.registerCommunicationDeviceListener(mgr, exec) {
+                    if (active.get()) refreshAndNotify()
+                }
+                modeChangedListener = Api31Listeners.registerModeChangedListener(mgr, exec) {
+                    if (active.get()) refreshAndNotify()
+                }
+            } else {
+                val ctx = appContext
+                if (ctx != null) {
+                    val receiver = object : BroadcastReceiver() {
+                        override fun onReceive(context: Context?, intent: Intent?) {
+                            if (active.get()) refreshAndNotify()
+                        }
+                    }
+                    try {
+                        ContextCompat.registerReceiver(
+                            ctx,
+                            receiver,
+                            IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED),
+                            ContextCompat.RECEIVER_NOT_EXPORTED
+                        )
+                        scoStateReceiver = receiver
+                    } catch (e: Exception) {
+                        Log.w(TAG, "SCO BroadcastReceiver registration failed: ${e.message}")
+                    }
+                }
+            }
         }
-        refreshAndNotify()
+        if (active.get()) {
+            refreshAndNotify()
+        }
     }
 
     /**
-     * Unregisters `AudioDeviceCallback`. Preserves the last published route in [dispatcher] so any
-     * connect/disconnect that occurs while paused triggers a clean update on the next [start].
+     * Unregisters all audio-route callbacks and suppresses any in-flight or queued route
+     * dispatches. Preserves the last delivered route in [dispatcher] so any connect/disconnect
+     * while paused triggers a clean update on the next [start].
      */
     fun stop() {
         val mgr = audioManager
+        val ctx = appContext
         val cb: AudioDeviceCallback?
+        val commListener: Any?
+        val modeListener: Any?
+        val receiver: BroadcastReceiver?
         synchronized(lifecycleLock) {
+            active.set(false)
             cb = deviceCallback
             deviceCallback = null
+            commListener = commDeviceListener
+            commDeviceListener = null
+            modeListener = modeChangedListener
+            modeChangedListener = null
+            receiver = scoStateReceiver
+            scoStateReceiver = null
         }
         if (mgr != null && cb != null) {
             try {
                 mgr.unregisterAudioDeviceCallback(cb)
             } catch (e: Exception) {
                 Log.w(TAG, "AudioDeviceCallback unregister failed: ${e.message}")
+            }
+        }
+        if (mgr != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (commListener != null) {
+                Api31Listeners.unregisterCommunicationDeviceListener(mgr, commListener)
+            }
+            if (modeListener != null) {
+                Api31Listeners.unregisterModeChangedListener(mgr, modeListener)
+            }
+        }
+        if (ctx != null && receiver != null) {
+            try {
+                ctx.unregisterReceiver(receiver)
+            } catch (e: Exception) {
+                Log.w(TAG, "SCO BroadcastReceiver unregister failed: ${e.message}")
             }
         }
     }
@@ -187,8 +301,8 @@ class AudioRouteMonitor(
             val activeOutputs = queryActiveMediaOutputDevices(mgr)
             val outputs = mgr.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { toSnapshot(it) }
             val inputs = mgr.getDevices(AudioManager.GET_DEVICES_INPUTS).map { toSnapshot(it) }
-            val scoActive = isBluetoothScoActive(mgr)
             val activeInput = queryActiveRecordingDevice(mgr)
+            val scoActive = isBluetoothScoActive(mgr, activeInput)
             resolveRoute(
                 outputs = outputs,
                 inputs = inputs,
@@ -218,18 +332,20 @@ class AudioRouteMonitor(
     fun ensureA2dpMediaModeJson(): String = ensureA2dpMediaMode().toJson()
 
     /**
-     * Queries the current route and notifies [onRouteChanged] only if it differs from the previous
-     * published route.
+     * Queries the current route and notifies [onRouteChanged] only when active and when it differs
+     * from the previous published route.
      */
     fun refreshAndNotify(): AudioRouteInfo {
         val route = currentRouteInfo()
-        dispatcher.publishIfChanged(route)
+        if (active.get()) {
+            dispatcher.publishIfChanged(route)
+        }
         return route
     }
 
     private fun toSnapshot(info: AudioDeviceInfo): AudioDeviceSnapshot = AudioDeviceSnapshot(
         type = info.type,
-        productName = info.productName?.toString()?.trim().orEmpty(),
+        productName = normalizeHardwareProductName(info.type, info.productName?.toString()),
         isSink = info.isSink,
         isSource = info.isSource
     )
@@ -261,26 +377,88 @@ class AudioRouteMonitor(
     }
 
     @SuppressLint("InlinedApi")
-    private fun isBluetoothScoActive(mgr: AudioManager): Boolean {
+    private fun isBluetoothScoActive(
+        mgr: AudioManager,
+        activeInput: AudioDeviceSnapshot? = null
+    ): Boolean {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val comm = mgr.communicationDevice
-                if (comm != null && comm.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
-                    return true
-                }
-                if (comm != null &&
-                    comm.type == AudioDeviceInfo.TYPE_BLE_HEADSET &&
-                    mgr.mode == AudioManager.MODE_IN_COMMUNICATION
-                ) {
-                    return true
-                }
-                mgr.mode == AudioManager.MODE_IN_COMMUNICATION && isLegacyBluetoothScoOn(mgr)
+            val commType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                mgr.communicationDevice?.type
             } else {
-                isLegacyBluetoothScoOn(mgr)
+                null
             }
+            val mode = mgr.mode
+            val legacySco = isLegacyBluetoothScoOn(mgr)
+            evaluateBluetoothScoActive(
+                sdkInt = Build.VERSION.SDK_INT,
+                audioMode = mode,
+                communicationDeviceType = commType,
+                isLegacyScoOn = legacySco,
+                activeRecordingDeviceType = activeInput?.type
+            )
         } catch (_: Exception) {
             false
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.S)
+    private object Api31Listeners {
+        fun registerCommunicationDeviceListener(
+            mgr: AudioManager,
+            executor: Executor,
+            onChanged: () -> Unit
+        ): Any? {
+            val listener = AudioManager.OnCommunicationDeviceChangedListener { _ -> onChanged() }
+            return try {
+                mgr.addOnCommunicationDeviceChangedListener(executor, listener)
+                listener
+            } catch (e: Exception) {
+                Log.w(TAG, "OnCommunicationDeviceChangedListener registration failed: ${e.message}")
+                null
+            }
+        }
+
+        fun unregisterCommunicationDeviceListener(mgr: AudioManager, listener: Any) {
+            val typed = listener as? AudioManager.OnCommunicationDeviceChangedListener ?: return
+            try {
+                mgr.removeOnCommunicationDeviceChangedListener(typed)
+            } catch (e: Exception) {
+                Log.w(TAG, "OnCommunicationDeviceChangedListener unregister failed: ${e.message}")
+            }
+        }
+
+        fun registerModeChangedListener(
+            mgr: AudioManager,
+            executor: Executor,
+            onChanged: () -> Unit
+        ): Any? {
+            val listener = AudioManager.OnModeChangedListener { _ -> onChanged() }
+            return try {
+                mgr.addOnModeChangedListener(executor, listener)
+                listener
+            } catch (e: Exception) {
+                Log.w(TAG, "OnModeChangedListener registration failed: ${e.message}")
+                null
+            }
+        }
+
+        fun unregisterModeChangedListener(mgr: AudioManager, listener: Any) {
+            val typed = listener as? AudioManager.OnModeChangedListener ?: return
+            try {
+                mgr.removeOnModeChangedListener(typed)
+            } catch (e: Exception) {
+                Log.w(TAG, "OnModeChangedListener unregister failed: ${e.message}")
+            }
+        }
+    }
+
+    internal interface AudioModeOps {
+        fun getMode(): Int
+        fun setMode(mode: Int)
+        fun hasCommunicationDevice(): Boolean
+        fun clearCommunicationDevice()
+        fun isLegacyBluetoothScoOn(): Boolean
+        fun stopLegacyBluetoothSco(): Boolean
     }
 
     companion object {
@@ -306,6 +484,13 @@ class AudioRouteMonitor(
         const val INPUT_BLUETOOTH_SCO = "bluetooth_sco"
         const val INPUT_UNKNOWN = "unknown"
 
+        const val BUILTIN_SPEAKER_LABEL = "Built-in Speaker"
+        const val BUILTIN_EARPIECE_LABEL = "Built-in Earpiece"
+        const val BUILTIN_MIC_LABEL = "Built-in Mic"
+
+        private val HARDWARE_MODEL_CODE_REGEX =
+            Regex("^[A-Za-z0-9][A-Za-z0-9._-]*[0-9][A-Za-z0-9._-]*$")
+
         val UNKNOWN_ROUTE = AudioRouteInfo(
             outputType = OUTPUT_UNKNOWN,
             outputName = "",
@@ -317,53 +502,196 @@ class AudioRouteMonitor(
         )
 
         /**
+         * Pure-Kotlin evaluation of whether Bluetooth HFP/SCO is actively engaged.
+         *
+         * On Android 12+ (API 31+), `AudioManager.communicationDevice` often reports the system's
+         * default communication device (`TYPE_BLUETOOTH_SCO`) whenever BT earbuds are paired —
+         * even in `MODE_NORMAL` while 48 kHz A2DP stereo media playback is active. We therefore
+         * require a voice/communication audio mode (`MODE_IN_COMMUNICATION`, `MODE_IN_CALL`, or
+         * API 33+ `MODE_COMMUNICATION_REDIRECT`), an explicit legacy SCO flag, or an active
+         * recording configuration on `TYPE_BLUETOOTH_SCO` before reporting active SCO.
+         */
+        @SuppressLint("InlinedApi")
+        internal fun evaluateBluetoothScoActive(
+            sdkInt: Int,
+            audioMode: Int,
+            communicationDeviceType: Int?,
+            isLegacyScoOn: Boolean,
+            activeRecordingDeviceType: Int? = null
+        ): Boolean {
+            if (activeRecordingDeviceType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                return true
+            }
+            val inVoiceMode = audioMode == AudioManager.MODE_IN_COMMUNICATION ||
+                audioMode == AudioManager.MODE_IN_CALL ||
+                (sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+                    audioMode == AudioManager.MODE_COMMUNICATION_REDIRECT)
+            if (activeRecordingDeviceType == AudioDeviceInfo.TYPE_BLE_HEADSET && inVoiceMode) {
+                return true
+            }
+            if (sdkInt >= Build.VERSION_CODES.S) {
+                if (communicationDeviceType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                    return inVoiceMode || isLegacyScoOn
+                }
+                if (communicationDeviceType == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                    return inVoiceMode
+                }
+                return inVoiceMode && isLegacyScoOn
+            }
+            return isLegacyScoOn
+        }
+
+        /**
+         * Returns `true` when [mode] represents an active telephony/call/ringtone/call-redirect
+         * session whose routing must never be disturbed by [ensureA2dpMediaMode].
+         */
+        @SuppressLint("InlinedApi")
+        internal fun isProtectedCallMode(
+            mode: Int,
+            sdkInt: Int = Build.VERSION.SDK_INT
+        ): Boolean =
+            mode == AudioManager.MODE_IN_CALL ||
+                mode == AudioManager.MODE_RINGTONE ||
+                (sdkInt >= Build.VERSION_CODES.R && mode == AudioManager.MODE_CALL_SCREENING) ||
+                (sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+                    (mode == AudioManager.MODE_CALL_REDIRECT ||
+                        mode == AudioManager.MODE_COMMUNICATION_REDIRECT))
+
+        /**
+         * Maps raw Android `AudioDeviceInfo.productName` values to human-friendly labels for
+         * built-in endpoints (which Android otherwise populates with raw hardware model codes like
+         * `SM-S928B` or `CPH2581`), while preserving trimmed names for external devices.
+         */
+        @SuppressLint("InlinedApi")
+        internal fun normalizeHardwareProductName(
+            deviceType: Int,
+            rawProductName: String?
+        ): String = when (deviceType) {
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE -> BUILTIN_SPEAKER_LABEL
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> BUILTIN_EARPIECE_LABEL
+            AudioDeviceInfo.TYPE_BUILTIN_MIC -> BUILTIN_MIC_LABEL
+            else -> rawProductName?.trim().orEmpty()
+        }
+
+        @SuppressLint("InlinedApi")
+        private fun cleanResolvedOutputName(device: AudioDeviceSnapshot?): String {
+            if (device == null) return ""
+            val trimmed = device.productName.trim()
+            if (device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+                device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE
+            ) {
+                if (trimmed.isEmpty() || isLikelyRawHardwareModelCode(trimmed)) {
+                    return BUILTIN_SPEAKER_LABEL
+                }
+            } else if (device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                if (trimmed.isEmpty() || isLikelyRawHardwareModelCode(trimmed)) {
+                    return BUILTIN_EARPIECE_LABEL
+                }
+            }
+            return trimmed
+        }
+
+        private fun cleanResolvedInputName(device: AudioDeviceSnapshot?): String {
+            if (device == null) return ""
+            val trimmed = device.productName.trim()
+            if (device.type == AudioDeviceInfo.TYPE_BUILTIN_MIC &&
+                (trimmed.isEmpty() || isLikelyRawHardwareModelCode(trimmed))
+            ) {
+                return BUILTIN_MIC_LABEL
+            }
+            return trimmed
+        }
+
+        private fun isLikelyRawHardwareModelCode(name: String): Boolean {
+            if (name.contains("speaker", ignoreCase = true) ||
+                name.contains("mic", ignoreCase = true) ||
+                name.contains("earpiece", ignoreCase = true)
+            ) {
+                return false
+            }
+            val model = Build.MODEL?.trim().orEmpty()
+            if (model.isNotEmpty() && name.equals(model, ignoreCase = true)) {
+                return true
+            }
+            return HARDWARE_MODEL_CODE_REGEX.matches(name)
+        }
+
+        /**
          * Safely forces `AudioManager.MODE_NORMAL` when in `MODE_IN_COMMUNICATION` and releases
          * Bluetooth SCO / communication routing so WebView `getUserMedia()` stays on Built-in Mic +
-         * 48 kHz A2DP stereo output without disrupting active telephony calls or ringtones.
+         * 48 kHz A2DP stereo output without disrupting active telephony calls, ringtones, or
+         * call-redirect sessions.
          */
         @SuppressLint("InlinedApi")
         fun ensureA2dpMediaMode(audioManager: AudioManager?): Boolean {
             if (audioManager == null) return false
+            val ops = object : AudioModeOps {
+                override fun getMode(): Int = audioManager.mode
+                override fun setMode(mode: Int) {
+                    audioManager.mode = mode
+                }
+
+                override fun hasCommunicationDevice(): Boolean =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        audioManager.communicationDevice != null
+
+                override fun clearCommunicationDevice() {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        audioManager.clearCommunicationDevice()
+                    }
+                }
+
+                override fun isLegacyBluetoothScoOn(): Boolean =
+                    isLegacyBluetoothScoOn(audioManager)
+
+                override fun stopLegacyBluetoothSco(): Boolean =
+                    stopLegacyBluetoothSco(audioManager)
+            }
+            return ensureA2dpMediaMode(ops, Build.VERSION.SDK_INT)
+        }
+
+        @SuppressLint("InlinedApi")
+        internal fun ensureA2dpMediaMode(
+            ops: AudioModeOps,
+            sdkInt: Int = Build.VERSION.SDK_INT
+        ): Boolean {
             var ok = true
             val currentMode = try {
-                audioManager.mode
+                ops.getMode()
             } catch (e: Exception) {
                 Log.w(TAG, "Failed reading AudioManager mode: ${e.message}")
                 ok = false
                 AudioManager.MODE_NORMAL
             }
 
-            if (currentMode == AudioManager.MODE_IN_CALL ||
-                currentMode == AudioManager.MODE_RINGTONE ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                    currentMode == AudioManager.MODE_CALL_SCREENING)
-            ) {
+            if (isProtectedCallMode(currentMode, sdkInt)) {
                 return ok
             }
 
             try {
                 if (currentMode == AudioManager.MODE_IN_COMMUNICATION) {
-                    audioManager.mode = AudioManager.MODE_NORMAL
+                    ops.setMode(AudioManager.MODE_NORMAL)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed setting AudioManager.MODE_NORMAL: ${e.message}")
                 ok = false
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (sdkInt >= Build.VERSION_CODES.S) {
                 try {
-                    if (audioManager.communicationDevice != null) {
-                        audioManager.clearCommunicationDevice()
+                    if (ops.hasCommunicationDevice()) {
+                        ops.clearCommunicationDevice()
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed clearing communication device: ${e.message}")
                     ok = false
                 }
-                if (isLegacyBluetoothScoOn(audioManager) && !stopLegacyBluetoothSco(audioManager)) {
+                if (ops.isLegacyBluetoothScoOn() && !ops.stopLegacyBluetoothSco()) {
                     ok = false
                 }
             } else {
-                if (!stopLegacyBluetoothSco(audioManager)) {
+                if (!ops.stopLegacyBluetoothSco()) {
                     ok = false
                 }
             }
@@ -535,7 +863,7 @@ class AudioRouteMonitor(
                     ?: pickBestOutput(outputs)
 
             val outputType = bestOutput?.let { classifyOutputType(it.type) } ?: OUTPUT_UNKNOWN
-            val outputName = bestOutput?.productName?.trim().orEmpty()
+            val outputName = cleanResolvedOutputName(bestOutput)
 
             val resolvedActiveInput = activeInputDevice?.takeIf {
                 classifyInputType(it.type) != INPUT_UNKNOWN
@@ -561,7 +889,7 @@ class AudioRouteMonitor(
                 isScoActive -> INPUT_BLUETOOTH_SCO
                 else -> INPUT_UNKNOWN
             }
-            val inputName = bestInput?.productName?.trim().orEmpty()
+            val inputName = cleanResolvedInputName(bestInput)
 
             return AudioRouteInfo(
                 outputType = outputType,

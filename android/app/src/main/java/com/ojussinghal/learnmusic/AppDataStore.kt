@@ -2,10 +2,14 @@ package com.ojussinghal.learnmusic
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileNotFoundException
+import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.SyncFailedException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -29,7 +33,7 @@ import kotlin.math.round
  *   - audio_dataset/ukulele/ (Ukulele G-C-E-A samples, manifest.json, calibrated_profile.json)
  *   - audio_dataset/guitar/ (Steel-string Acoustic Guitar E-A-D-G-B-E samples, manifest.json, calibrated_profile.json)
  *   - audio_dataset/vocal/ (Hindustani Vocal samples, manifest.json, calibrated_profile.json)
- *   - session_recordings/ (Automatic last-session practice WAV + telemetry JSON)
+ *   - session_recordings/ (Automatic last-session practice WAV + telemetry JSON, LRU-capped)
  *   - backing_cache/ (On-demand Level 5-9 & local BYO audio packs, strictly isolated from datasets)
  *   - learning_feedback/ (Per-session user ratings & written feedback log, strictly isolated)
  */
@@ -37,7 +41,8 @@ class AppDataStore(
     private val baseDir: File,
     private val assetReader: (String) -> InputStream? = { null },
     private val assetLister: (String) -> List<String> = { emptyList() },
-    private val staticAssetSizeReader: ((String) -> Long?)? = null
+    private val staticAssetSizeReader: ((String) -> Long?)? = null,
+    private val maxSessionRecordingsBytes: Long = DEFAULT_MAX_SESSION_RECORDINGS_BYTES
 ) {
     val songsDir = File(baseDir, "songs_data")
     val pianoDatasetDir = File(baseDir, "audio_dataset")
@@ -70,10 +75,13 @@ class AppDataStore(
     val feedbackDir = File(baseDir, "learning_feedback")
     val feedbackLogFile = File(feedbackDir, "feedback_log.json")
 
+    // Scratch directory for streaming dataset ZIP responses (swept on init)
+    private val tempExportsDir = File(baseDir, ".tmp_exports")
+
     private val lock = Any()
     private val bundledAssetSizeCache = ConcurrentHashMap<String, Long>()
     private val calibrationLocks = ConcurrentHashMap<String, Any>()
-    private val datasetResetGenerations = ConcurrentHashMap<String, AtomicLong>()
+    private val datasetMutationGenerations = ConcurrentHashMap<String, AtomicLong>()
 
     init {
         songsDir.mkdirs()
@@ -84,7 +92,45 @@ class AppDataStore(
         sessionRecordingsDir.mkdirs()
         backingCacheDir.mkdirs()
         feedbackDir.mkdirs()
+        sweepStaleTempFiles()
         seedBundledSongs()
+    }
+
+    private fun sweepStaleTempFiles() {
+        val managedDirs = listOf(
+            songsDir,
+            pianoDatasetDir,
+            sessionRecordingsDir,
+            backingCacheDir,
+            feedbackDir
+        )
+        for (dir in managedDirs) {
+            sweepTmpFilesRecursive(dir)
+        }
+        if (tempExportsDir.exists() && tempExportsDir.isDirectory) {
+            tempExportsDir.listFiles()?.forEach { f ->
+                if (f.isFile) {
+                    try {
+                        f.delete()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        }
+    }
+
+    private fun sweepTmpFilesRecursive(dir: File) {
+        val children = dir.listFiles() ?: return
+        for (child in children) {
+            if (child.isDirectory) {
+                sweepTmpFilesRecursive(child)
+            } else if (child.isFile && child.name.endsWith(".tmp")) {
+                try {
+                    child.delete()
+                } catch (_: Exception) {
+                }
+            }
+        }
     }
 
     fun openBundledAsset(relPath: String): InputStream? = assetReader(relPath)
@@ -100,8 +146,8 @@ class AppDataStore(
     private fun calibrationLockFor(instrument: String): Any =
         calibrationLocks.computeIfAbsent(instrument) { Any() }
 
-    private fun resetGenerationFor(instrument: String): AtomicLong =
-        datasetResetGenerations.computeIfAbsent(instrument) { AtomicLong(0L) }
+    private fun mutationGenerationFor(instrument: String): AtomicLong =
+        datasetMutationGenerations.computeIfAbsent(instrument) { AtomicLong(0L) }
 
     private fun seedBundledSongs() {
         val bundled = safeListBundledAssets("songs_data")
@@ -204,7 +250,8 @@ class AppDataStore(
         val fbBase = fallbackStem.trim().substringAfterLast('/').substringAfterLast('\\')
         val fbCleaned = fbBase.replace(Regex("[^a-zA-Z0-9._-]+"), "_")
         val fbNoExt = if (fbCleaned.lowercase(Locale.ROOT).endsWith(".wav")) fbCleaned.dropLast(4) else fbCleaned
-        val safeFallback = fbNoExt.trimStart('.').takeIf { it.isNotEmpty() && it != "." && it != ".." }
+        val safeFallback = fbNoExt.trimStart('.').take(MAX_FILE_STEM_CHARS)
+            .takeIf { it.isNotEmpty() && it != "." && it != ".." }
             ?: "${defaultPrefix}sample_${System.currentTimeMillis() / 1000}"
 
         val candidate = rawFilename?.trim().orEmpty()
@@ -215,7 +262,7 @@ class AppDataStore(
         } else {
             cleaned
         }
-        val safeStem = withoutExt.trimStart('.')
+        val safeStem = withoutExt.trimStart('.').take(MAX_FILE_STEM_CHARS)
         val finalStem = if (safeStem.isEmpty() || safeStem == "." || safeStem == "..") {
             safeFallback
         } else {
@@ -250,9 +297,7 @@ class AppDataStore(
 
             if (audioBase64.isNotEmpty()) {
                 val cleaned = audioBase64.substringAfter("base64,", audioBase64)
-                    .replace("\n", "")
-                    .replace("\r", "")
-                    .trim()
+                    .replace(Regex("\\s+"), "")
                 val wavBytes = Base64.getDecoder().decode(cleaned)
                 atomicWriteBytes(wavFile, wavBytes)
                 metadata.put("file_size_bytes", wavBytes.size)
@@ -271,12 +316,17 @@ class AppDataStore(
             metadata.put("audio_url", audioUrl)
             if (inst != "piano") metadata.put("instrument", inst)
 
-            val manifest = readManifestOrEmpty(mFile, inst)
+            val manifest = readManifestOrEmpty(mFile, inst, backupCorrupt = true)
             val samples = manifest.optJSONArray("samples") ?: JSONArray()
             var replaced = false
+            var prevFilenameToDelete: String? = null
             for (i in 0 until samples.length()) {
                 val existing = samples.optJSONObject(i)
                 if (existing != null && optNullableString(existing, "id") == stepId) {
+                    val prevFilename = optNullableString(existing, "filename")
+                    if (prevFilename != null && prevFilename != filename) {
+                        prevFilenameToDelete = prevFilename
+                    }
                     samples.put(i, metadata)
                     replaced = true
                     break
@@ -289,6 +339,25 @@ class AppDataStore(
             manifest.put("updated_at", nowIso)
             if (inst != "piano") manifest.put("instrument", inst)
             atomicWriteText(mFile, manifest.toString(2))
+            mutationGenerationFor(inst).incrementAndGet()
+
+            // Remove stale previous WAV if step was re-recorded under a different filename
+            if (prevFilenameToDelete != null) {
+                var stillReferenced = false
+                for (i in 0 until samples.length()) {
+                    val item = samples.optJSONObject(i) ?: continue
+                    if (optNullableString(item, "filename") == prevFilenameToDelete) {
+                        stillReferenced = true
+                        break
+                    }
+                }
+                if (!stillReferenced) {
+                    try {
+                        getSampleWavFile(inst, prevFilenameToDelete)?.delete()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
 
             val resp = JSONObject()
                 .put("success", true)
@@ -321,26 +390,102 @@ class AppDataStore(
         return if (file.exists() && file.isFile) file else null
     }
 
-    fun buildDatasetZipBytes(instrument: String): ByteArray = synchronized(lock) {
-        val mFile = manifestFile(instrument)
-        val sDir = samplesDir(instrument)
-        val baos = ByteArrayOutputStream()
-        ZipOutputStream(baos).use { zos ->
-            if (mFile.exists()) {
-                zos.putNextEntry(ZipEntry("manifest.json"))
-                zos.write(mFile.readBytes())
-                zos.closeEntry()
+    private data class DatasetZipSnapshot(
+        val manifestBytes: ByteArray?,
+        val wavFiles: List<File>
+    )
+
+    private fun snapshotDatasetForZip(instrument: String): DatasetZipSnapshot = synchronized(lock) {
+        val inst = normalizeInstrument(instrument)
+        val mFile = manifestFile(inst)
+        val sDir = samplesDir(inst)
+        val manifestBytes = if (mFile.exists() && mFile.isFile) {
+            try {
+                mFile.readBytes()
+            } catch (_: Exception) {
+                null
             }
-            val wavs = sDir.listFiles { f -> f.isFile && f.name.endsWith(".wav") }
-                ?.sortedBy { it.name }
-                .orEmpty()
-            for (wav in wavs) {
+        } else {
+            null
+        }
+        val wavs = sDir.listFiles { f -> f.isFile && f.name.endsWith(".wav") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        DatasetZipSnapshot(manifestBytes, wavs)
+    }
+
+    private fun writeSnapshotToZipStream(snapshot: DatasetZipSnapshot, zos: ZipOutputStream) {
+        if (snapshot.manifestBytes != null) {
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write(snapshot.manifestBytes)
+            zos.closeEntry()
+        }
+        val buf = ByteArray(ZIP_STREAM_BUFFER_BYTES)
+        for (wav in snapshot.wavFiles) {
+            val fis = try {
+                FileInputStream(wav)
+            } catch (_: FileNotFoundException) {
+                continue
+            }
+            fis.use { input ->
                 zos.putNextEntry(ZipEntry("samples/${wav.name}"))
-                zos.write(wav.readBytes())
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    zos.write(buf, 0, read)
+                }
                 zos.closeEntry()
             }
         }
-        baos.toByteArray()
+    }
+
+    internal fun createTempZipFile(instrument: String): File {
+        tempExportsDir.mkdirs()
+        val inst = normalizeInstrument(instrument)
+        return File(tempExportsDir, "${inst}_${Thread.currentThread().id}_${System.nanoTime()}.zip")
+    }
+
+    /**
+     * Snapshots manifest + WAV file list under [lock], releases [lock], and streams WAVs
+     * with a 64 KB buffer directly into [outFile] via an atomic temp file. Returns written bytes.
+     */
+    fun writeDatasetZipToFile(instrument: String, outFile: File): Long {
+        val snapshot = snapshotDatasetForZip(instrument)
+        outFile.parentFile?.mkdirs()
+        val tmp = File(outFile.parentFile, "${outFile.name}.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                BufferedOutputStream(fos, ZIP_STREAM_BUFFER_BYTES).use { bos ->
+                    ZipOutputStream(bos).use { zos ->
+                        writeSnapshotToZipStream(snapshot, zos)
+                        zos.finish()
+                    }
+                    bos.flush()
+                }
+                try {
+                    fos.fd.sync()
+                } catch (_: SyncFailedException) {
+                    // Virtual filesystem without fsync support
+                }
+            }
+            moveAtomically(tmp, outFile)
+            return outFile.length()
+        } catch (e: Exception) {
+            try {
+                if (tmp.exists()) tmp.delete()
+            } catch (_: Exception) {
+            }
+            throw e
+        }
+    }
+
+    fun buildDatasetZipBytes(instrument: String): ByteArray {
+        val snapshot = snapshotDatasetForZip(instrument)
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            writeSnapshotToZipStream(snapshot, zos)
+        }
+        return baos.toByteArray()
     }
 
     fun recalibrate(instrument: String): JSONObject {
@@ -348,11 +493,11 @@ class AppDataStore(
         return synchronized(calibrationLockFor(inst)) {
             val sDir: File
             val manifest: JSONObject
-            val resetGenBefore: Long
+            val genBefore: Long
             synchronized(lock) {
                 sDir = samplesDir(inst)
                 manifest = readManifestOrEmpty(manifestFile(inst), inst)
-                resetGenBefore = resetGenerationFor(inst).get()
+                genBefore = mutationGenerationFor(inst).get()
             }
 
             // Heavy FFT/DSP calibration runs outside the global dataStore lock so unrelated API
@@ -364,16 +509,21 @@ class AppDataStore(
                 else -> AcousticCalibrator.calibratePiano(sDir, manifest)
             }
 
+            val isCalibrated = profile.optBoolean("calibrated", true)
             synchronized(lock) {
-                if (resetGenerationFor(inst).get() != resetGenBefore) {
-                    throw IllegalStateException("Dataset was reset during calibration")
+                if (mutationGenerationFor(inst).get() != genBefore) {
+                    throw IllegalStateException("Dataset was modified during calibration")
                 }
                 atomicWriteText(profileFile(inst), profile.toString(2))
             }
 
             val resp = JSONObject()
                 .put("success", true)
+                .put("calibrated", isCalibrated)
                 .put("profile", profile)
+            optNullableString(profile, "warning")?.takeIf { it.isNotBlank() }?.let {
+                resp.put("warning", it)
+            }
             if (inst != "piano") resp.put("instrument", inst)
             resp
         }
@@ -391,7 +541,7 @@ class AppDataStore(
 
     fun resetDataset(instrument: String): JSONObject = synchronized(lock) {
         val inst = normalizeInstrument(instrument)
-        resetGenerationFor(inst).incrementAndGet()
+        mutationGenerationFor(inst).incrementAndGet()
         val sDir = samplesDir(inst).apply { mkdirs() }
         sDir.listFiles()?.forEach { f ->
             if (f.isFile) f.delete()
@@ -418,12 +568,14 @@ class AppDataStore(
         resp
     }
 
-    private fun readManifestOrEmpty(file: File, instrument: String): JSONObject {
+    private fun readManifestOrEmpty(file: File, instrument: String, backupCorrupt: Boolean = false): JSONObject {
         if (file.exists() && file.isFile) {
             try {
                 return JSONObject(file.readText(Charsets.UTF_8))
             } catch (_: Exception) {
-                // Fall through to empty manifest
+                if (backupCorrupt) {
+                    backupCorruptFile(file)
+                }
             }
         }
         val obj = JSONObject().put("samples", JSONArray())
@@ -433,7 +585,7 @@ class AppDataStore(
 
     private fun sanitizeFileStem(raw: String): String {
         val base = raw.substringAfterLast('/').substringAfterLast('\\')
-        val cleaned = base.replace(Regex("[^a-zA-Z0-9._-]+"), "_").trimStart('.')
+        val cleaned = base.replace(Regex("[^a-zA-Z0-9._-]+"), "_").trimStart('.').take(MAX_FILE_STEM_CHARS)
         return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
             "song_${System.currentTimeMillis()}"
         } else {
@@ -451,6 +603,121 @@ class AppDataStore(
         return cleaned.ifEmpty { "session" }
     }
 
+    private fun optFiniteDoubleOrDefault(obj: JSONObject, key: String, default: Double): Double {
+        if (!obj.has(key) || obj.isNull(key)) return default
+        val v = obj.optDouble(key, default)
+        return if (v.isFinite()) v else default
+    }
+
+    private fun sessionSortKey(entry: JSONObject): String =
+        optNullableString(entry, "completedAt")?.takeIf { it.isNotEmpty() }
+            ?: optNullableString(entry, "savedAt")
+            ?: ""
+
+    private fun sessionEntryKey(entry: JSONObject): String {
+        val explicit = optNullableString(entry, "key")?.takeIf { it.isNotEmpty() }
+        if (explicit != null) return explicit
+        val inst = normalizeSessionInstrument(optNullableString(entry, "instrument"))
+        val sid = sanitizeSessionId(optNullableString(entry, "sessionId"))
+        return "$inst:$sid"
+    }
+
+    /**
+     * Enforces [maxSessionRecordingsBytes] LRU cap under [sessionRecordingsDir] while holding [lock].
+     * Never deletes the session currently being written ([protectedInst]:[protectedSid]).
+     * Prunes stale orphaned .wav/.json files first, then evicts oldest indexed recordings and updates index.json.
+     */
+    private fun evictSessionRecordingsIfOverBudget(protectedInst: String, protectedSid: String) {
+        if (maxSessionRecordingsBytes <= 0L) return
+        val protectedKey = "$protectedInst:$protectedSid"
+
+        val mediaFiles = mutableListOf<Triple<String, String, File>>() // (instName, stem, file)
+        var totalBytes = if (sessionIndexFile.exists() && sessionIndexFile.isFile) sessionIndexFile.length() else 0L
+        val subDirs = sessionRecordingsDir.listFiles { f -> f.isDirectory }.orEmpty()
+        for (dir in subDirs) {
+            val instName = dir.name
+            val files = dir.listFiles { f ->
+                f.isFile && (f.name.endsWith(".wav") || f.name.endsWith(".json"))
+            }.orEmpty()
+            for (f in files) {
+                totalBytes += f.length()
+                val stem = when {
+                    f.name.endsWith(".wav") -> f.name.dropLast(4)
+                    f.name.endsWith(".json") -> f.name.dropLast(5)
+                    else -> f.name
+                }
+                mediaFiles.add(Triple(instName, stem, f))
+            }
+        }
+
+        if (totalBytes <= maxSessionRecordingsBytes) return
+
+        val existingIndex = readSessionIndex()
+        val existingArr = existingIndex.optJSONArray("recordings") ?: JSONArray()
+        val entries = mutableListOf<JSONObject>()
+        val indexedKeys = HashSet<String>()
+        for (i in 0 until existingArr.length()) {
+            val obj = existingArr.optJSONObject(i) ?: continue
+            entries.add(obj)
+            indexedKeys.add(sessionEntryKey(obj))
+        }
+
+        // Phase 1: Prune stale orphaned files not tracked by index.json (oldest modified first), never protectedKey
+        val orphans = mediaFiles
+            .filter { (instName, stem, _) ->
+                val key = "$instName:$stem"
+                key != protectedKey && key !in indexedKeys
+            }
+            .sortedWith(compareBy<Triple<String, String, File>> { it.third.lastModified() }.thenBy { it.third.absolutePath })
+
+        for ((_, _, file) in orphans) {
+            if (totalBytes <= maxSessionRecordingsBytes) break
+            val sz = file.length()
+            if (file.delete()) {
+                totalBytes -= sz
+            }
+        }
+
+        if (totalBytes <= maxSessionRecordingsBytes) return
+
+        // Phase 2: Evict oldest indexed recordings (excluding protectedKey) until within budget
+        val oldestFirst = entries.sortedWith(
+            compareBy<JSONObject> { sessionSortKey(it) }.thenBy { sessionEntryKey(it) }
+        )
+        val evictedKeys = HashSet<String>()
+        for (entry in oldestFirst) {
+            if (totalBytes <= maxSessionRecordingsBytes) break
+            val key = sessionEntryKey(entry)
+            if (key == protectedKey) continue
+            val eInst = normalizeSessionInstrument(optNullableString(entry, "instrument"))
+            val eSid = sanitizeSessionId(optNullableString(entry, "sessionId"))
+            val eDir = File(sessionRecordingsDir, eInst)
+            val wavFile = File(eDir, "$eSid.wav")
+            if (wavFile.exists() && wavFile.isFile) {
+                val sz = wavFile.length()
+                if (wavFile.delete()) totalBytes -= sz
+            }
+            val jsonFile = File(eDir, "$eSid.json")
+            if (jsonFile.exists() && jsonFile.isFile) {
+                val sz = jsonFile.length()
+                if (jsonFile.delete()) totalBytes -= sz
+            }
+            evictedKeys.add(key)
+        }
+
+        if (evictedKeys.isNotEmpty()) {
+            val remaining = entries
+                .filter { sessionEntryKey(it) !in evictedKeys }
+                .sortedByDescending { sessionSortKey(it) }
+            val newArr = JSONArray()
+            remaining.forEach { newArr.put(it) }
+            val updatedIndex = JSONObject()
+                .put("recordings", newArr)
+                .put("updated_at", Instant.now().toString())
+            atomicWriteText(sessionIndexFile, updatedIndex.toString(2))
+        }
+    }
+
     fun saveSessionRecordingAudio(instrument: String?, rawSessionId: String?, wavBytes: ByteArray): JSONObject =
         synchronized(lock) {
             if (wavBytes.size < 44 || String(wavBytes, 0, 4, Charsets.US_ASCII) != "RIFF") {
@@ -462,6 +729,7 @@ class AppDataStore(
             val filename = "$sid.wav"
             val outFile = File(instDir, filename)
             atomicWriteBytes(outFile, wavBytes)
+            evictSessionRecordingsIfOverBudget(inst, sid)
             JSONObject()
                 .put("success", true)
                 .put("instrument", inst)
@@ -506,21 +774,21 @@ class AppDataStore(
             .put("partNumber", telemetry.opt("partNumber") ?: JSONObject.NULL)
             .put("mode", optNullableString(pb, "mode")?.takeIf { it.isNotEmpty() } ?: "flow")
             .put("bpm", pb.opt("bpm") ?: JSONObject.NULL)
-            .put("tempoMultiplier", pb.optDouble("tempoMultiplier", 1.0))
-            .put("accuracy", acc.optDouble("accuracy", 0.0))
+            .put("tempoMultiplier", optFiniteDoubleOrDefault(pb, "tempoMultiplier", 1.0))
+            .put("accuracy", optFiniteDoubleOrDefault(acc, "accuracy", 0.0))
             .put("perfectCount", acc.optInt("perfectCount", 0))
             .put("goodCount", acc.optInt("goodCount", 0))
             .put("missedCount", acc.optInt("missedCount", 0))
             .put("wrongCount", acc.optInt("wrongCount", 0))
             .put("totalActiveNotes", acc.optInt("totalActiveNotes", 0))
-            .put("durationSec", audioInfo.optDouble("durationSec", 0.0))
+            .put("durationSec", optFiniteDoubleOrDefault(audioInfo, "durationSec", 0.0))
             .put("fileSizeBytes", audioInfo.optLong("fileSizeBytes", 0L))
             .put("audioUrl", "/session_recordings/$inst/$sid.wav")
             .put("telemetryUrl", "/api/sessions/recordings/$inst/$sid.json")
             .put("completedAt", completedAt)
             .put("savedAt", savedAt)
 
-        val existingIndex = readSessionIndex()
+        val existingIndex = readSessionIndex(backupCorrupt = true)
         val existingArr = existingIndex.optJSONArray("recordings") ?: JSONArray()
         val entries = mutableListOf<JSONObject>()
         for (i in 0 until existingArr.length()) {
@@ -528,35 +796,36 @@ class AppDataStore(
             if (optNullableString(obj, "key") != "$inst:$sid") entries.add(obj)
         }
         entries.add(entry)
-        entries.sortByDescending {
-            optNullableString(it, "completedAt")?.takeIf { s -> s.isNotEmpty() }
-                ?: optNullableString(it, "savedAt")
-                ?: ""
-        }
+        entries.sortByDescending { sessionSortKey(it) }
         val newArr = JSONArray()
         entries.forEach { newArr.put(it) }
         val updatedIndex = JSONObject()
             .put("recordings", newArr)
             .put("updated_at", savedAt)
         atomicWriteText(sessionIndexFile, updatedIndex.toString(2))
+        evictSessionRecordingsIfOverBudget(inst, sid)
 
+        val postEvictionCount = readSessionIndex().optJSONArray("recordings")?.length() ?: entries.size
         JSONObject()
             .put("success", true)
             .put("entry", entry)
             .put("telemetry_url", optNullableString(entry, "telemetryUrl") ?: "/api/sessions/recordings/$inst/$sid.json")
-            .put("total_recordings", entries.size)
+            .put("total_recordings", postEvictionCount)
     }
 
     fun listSessionRecordings(instrumentFilter: String? = null): JSONObject = synchronized(lock) {
         val index = readSessionIndex()
         val arr = index.optJSONArray("recordings") ?: JSONArray()
-        val filtered = JSONArray()
+        val matching = mutableListOf<JSONObject>()
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             if (instrumentFilter.isNullOrEmpty() || optNullableString(obj, "instrument") == instrumentFilter) {
-                filtered.put(obj)
+                matching.add(obj)
             }
         }
+        matching.sortByDescending { sessionSortKey(it) }
+        val filtered = JSONArray()
+        matching.forEach { filtered.put(it) }
         JSONObject()
             .put("recordings", filtered)
             .put("total_recordings", filtered.length())
@@ -599,11 +868,14 @@ class AppDataStore(
         return if (file.exists() && file.isFile) file else null
     }
 
-    private fun readSessionIndex(): JSONObject {
+    private fun readSessionIndex(backupCorrupt: Boolean = false): JSONObject {
         if (sessionIndexFile.exists() && sessionIndexFile.isFile) {
             try {
                 return JSONObject(sessionIndexFile.readText(Charsets.UTF_8))
             } catch (_: Exception) {
+                if (backupCorrupt) {
+                    backupCorruptFile(sessionIndexFile)
+                }
             }
         }
         return JSONObject().put("recordings", JSONArray()).put("updated_at", JSONObject.NULL)
@@ -833,10 +1105,11 @@ class AppDataStore(
                     val relFile = file.relativeTo(packDir).invariantSeparatorsPath
                     val fSize = file.length()
                     totalBytes += fSize
+                    val encodedUrl = "/audio_packs/${encodeUrlPathSegment(packId)}/${encodeUrlPathSegments(relFile)}"
                     filesArr.put(
                         JSONObject()
                             .put("filename", relFile)
-                            .put("url", "/audio_packs/$packId/$relFile")
+                            .put("url", encodedUrl)
                             .put("mimeType", LocalAppServer.guessMimeType(file.name))
                             .put("sizeBytes", fSize)
                     )
@@ -881,25 +1154,70 @@ class AppDataStore(
         return round(value * factor) / factor
     }
 
+    private fun encodeUrlPathSegment(segment: String): String {
+        val bytes = segment.toByteArray(Charsets.UTF_8)
+        val sb = StringBuilder(bytes.size)
+        for (b in bytes) {
+            val c = b.toInt() and 0xFF
+            val unreserved = (c in 'A'.code..'Z'.code) ||
+                (c in 'a'.code..'z'.code) ||
+                (c in '0'.code..'9'.code) ||
+                c == '-'.code || c == '.'.code || c == '_'.code || c == '~'.code
+            if (unreserved) {
+                sb.append(c.toChar())
+            } else {
+                sb.append('%')
+                sb.append(HEX_CHARS[c ushr 4])
+                sb.append(HEX_CHARS[c and 0x0F])
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun encodeUrlPathSegments(relPath: String): String =
+        relPath.split('/').joinToString("/") { encodeUrlPathSegment(it) }
+
+    private fun moveAtomically(tmp: File, target: File) {
+        try {
+            Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING,
+                StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(
+                tmp.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        }
+    }
+
+    private fun backupCorruptFile(file: File) {
+        if (!file.exists() || !file.isFile) return
+        try {
+            val backup = File(file.parentFile, "${file.name}.corrupt.bak")
+            Files.copy(file.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: Exception) {
+            // Best-effort backup before overwriting corrupt JSON
+        }
+    }
+
     private fun atomicWriteBytes(target: File, bytes: ByteArray) {
         target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "${target.name}.${Thread.currentThread().id}.tmp")
+        val tmp = File(target.parentFile, "${target.name}.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
         try {
-            tmp.writeBytes(bytes)
-            try {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
+            FileOutputStream(tmp).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                try {
+                    fos.fd.sync()
+                } catch (_: SyncFailedException) {
+                    // Virtual filesystem without fsync support
+                }
             }
+            moveAtomically(tmp, target)
         } catch (e: Exception) {
             try {
                 if (tmp.exists()) tmp.delete()
@@ -1014,9 +1332,9 @@ class AppDataStore(
         val keys = raw.keys()
         while (keys.hasNext() && clean.length() < 24) {
             val k = keys.next()
-            if (clean.has(k)) continue
+            if (k in RESERVED_METRIC_KEYS || clean.has(k)) continue
             val safeK = k.trim().replace(Regex("[^a-zA-Z0-9_.-]+"), "_").take(48)
-            if (safeK.isEmpty() || clean.has(safeK)) continue
+            if (safeK.isEmpty() || safeK in RESERVED_METRIC_KEYS || clean.has(safeK)) continue
             if (raw.isNull(k)) {
                 clean.put(safeK, JSONObject.NULL)
                 continue
@@ -1035,18 +1353,24 @@ class AppDataStore(
         return clean
     }
 
-    private fun readFeedbackLog(): MutableList<JSONObject> {
+    private fun readFeedbackLog(backupCorrupt: Boolean = false): MutableList<JSONObject> {
         val entries = mutableListOf<JSONObject>()
         if (!feedbackLogFile.exists() || !feedbackLogFile.isFile) return entries
         try {
             val root = JSONObject(feedbackLogFile.readText(Charsets.UTF_8))
-            val arr = root.optJSONArray("entries") ?: return entries
+            val arr = root.optJSONArray("entries")
+            if (arr == null) {
+                if (backupCorrupt) backupCorruptFile(feedbackLogFile)
+                return entries
+            }
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i)
                 if (obj != null) entries.add(obj)
             }
         } catch (_: Exception) {
-            // Fall back to empty log if unreadable or corrupt
+            if (backupCorrupt) {
+                backupCorruptFile(feedbackLogFile)
+            }
         }
         return entries
     }
@@ -1259,7 +1583,7 @@ class AppDataStore(
         val optSongId = sanitizeShortText(payload.opt("songId"), 128)
         val optSource = sanitizeShortText(payload.opt("source"), 64)
 
-        val entries = readFeedbackLog()
+        val entries = readFeedbackLog(backupCorrupt = true)
         val existingIdx = entries.indexOfFirst { optNullableString(it, "id") == entryId }
         val createdTs = if (existingIdx >= 0) {
             optNullableString(entries[existingIdx], "timestamp")?.takeIf { it.isNotEmpty() } ?: nowIso
@@ -1368,11 +1692,28 @@ class AppDataStore(
     }
 
     companion object {
+        const val DEFAULT_MAX_SESSION_RECORDINGS_BYTES = 200L * 1024L * 1024L
         private const val ASSET_MEASURE_BUFFER_BYTES = 64 * 1024
+        private const val ZIP_STREAM_BUFFER_BYTES = 64 * 1024
+        private const val MAX_FILE_STEM_CHARS = 96
         private const val FEEDBACK_SCHEMA_VERSION = 1
         private const val FEEDBACK_MAX_COMMENT_CHARS = 4000
         private const val FEEDBACK_MAX_TAGS = 12
         private const val FEEDBACK_MAX_TAG_CHARS = 48
+        private val HEX_CHARS = charArrayOf(
+            '0', '1', '2', '3', '4', '5', '6', '7',
+            '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
+        )
+        private val RESERVED_METRIC_KEYS = setOf(
+            "accuracy",
+            "tempoMultiplier",
+            "stars",
+            "practiceMode",
+            "playAlongEnabled",
+            "backingEnabled",
+            "vocalEnabled",
+            "completed"
+        )
         private val ISO_UTC_MS_FORMATTER: DateTimeFormatter =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).withZone(ZoneOffset.UTC)
         private val CANONICAL_INSTRUMENTS = listOf("piano", "ukulele", "guitar", "vocal")

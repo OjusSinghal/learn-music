@@ -249,6 +249,9 @@ export class PianoSynthesizer {
         }
 
         if (!this.ctx || (this.muted && !ignoreMute)) return false;
+        if (this.ctx.state === "suspended") {
+            Promise.resolve(this.resume()).catch(() => {});
+        }
         if (!this.masterGain) this._setupPianoBus();
 
         const now = this.ctx.currentTime || 0;
@@ -380,7 +383,7 @@ export class PianoSynthesizer {
         if (!this.ctx || (this.muted && !ignoreMute)) {
             return { played: false, noteCount: 0 };
         }
-        this.resume();
+        Promise.resolve(this.resume()).catch(() => {});
         if (!this.masterGain) this._setupPianoBus();
 
         const rawList = Array.isArray(midis) ? midis : [];

@@ -394,6 +394,7 @@ export class PianoApp {
             endMidi: 96,
             onKeyPress: (midi) => {
                 this.pianoSynth.init();
+                Promise.resolve(this.pianoSynth.resume()).catch(() => {});
                 this.pianoSynth.playNote(midi, 0.5);
                 this.game.handleUserInputNote(midi, true, { source: "ui" });
             }
@@ -402,6 +403,7 @@ export class PianoApp {
         this.ukuleleFretboard = new UkuleleFretboard(this.ukuleleFretboardEl, {
             onNotePlay: (midi, info) => {
                 this.ukuleleSynth.init();
+                Promise.resolve(this.ukuleleSynth.resume()).catch(() => {});
                 this.ukuleleSynth.playNote(midi, 0.55, 0.85, info);
                 this.game.handleUserInputNote(midi, true, info ? {
                     string: info.string,
@@ -415,6 +417,7 @@ export class PianoApp {
         this.guitarFretboard = new GuitarFretboard(this.guitarFretboardEl, {
             onNotePlay: (midi, info) => {
                 this.guitarSynth.init();
+                Promise.resolve(this.guitarSynth.resume()).catch(() => {});
                 this.guitarSynth.playNote(midi, 0.72, 0.85, info);
                 this.game.handleUserInputNote(midi, true, info ? {
                     string: info.string,
@@ -431,6 +434,7 @@ export class PianoApp {
             tuning: this.vocalConfig.tuningSystem,
             onNotePlay: (midi, info) => {
                 this.vocalSynth.init();
+                Promise.resolve(this.vocalSynth.resume()).catch(() => {});
                 this.vocalSynth.playNote(midi, 0.72, 0.85, info || null);
                 this.game.handleUserInputNote(midi, true, info ? { ...info, source: "ui" } : { source: "ui" });
             }
@@ -585,10 +589,30 @@ export class PianoApp {
         });
 
         // Setup MIDI Manager
+        this._connectedMidiDevices = [];
         this.midi = new MidiInputManager({
             onNoteOn: (midi, vel) => {
                 this.updateTunerUI(midi, 0, Math.round(vel * 100));
                 this.game.handleUserInputNote(midi, true, { source: "midi" });
+            },
+            onNoteOff: (midi) => {
+                const inPreRoll = Boolean(
+                    this.game?.evaluator &&
+                    typeof this.game.evaluator.isInLeadIn === "function" &&
+                    this.game.evaluator.isInLeadIn(this.game.currentTime)
+                );
+                if (this.game && this.game.isPlaying && !inPreRoll && typeof this.game.handleUserInputNote === "function") {
+                    this.game.handleUserInputNote(midi, false, { source: "midi" });
+                }
+                if (this.keyboard && typeof this.keyboard.releaseKey === "function") {
+                    this.keyboard.releaseKey(midi);
+                }
+                if (this.pianoKeyboard && this.pianoKeyboard !== this.keyboard && typeof this.pianoKeyboard.releaseKey === "function") {
+                    this.pianoKeyboard.releaseKey(midi);
+                }
+            },
+            onDeviceChange: (devices) => {
+                this.updateMidiDeviceUI(devices);
             }
         });
         this.midi.init();
@@ -674,6 +698,8 @@ export class PianoApp {
             studioStrumPatternPill: document.getElementById("studioStrumPatternPill"),
             studioStrumPatternName: document.getElementById("studioStrumPatternName"),
             studioStrumPatternNotation: document.getElementById("studioStrumPatternNotation"),
+            studioMidiBadge: document.getElementById("studioMidiBadge"),
+            studioMidiDeviceName: document.getElementById("studioMidiDeviceName"),
             studioSpeakerSafePill: document.getElementById("studioSpeakerSafePill"),
             studioSpeakerSafeText: document.getElementById("studioSpeakerSafeText"),
             btnStudioVocalToggle: document.getElementById("btnStudioVocalToggle"),
@@ -928,6 +954,7 @@ export class PianoApp {
             window.showAppToast = (msg, tone) => this.showToast(msg, tone);
             window.__learnMusicHandleBack = () => this.handleNativeBack();
             window.__learnMusicOnAppPause = () => this.handleAppPause();
+            window.__learnMusicOnAppResume = () => this.handleAppResume();
             window.__learnMusicOnAudioRouteChange = (routeInfo) => this.handleAudioRouteChange(routeInfo);
         }
 
@@ -949,6 +976,7 @@ export class PianoApp {
     async init() {
         this._populateVocalSaSelect();
         this._syncVocalControlsUI();
+        this.updateMidiDeviceUI(this._connectedMidiDevices);
         this.populateSongSelector();
         this.bindEvents();
         this.bindChordHelpEvents();
@@ -1453,6 +1481,71 @@ export class PianoApp {
                 this.trainer.abortRecording();
             }
         }
+        // Silence any sustaining voices or Tanpura drones across all 4 synths & backing engine
+        try { this.pianoSynth?.stopAllNotes?.(); } catch (_err) {}
+        try { this.ukuleleSynth?.stopAllNotes?.(); } catch (_err) {}
+        try { this.guitarSynth?.stopAllNotes?.(); } catch (_err) {}
+        try { this.vocalSynth?.stopAllNotes?.(); } catch (_err) {}
+        try { this.pianoSynth?.backingTrack?.stopAll?.(); } catch (_err) {}
+        const sharedCtx = this.pianoSynth?.ctx || this.synth?.ctx || null;
+        if (sharedCtx && sharedCtx.state === "running" && typeof sharedCtx.suspend === "function") {
+            try {
+                const suspendPromise = sharedCtx.suspend();
+                if (suspendPromise && typeof suspendPromise.catch === "function") {
+                    suspendPromise.catch(() => {});
+                }
+            } catch (_err) {}
+        }
+    }
+
+    handleAppResume() {
+        // Re-sync native Android audio routing & connected MIDI devices on foreground return
+        if (typeof window !== "undefined" && window.LearnMusicAndroid) {
+            const androidRoute = typeof this._readAndroidAudioRoutingInfo === "function"
+                ? this._readAndroidAudioRoutingInfo()
+                : null;
+            if (androidRoute && typeof this.handleAudioRouteChange === "function") {
+                Promise.resolve(this.handleAudioRouteChange(androidRoute, { silent: true })).catch(() => {});
+            }
+            if (this.midi && typeof this.midi.refreshAndroidDevices === "function") {
+                this.midi.refreshAndroidDevices();
+            }
+        } else if (this.midi && typeof this.midi.connectAllInputs === "function") {
+            this.midi.connectAllInputs();
+        }
+        if (typeof this._syncNativeKeepScreenOn === "function" && typeof this._shouldKeepScreenOn === "function") {
+            this._syncNativeKeepScreenOn(this._shouldKeepScreenOn());
+        }
+    }
+
+    updateMidiDeviceUI(devices = []) {
+        const clean = Array.isArray(devices)
+            ? devices
+                .map((name) => (typeof name === "string" ? name.trim() : ""))
+                .filter((name) => name.length > 0)
+            : [];
+        this._connectedMidiDevices = clean;
+
+        const badge = this.dom?.studioMidiBadge;
+        const nameEl = this.dom?.studioMidiDeviceName;
+        if (!badge) return;
+
+        if (clean.length === 0) {
+            badge.style.display = "none";
+            if (nameEl) nameEl.textContent = "MIDI";
+            badge.title = "Connected MIDI keyboard";
+            return;
+        }
+
+        badge.style.display = "inline-flex";
+        if (nameEl) {
+            nameEl.textContent = clean.length === 1
+                ? clean[0]
+                : `${clean[0]} +${clean.length - 1}`;
+        }
+        badge.title = clean.length === 1
+            ? `Connected MIDI keyboard: ${clean[0]}`
+            : `Connected MIDI devices: ${clean.join(", ")}`;
     }
 
     /* ======================================================================
@@ -4463,6 +4556,7 @@ export class PianoApp {
     updateStudioLyricsUI(lyricState) {
         const bar = this.dom?.studioLyricsBar;
         if (!bar) return;
+        const wasVisible = bar.style.display !== "none";
 
         if (this.isVocalMode() || !lyricState || !lyricState.hasLyrics) {
             if (this._lastLyricKey !== "HIDDEN") {
@@ -4478,6 +4572,9 @@ export class PianoApp {
                     this.dom.studioLyricsNext.style.display = "none";
                 }
                 this._lastLyricKey = "HIDDEN";
+                if (wasVisible && typeof this._handleStudioResize === "function") {
+                    this._handleStudioResize();
+                }
             }
             return;
         }
@@ -4530,17 +4627,25 @@ export class PianoApp {
                 this.dom.studioLyricsNext.style.display = "none";
             }
         }
+
+        if (!wasVisible && typeof this._handleStudioResize === "function") {
+            this._handleStudioResize();
+        }
     }
 
     updateSpeakerSafePillUI(backingState = null) {
         const pill = this.dom?.studioSpeakerSafePill;
         if (!pill) return;
+        const wasVisible = pill.style.display !== "none";
 
         const song = this.game?.song;
         const hasVocalStem = Boolean(song?.backingConfig?.vocalStemUrl);
         if (this.isVocalMode() || !hasVocalStem) {
             pill.style.display = "none";
             pill.classList?.remove("is-speaker-safe", "is-vocal-muted");
+            if (wasVisible && typeof this._handleStudioResize === "function") {
+                this._handleStudioResize();
+            }
             return;
         }
 
@@ -4592,6 +4697,9 @@ export class PianoApp {
         }
         if (this.dom.studioVocalToggleBadge) {
             this.dom.studioVocalToggleBadge.textContent = vocalAudible ? "ON" : "OFF";
+        }
+        if (!wasVisible && typeof this._handleStudioResize === "function") {
+            this._handleStudioResize();
         }
     }
 
@@ -4983,6 +5091,9 @@ export class PianoApp {
     closeModal() {
         if (this.dom.importModal) this.dom.importModal.style.display = "none";
         if (this.dom.modalStatus) this.dom.modalStatus.style.display = "none";
+        if (this.dom.sheetFileInput) this.dom.sheetFileInput.value = "";
+        if (this.dom.midiFileInput) this.dom.midiFileInput.value = "";
+        if (this.dom.mxmlFileInput) this.dom.mxmlFileInput.value = "";
     }
 
     openModal() {
@@ -4990,6 +5101,24 @@ export class PianoApp {
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
         this.clearToasts();
+        if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
+            this.game.pause();
+            this.updatePlayLoadingUI(false);
+            if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+        }
+        if (this.mic && (this.mic.isListening || this.mic.stream || this.mic._isStarting)) {
+            try {
+                if (typeof this.mic.stop === "function") {
+                    this.mic.stop();
+                }
+            } catch (_err) {}
+            if (typeof this.updateMicStatusUI === "function") {
+                this.updateMicStatusUI("stopped");
+            }
+            if (typeof this._updateAudioSyncDockUI === "function") {
+                this._updateAudioSyncDockUI();
+            }
+        }
         if (this.dom.importModal) this.dom.importModal.style.display = "flex";
     }
 
@@ -7139,14 +7268,20 @@ export class PianoApp {
 
         // 1. Sheet Music Tab
         if (this.dom.sheetDropzone) {
-            this.dom.sheetDropzone.addEventListener("click", () => this.dom.sheetFileInput?.click());
+            this.dom.sheetDropzone.addEventListener("click", (e) => {
+                if (e.target === this.dom.sheetFileInput) return;
+                this.dom.sheetFileInput?.click();
+            });
             this.setupDropzone(this.dom.sheetDropzone, (file) => this.handleSheetFile(file));
         }
         this.dom.sheetFileInput?.addEventListener("change", (e) => {
-            if (e.target.files?.[0]) this.handleSheetFile(e.target.files[0]);
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) this.handleSheetFile(file);
         });
         this.dom.btnRemoveSheet?.addEventListener("click", () => {
             this.stagedSheetDataUrl = null;
+            if (this.dom.sheetFileInput) this.dom.sheetFileInput.value = "";
             if (this.dom.sheetPreviewContainer) this.dom.sheetPreviewContainer.style.display = "none";
             if (this.dom.sheetDropzone) this.dom.sheetDropzone.style.display = "flex";
             if (this.dom.btnTranscribeSheet) this.dom.btnTranscribeSheet.disabled = true;
@@ -7184,11 +7319,16 @@ export class PianoApp {
 
         // 2. MIDI Tab
         if (this.dom.midiDropzone) {
-            this.dom.midiDropzone.addEventListener("click", () => this.dom.midiFileInput?.click());
+            this.dom.midiDropzone.addEventListener("click", (e) => {
+                if (e.target === this.dom.midiFileInput) return;
+                this.dom.midiFileInput?.click();
+            });
             this.setupDropzone(this.dom.midiDropzone, (file) => this.handleMidiFile(file));
         }
         this.dom.midiFileInput?.addEventListener("change", (e) => {
-            if (e.target.files?.[0]) this.handleMidiFile(e.target.files[0]);
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) this.handleMidiFile(file);
         });
         this.dom.btnImportMidi?.addEventListener("click", async () => {
             if (this.stagedMidiSong) {
@@ -7198,11 +7338,16 @@ export class PianoApp {
 
         // 3. MusicXML Tab
         if (this.dom.mxmlDropzone) {
-            this.dom.mxmlDropzone.addEventListener("click", () => this.dom.mxmlFileInput?.click());
+            this.dom.mxmlDropzone.addEventListener("click", (e) => {
+                if (e.target === this.dom.mxmlFileInput) return;
+                this.dom.mxmlFileInput?.click();
+            });
             this.setupDropzone(this.dom.mxmlDropzone, (file) => this.handleMxmlFile(file));
         }
         this.dom.mxmlFileInput?.addEventListener("change", (e) => {
-            if (e.target.files?.[0]) this.handleMxmlFile(e.target.files[0]);
+            const file = e.target.files?.[0];
+            e.target.value = "";
+            if (file) this.handleMxmlFile(file);
         });
         this.dom.btnImportMxml?.addEventListener("click", async () => {
             if (this.stagedMxmlSong) {

@@ -665,9 +665,27 @@ export class PianoMicrophone {
 
             // Keep Android Bluetooth earbuds in 48 kHz A2DP stereo mode on every mic open
             // (Chromium skips onPermissionRequest on repeat opens after the first grant)
+            let preMicRouteSig = null;
             try {
-                if (typeof window !== "undefined") {
-                    window.LearnMusicAndroid?.ensureA2dpMediaMode?.();
+                if (typeof window !== "undefined" && window.LearnMusicAndroid) {
+                    const preRaw = typeof window.LearnMusicAndroid.ensureA2dpMediaMode === "function"
+                        ? window.LearnMusicAndroid.ensureA2dpMediaMode()
+                        : (typeof window.LearnMusicAndroid.getAudioRoutingInfo === "function"
+                            ? window.LearnMusicAndroid.getAudioRoutingInfo()
+                            : null);
+                    if (preRaw) {
+                        const preParsed = typeof preRaw === "string" ? JSON.parse(preRaw) : preRaw;
+                        if (preParsed && typeof preParsed === "object") {
+                            preMicRouteSig = JSON.stringify({
+                                outputType: preParsed.outputType || "",
+                                outputName: preParsed.outputName || "",
+                                isBluetoothOutput: Boolean(preParsed.isBluetoothOutput),
+                                isBluetoothScoInput: Boolean(preParsed.isBluetoothScoInput),
+                                inputType: preParsed.inputType || "",
+                                inputName: preParsed.inputName || ""
+                            });
+                        }
+                    }
                 }
             } catch (_err) {}
 
@@ -703,6 +721,43 @@ export class PianoMicrophone {
                 this._stopStreamInternal({ preserveCalibrationTap: false, emitStatus: false });
                 return false;
             }
+
+            // Re-check Android audio routing after getUserMedia() opens the mic stream so any
+            // Bluetooth HFP/SCO fallback triggered by AudioRecord is caught and surfaced immediately.
+            try {
+                if (typeof window !== "undefined" && window.LearnMusicAndroid) {
+                    let postRaw = null;
+                    if (typeof window.LearnMusicAndroid.ensureA2dpMediaMode === "function") {
+                        postRaw = window.LearnMusicAndroid.ensureA2dpMediaMode();
+                    }
+                    if (!postRaw && typeof window.LearnMusicAndroid.getAudioRoutingInfo === "function") {
+                        postRaw = window.LearnMusicAndroid.getAudioRoutingInfo();
+                    }
+                    if (postRaw) {
+                        const postParsed = typeof postRaw === "string" ? JSON.parse(postRaw) : postRaw;
+                        if (postParsed && typeof postParsed === "object") {
+                            const postRouteSig = JSON.stringify({
+                                outputType: postParsed.outputType || "",
+                                outputName: postParsed.outputName || "",
+                                isBluetoothOutput: Boolean(postParsed.isBluetoothOutput),
+                                isBluetoothScoInput: Boolean(postParsed.isBluetoothScoInput),
+                                inputType: postParsed.inputType || "",
+                                inputName: postParsed.inputName || ""
+                            });
+                            const routeChanged = preMicRouteSig !== null
+                                ? postRouteSig !== preMicRouteSig
+                                : postRouteSig !== this._lastAndroidRouteSig;
+                            this._lastAndroidRouteSig = postRouteSig;
+                            if (
+                                (routeChanged || Boolean(postParsed.isBluetoothScoInput)) &&
+                                typeof window.__learnMusicOnAudioRouteChange === "function"
+                            ) {
+                                window.__learnMusicOnAudioRouteChange(postParsed);
+                            }
+                        }
+                    }
+                }
+            } catch (_err) {}
 
             this.source = this.ctx.createMediaStreamSource(this.stream);
 

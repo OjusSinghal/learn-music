@@ -135,4 +135,28 @@ class AndroidJsBridgeTest {
         val sanitizedLong = AndroidJsBridge.sanitizeExportFilename(veryLong)
         assertEquals(128, sanitizedLong.length)
     }
+
+    @Test
+    fun guardsJsBridgeThreadAgainstUnexpectedCallbackExceptions() {
+        val bridge = AndroidJsBridge(
+            onSetKeepScreenOn = { throw IllegalStateException("window gone") },
+            onDownloadDatasetZip = { throw IllegalStateException("executor shut down") },
+            onExportManifestJson = { _, _ -> throw IllegalStateException("io error") },
+            onGetConnectedMidiDevices = { throw RuntimeException("midi unavailable") },
+            onGetAudioRoutingInfo = { throw RuntimeException("audio unavailable") },
+            onEnsureA2dpMediaMode = { throw RuntimeException("mode failed") }
+        )
+
+        // Void bridge methods must swallow unexpected exceptions cleanly
+        bridge.setKeepScreenOn(true)
+        bridge.downloadDatasetZip("guitar")
+        bridge.exportManifestJson("test.json", "{}")
+
+        // Getter bridge methods must return safe canonical fallback JSON
+        assertEquals("[]", bridge.getConnectedMidiDevices())
+        val fallbackRoute = JSONObject(bridge.getAudioRoutingInfo())
+        assertEquals("unknown", fallbackRoute.getString("outputType"))
+        val fallbackEnsure = JSONObject(bridge.ensureA2dpMediaMode())
+        assertEquals("unknown", fallbackEnsure.getString("outputType"))
+    }
 }

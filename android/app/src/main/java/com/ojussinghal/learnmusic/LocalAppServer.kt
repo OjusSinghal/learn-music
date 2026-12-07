@@ -1,11 +1,14 @@
 package com.ojussinghal.learnmusic
 
+import android.content.res.AssetManager
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -16,6 +19,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 /**
+ * Stream handle for a static APK asset (via AssetManager.openFd or streamed InputStream),
+ * allowing zero-full-file-heap-copy HTTP 200 / Range 206 responses in 64 KB chunks.
+ */
+class StaticAssetStream(
+    val totalLength: Long?,
+    val openStreamAt: (offset: Long) -> InputStream?
+)
+
+/**
  * Multi-Threaded Embedded Loopback HTTP/1.1 Server (`127.0.0.1`) for Android.
  * Serves the exact vanilla ES-module web application in a secure context
  * (enabling ES Modules, AudioWorklet, MediaStream getUserMedia, and persistent localStorage)
@@ -24,7 +36,8 @@ import kotlin.math.min
 class LocalAppServer(
     private val dataStore: AppDataStore,
     private val staticAssetReader: (String) -> ByteArray?,
-    private val preferredPort: Int = 18080
+    private val preferredPort: Int = 18080,
+    private val staticAssetStreamOpener: ((String) -> StaticAssetStream?)? = null
 ) {
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
@@ -140,6 +153,10 @@ class LocalAppServer(
         output: BufferedOutputStream,
         headOnly: Boolean
     ) {
+        if (hasPathTraversal(path)) {
+            writeJson(output, 403, JSONObject().put("error", "Forbidden"), headOnly)
+            return
+        }
         when {
             path == "/api/songs" -> {
                 val resp = JSONObject().put("custom_songs", dataStore.listSongs())
@@ -330,28 +347,101 @@ class LocalAppServer(
                 writeJson(output, 404, JSONObject().put("error", "Session recording not found"), headOnly)
                 return
             }
+            path == "/api/backing/packs" -> {
+                writeJson(output, 200, dataStore.listBackingPacks(), headOnly)
+                return
+            }
+            path == "/api/feedback" -> {
+                val levelFilter = queryParams["level"] ?: queryParams["levelNumber"]
+                val resp = dataStore.listFeedback(
+                    instrumentFilter = queryParams["instrument"],
+                    levelFilter = levelFilter,
+                    lessonIdFilter = queryParams["lessonId"],
+                    partIdFilter = queryParams["partId"]
+                )
+                writeJson(output, 200, resp, headOnly)
+                return
+            }
+            path == "/api/feedback/export" -> {
+                val levelFilter = queryParams["level"] ?: queryParams["levelNumber"]
+                val payloadObj = dataStore.exportFeedback(
+                    instrumentFilter = queryParams["instrument"],
+                    levelFilter = levelFilter,
+                    lessonIdFilter = queryParams["lessonId"],
+                    partIdFilter = queryParams["partId"]
+                )
+                val jsonBytes = payloadObj.toString(2).toByteArray(Charsets.UTF_8)
+                writeResponse(
+                    output,
+                    200,
+                    "OK",
+                    "application/json; charset=utf-8",
+                    if (headOnly) ByteArray(0) else jsonBytes,
+                    extraHeaders = mapOf(
+                        "Content-Disposition" to "attachment; filename=\"learn_music_feedback.json\"",
+                        "Content-Length" to jsonBytes.size.toString()
+                    )
+                )
+                return
+            }
+            path.startsWith("/audio_packs/") -> {
+                val rel = path.removePrefix("/audio_packs/")
+                if (hasPathTraversal(rel) || rel.contains("..")) {
+                    writeJson(output, 403, JSONObject().put("error", "Forbidden"), headOnly)
+                    return
+                }
+                val file = dataStore.resolveBackingPackFile(rel)
+                if (file != null) {
+                    serveFileWithRange(
+                        file = file,
+                        mimeType = guessMimeType(file.name),
+                        headers = headers,
+                        output = output,
+                        headOnly = headOnly,
+                        cacheControl = IMMUTABLE_CACHE_CONTROL
+                    )
+                } else {
+                    writeJson(output, 404, JSONObject().put("error", "Backing pack file not found"), headOnly)
+                }
+                return
+            }
         }
 
-        // Static web assets from APK assets/www/
+        // Static web assets from APK assets/www/ (streamed with Range 206 in 64 KB chunks)
         val normalized = normalizeAssetPath(path)
         if (normalized == null) {
             writeJson(output, 403, JSONObject().put("error", "Forbidden"), headOnly)
             return
         }
+        val mime = guessMimeType(normalized)
+        val cacheControl = cacheControlForStaticPath(normalized)
+
+        val explicitStream = staticAssetStreamOpener?.invoke(normalized)
+        if (explicitStream != null) {
+            serveStaticAssetStreamWithRange(explicitStream, mime, headers, output, headOnly, cacheControl)
+            return
+        }
+
+        val bundledStream = dataStore.openBundledAsset(normalized)
+        if (bundledStream != null) {
+            serveInputStreamAssetWithRange(
+                firstStream = bundledStream,
+                reopenStream = { dataStore.openBundledAsset(normalized) },
+                mimeType = mime,
+                headers = headers,
+                output = output,
+                headOnly = headOnly,
+                cacheControl = cacheControl
+            )
+            return
+        }
+
         val bytes = staticAssetReader(normalized)
         if (bytes == null) {
             writeJson(output, 404, JSONObject().put("error", "Not found: $normalized"), headOnly)
             return
         }
-        val mime = guessMimeType(normalized)
-        writeResponse(
-            output,
-            200,
-            "OK",
-            mime,
-            if (headOnly) ByteArray(0) else bytes,
-            extraHeaders = mapOf("Content-Length" to bytes.size.toString())
-        )
+        serveBytesSliceWithRange(bytes, bytes.size, mime, headers, output, headOnly, cacheControl)
     }
 
     private fun handlePost(
@@ -444,6 +534,20 @@ class LocalAppServer(
                     val data = JSONObject(body.toString(Charsets.UTF_8))
                     writeJson(output, 200, dataStore.saveSessionRecordingMeta(data))
                 }
+                "/api/feedback" -> {
+                    try {
+                        val data = JSONObject(body.toString(Charsets.UTF_8))
+                        writeJson(output, 200, dataStore.saveFeedback(data))
+                    } catch (e: Exception) {
+                        writeJson(
+                            output,
+                            400,
+                            JSONObject()
+                                .put("ok", false)
+                                .put("error", e.message ?: "Invalid feedback payload")
+                        )
+                    }
+                }
                 else -> writeJson(output, 404, JSONObject().put("error", "Unknown endpoint: $path"))
             }
         } catch (e: Exception) {
@@ -456,46 +560,401 @@ class LocalAppServer(
         mimeType: String,
         headers: Map<String, String>,
         output: BufferedOutputStream,
-        headOnly: Boolean
+        headOnly: Boolean,
+        cacheControl: String? = null
     ) {
-        val fullBytes = file.readBytes()
-        val totalLen = fullBytes.size
-        val rangeHeader = headers["range"]
-        if (rangeHeader != null && rangeHeader.startsWith("bytes=") && totalLen > 0) {
-            val spec = rangeHeader.removePrefix("bytes=").substringBefore(',').trim()
-            val dash = spec.indexOf('-')
-            if (dash >= 0) {
-                val startStr = spec.substring(0, dash).trim()
-                val endStr = spec.substring(dash + 1).trim()
-                val start = startStr.toIntOrNull()?.coerceIn(0, totalLen - 1) ?: 0
-                val end = endStr.toIntOrNull()?.coerceIn(start, totalLen - 1) ?: (totalLen - 1)
-                val slice = fullBytes.copyOfRange(start, end + 1)
-                writeResponse(
-                    output,
-                    206,
-                    "Partial Content",
-                    mimeType,
-                    if (headOnly) ByteArray(0) else slice,
-                    extraHeaders = mapOf(
-                        "Accept-Ranges" to "bytes",
-                        "Content-Range" to "bytes $start-$end/$totalLen",
-                        "Content-Length" to slice.size.toString()
-                    )
-                )
+        val totalLen = file.length()
+        val rangeResult = parseByteRange(headers["range"], totalLen)
+        if (rangeResult is ByteRangeResult.Unsatisfiable) {
+            writeRangeNotSatisfiable(output, totalLen)
+            return
+        }
+        val extra = LinkedHashMap<String, String>()
+        extra["Accept-Ranges"] = "bytes"
+        if (cacheControl != null) {
+            extra["Cache-Control"] = cacheControl
+        }
+        when (rangeResult) {
+            is ByteRangeResult.Partial -> {
+                val length = rangeResult.end - rangeResult.start + 1L
+                extra["Content-Range"] = "bytes ${rangeResult.start}-${rangeResult.end}/$totalLen"
+                extra["Content-Length"] = length.toString()
+                writeHeaders(output, 206, "Partial Content", mimeType, extra)
+                if (!headOnly && length > 0L) {
+                    RandomAccessFile(file, "r").use { raf ->
+                        raf.seek(rangeResult.start)
+                        streamRandomAccessChunked(raf, length, output)
+                    }
+                }
+                output.flush()
+            }
+            ByteRangeResult.Full -> {
+                extra["Content-Length"] = totalLen.toString()
+                writeHeaders(output, 200, "OK", mimeType, extra)
+                if (!headOnly && totalLen > 0L) {
+                    RandomAccessFile(file, "r").use { raf ->
+                        streamRandomAccessChunked(raf, totalLen, output)
+                    }
+                }
+                output.flush()
+            }
+            ByteRangeResult.Unsatisfiable -> Unit
+        }
+    }
+
+    private fun serveStaticAssetStreamWithRange(
+        assetStream: StaticAssetStream,
+        mimeType: String,
+        headers: Map<String, String>,
+        output: BufferedOutputStream,
+        headOnly: Boolean,
+        cacheControl: String? = null
+    ) {
+        val knownLen = assetStream.totalLength
+        if (knownLen == null) {
+            val first = assetStream.openStreamAt(0L)
+            if (first == null) {
+                writeJson(output, 404, JSONObject().put("error", "Asset not found"), headOnly)
+                return
+            }
+            serveInputStreamAssetWithRange(
+                firstStream = first,
+                reopenStream = { assetStream.openStreamAt(0L) },
+                mimeType = mimeType,
+                headers = headers,
+                output = output,
+                headOnly = headOnly,
+                cacheControl = cacheControl
+            )
+            return
+        }
+
+        val rangeResult = parseByteRange(headers["range"], knownLen)
+        if (rangeResult is ByteRangeResult.Unsatisfiable) {
+            writeRangeNotSatisfiable(output, knownLen)
+            return
+        }
+
+        val extra = LinkedHashMap<String, String>()
+        extra["Accept-Ranges"] = "bytes"
+        if (cacheControl != null) {
+            extra["Cache-Control"] = cacheControl
+        }
+
+        val statusCode: Int
+        val statusText: String
+        val start: Long
+        val length: Long
+        when (rangeResult) {
+            is ByteRangeResult.Partial -> {
+                statusCode = 206
+                statusText = "Partial Content"
+                start = rangeResult.start
+                length = rangeResult.end - rangeResult.start + 1L
+                extra["Content-Range"] = "bytes ${rangeResult.start}-${rangeResult.end}/$knownLen"
+                extra["Content-Length"] = length.toString()
+            }
+            ByteRangeResult.Full -> {
+                statusCode = 200
+                statusText = "OK"
+                start = 0L
+                length = knownLen
+                extra["Content-Length"] = knownLen.toString()
+            }
+            ByteRangeResult.Unsatisfiable -> return
+        }
+
+        if (headOnly || length <= 0L) {
+            writeHeaders(output, statusCode, statusText, mimeType, extra)
+            output.flush()
+            return
+        }
+
+        val stream = assetStream.openStreamAt(start)
+        if (stream == null) {
+            writeJson(output, 404, JSONObject().put("error", "Asset stream unavailable"), headOnly)
+            return
+        }
+        stream.use { input ->
+            writeHeaders(output, statusCode, statusText, mimeType, extra)
+            copyStreamChunked(input, length, output)
+            output.flush()
+        }
+    }
+
+    private fun serveInputStreamAssetWithRange(
+        firstStream: InputStream,
+        reopenStream: () -> InputStream?,
+        mimeType: String,
+        headers: Map<String, String>,
+        output: BufferedOutputStream,
+        headOnly: Boolean,
+        cacheControl: String? = null
+    ) {
+        if (firstStream is FileInputStream) {
+            val channelSize = try {
+                firstStream.channel.size()
+            } catch (_: Exception) {
+                -1L
+            }
+            if (channelSize >= 0L) {
+                firstStream.use { fis ->
+                    val rangeResult = parseByteRange(headers["range"], channelSize)
+                    if (rangeResult is ByteRangeResult.Unsatisfiable) {
+                        writeRangeNotSatisfiable(output, channelSize)
+                        return
+                    }
+                    val extra = LinkedHashMap<String, String>()
+                    extra["Accept-Ranges"] = "bytes"
+                    if (cacheControl != null) {
+                        extra["Cache-Control"] = cacheControl
+                    }
+                    when (rangeResult) {
+                        is ByteRangeResult.Partial -> {
+                            val length = rangeResult.end - rangeResult.start + 1L
+                            extra["Content-Range"] = "bytes ${rangeResult.start}-${rangeResult.end}/$channelSize"
+                            extra["Content-Length"] = length.toString()
+                            writeHeaders(output, 206, "Partial Content", mimeType, extra)
+                            if (!headOnly && length > 0L) {
+                                fis.channel.position(rangeResult.start)
+                                copyStreamChunked(fis, length, output)
+                            }
+                            output.flush()
+                        }
+                        ByteRangeResult.Full -> {
+                            extra["Content-Length"] = channelSize.toString()
+                            writeHeaders(output, 200, "OK", mimeType, extra)
+                            if (!headOnly && channelSize > 0L) {
+                                copyStreamChunked(fis, channelSize, output)
+                            }
+                            output.flush()
+                        }
+                        ByteRangeResult.Unsatisfiable -> Unit
+                    }
+                }
                 return
             }
         }
-        writeResponse(
+
+        // Generic InputStream (e.g., compressed APK AssetInputStream):
+        // Single 64 KB buffer measures exact length (and serves <= 64 KB assets in one open without re-reading).
+        val probeBuf = ByteArray(STREAM_CHUNK_BYTES)
+        var bufferedLen = 0
+        var eof = false
+        var totalLen = 0L
+        firstStream.use { input ->
+            while (bufferedLen < probeBuf.size) {
+                val n = input.read(probeBuf, bufferedLen, probeBuf.size - bufferedLen)
+                if (n <= 0) {
+                    eof = true
+                    break
+                }
+                bufferedLen += n
+                totalLen += n.toLong()
+            }
+            if (!eof) {
+                while (true) {
+                    val n = input.read(probeBuf)
+                    if (n <= 0) break
+                    totalLen += n.toLong()
+                }
+            }
+        }
+
+        if (eof) {
+            serveBytesSliceWithRange(probeBuf, bufferedLen, mimeType, headers, output, headOnly, cacheControl)
+            return
+        }
+
+        val rangeResult = parseByteRange(headers["range"], totalLen)
+        if (rangeResult is ByteRangeResult.Unsatisfiable) {
+            writeRangeNotSatisfiable(output, totalLen)
+            return
+        }
+
+        val extra = LinkedHashMap<String, String>()
+        extra["Accept-Ranges"] = "bytes"
+        if (cacheControl != null) {
+            extra["Cache-Control"] = cacheControl
+        }
+
+        val statusCode: Int
+        val statusText: String
+        val start: Long
+        val length: Long
+        when (rangeResult) {
+            is ByteRangeResult.Partial -> {
+                statusCode = 206
+                statusText = "Partial Content"
+                start = rangeResult.start
+                length = rangeResult.end - rangeResult.start + 1L
+                extra["Content-Range"] = "bytes ${rangeResult.start}-${rangeResult.end}/$totalLen"
+                extra["Content-Length"] = length.toString()
+            }
+            ByteRangeResult.Full -> {
+                statusCode = 200
+                statusText = "OK"
+                start = 0L
+                length = totalLen
+                extra["Content-Length"] = totalLen.toString()
+            }
+            ByteRangeResult.Unsatisfiable -> return
+        }
+
+        if (headOnly || length <= 0L) {
+            writeHeaders(output, statusCode, statusText, mimeType, extra)
+            output.flush()
+            return
+        }
+
+        val fresh = reopenStream()
+        if (fresh == null) {
+            writeJson(output, 404, JSONObject().put("error", "Asset stream unavailable"), headOnly)
+            return
+        }
+        fresh.use { input ->
+            if (start > 0L && !skipExact(input, start)) {
+                writeRangeNotSatisfiable(output, totalLen)
+                return
+            }
+            writeHeaders(output, statusCode, statusText, mimeType, extra)
+            copyStreamChunked(input, length, output)
+            output.flush()
+        }
+    }
+
+    private fun serveBytesSliceWithRange(
+        bytes: ByteArray,
+        totalLenInt: Int,
+        mimeType: String,
+        headers: Map<String, String>,
+        output: BufferedOutputStream,
+        headOnly: Boolean,
+        cacheControl: String? = null
+    ) {
+        val totalLen = totalLenInt.toLong()
+        val rangeResult = parseByteRange(headers["range"], totalLen)
+        if (rangeResult is ByteRangeResult.Unsatisfiable) {
+            writeRangeNotSatisfiable(output, totalLen)
+            return
+        }
+        val extra = LinkedHashMap<String, String>()
+        extra["Accept-Ranges"] = "bytes"
+        if (cacheControl != null) {
+            extra["Cache-Control"] = cacheControl
+        }
+        when (rangeResult) {
+            is ByteRangeResult.Partial -> {
+                val startInt = rangeResult.start.toInt()
+                val lengthInt = (rangeResult.end - rangeResult.start + 1L).toInt()
+                extra["Content-Range"] = "bytes ${rangeResult.start}-${rangeResult.end}/$totalLen"
+                extra["Content-Length"] = lengthInt.toString()
+                writeHeaders(output, 206, "Partial Content", mimeType, extra)
+                if (!headOnly && lengthInt > 0) {
+                    output.write(bytes, startInt, lengthInt)
+                }
+                output.flush()
+            }
+            ByteRangeResult.Full -> {
+                extra["Content-Length"] = totalLenInt.toString()
+                writeHeaders(output, 200, "OK", mimeType, extra)
+                if (!headOnly && totalLenInt > 0) {
+                    output.write(bytes, 0, totalLenInt)
+                }
+                output.flush()
+            }
+            ByteRangeResult.Unsatisfiable -> Unit
+        }
+    }
+
+    private fun streamRandomAccessChunked(raf: RandomAccessFile, bytesToSend: Long, output: BufferedOutputStream) {
+        val buf = ByteArray(STREAM_CHUNK_BYTES)
+        var remaining = bytesToSend
+        while (remaining > 0L) {
+            val toRead = min(buf.size.toLong(), remaining).toInt()
+            val read = raf.read(buf, 0, toRead)
+            if (read <= 0) break
+            output.write(buf, 0, read)
+            remaining -= read.toLong()
+        }
+    }
+
+    private fun copyStreamChunked(input: InputStream, bytesToSend: Long, output: BufferedOutputStream) {
+        val buf = ByteArray(STREAM_CHUNK_BYTES)
+        var remaining = bytesToSend
+        while (remaining > 0L) {
+            val toRead = min(buf.size.toLong(), remaining).toInt()
+            val read = input.read(buf, 0, toRead)
+            if (read <= 0) break
+            output.write(buf, 0, read)
+            remaining -= read.toLong()
+        }
+    }
+
+    private sealed class ByteRangeResult {
+        object Full : ByteRangeResult()
+        data class Partial(val start: Long, val end: Long) : ByteRangeResult()
+        object Unsatisfiable : ByteRangeResult()
+    }
+
+    private fun parseByteRange(rangeHeader: String?, totalLen: Long): ByteRangeResult {
+        if (rangeHeader == null) return ByteRangeResult.Full
+        val trimmed = rangeHeader.trim()
+        if (!trimmed.lowercase().startsWith("bytes=")) return ByteRangeResult.Full
+        if (totalLen <= 0L) return ByteRangeResult.Unsatisfiable
+
+        val spec = trimmed.substring(6).substringBefore(',').trim()
+        val dash = spec.indexOf('-')
+        if (dash < 0) return ByteRangeResult.Unsatisfiable
+
+        val startStr = spec.substring(0, dash).trim()
+        val endStr = spec.substring(dash + 1).trim()
+        if (startStr.isEmpty() && endStr.isEmpty()) return ByteRangeResult.Unsatisfiable
+
+        if (startStr.isEmpty()) {
+            val suffix = endStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+            if (suffix <= 0L) return ByteRangeResult.Unsatisfiable
+            val start = maxOf(0L, totalLen - suffix)
+            return ByteRangeResult.Partial(start, totalLen - 1L)
+        }
+
+        val start = startStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+        if (start < 0L || start >= totalLen) return ByteRangeResult.Unsatisfiable
+        val end = if (endStr.isEmpty()) {
+            totalLen - 1L
+        } else {
+            val parsedEnd = endStr.toLongOrNull() ?: return ByteRangeResult.Unsatisfiable
+            min(parsedEnd, totalLen - 1L)
+        }
+        if (end < start) return ByteRangeResult.Unsatisfiable
+        return ByteRangeResult.Partial(start, end)
+    }
+
+    private fun writeRangeNotSatisfiable(output: BufferedOutputStream, totalLen: Long) {
+        writeHeaders(
             output,
-            200,
-            "OK",
-            mimeType,
-            if (headOnly) ByteArray(0) else fullBytes,
-            extraHeaders = mapOf(
+            416,
+            "Range Not Satisfiable",
+            "text/plain; charset=utf-8",
+            mapOf(
                 "Accept-Ranges" to "bytes",
-                "Content-Length" to totalLen.toString()
+                "Content-Range" to "bytes */$totalLen",
+                "Content-Length" to "0"
             )
         )
+        output.flush()
+    }
+
+    private fun cacheControlForStaticPath(normalizedPath: String): String? {
+        return if (
+            normalizedPath.startsWith("audio_backing/") ||
+            normalizedPath.startsWith("assets/soundfonts/") ||
+            normalizedPath.startsWith("js/vendor/")
+        ) {
+            IMMUTABLE_CACHE_CONTROL
+        } else {
+            null
+        }
     }
 
     private fun writeJson(
@@ -523,6 +982,31 @@ class LocalAppServer(
         )
     }
 
+    private fun writeHeaders(
+        output: BufferedOutputStream,
+        statusCode: Int,
+        statusText: String,
+        contentType: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
+        sb.append("Content-Type: ").append(contentType).append("\r\n")
+        sb.append("Access-Control-Allow-Origin: *\r\n")
+        sb.append("Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS\r\n")
+        sb.append("Access-Control-Allow-Headers: Content-Type, Range\r\n")
+        sb.append("Access-Control-Expose-Headers: Accept-Ranges, Content-Range, Content-Length\r\n")
+        if (!extraHeaders.containsKey("Cache-Control")) {
+            sb.append("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+        }
+        sb.append("Connection: close\r\n")
+        for ((k, v) in extraHeaders) {
+            sb.append(k).append(": ").append(v).append("\r\n")
+        }
+        sb.append("\r\n")
+        output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+    }
+
     private fun writeResponse(
         output: BufferedOutputStream,
         statusCode: Int,
@@ -531,32 +1015,28 @@ class LocalAppServer(
         body: ByteArray,
         extraHeaders: Map<String, String> = emptyMap()
     ) {
-        val sb = StringBuilder()
-        sb.append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
-        sb.append("Content-Type: ").append(contentType).append("\r\n")
-        sb.append("Access-Control-Allow-Origin: *\r\n")
-        sb.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-        sb.append("Access-Control-Allow-Headers: Content-Type\r\n")
-        sb.append("Cache-Control: no-cache, no-store, must-revalidate\r\n")
-        sb.append("Connection: close\r\n")
-        if (!extraHeaders.containsKey("Content-Length")) {
-            sb.append("Content-Length: ").append(body.size).append("\r\n")
+        val headersOut = if (extraHeaders.containsKey("Content-Length")) {
+            extraHeaders
+        } else {
+            LinkedHashMap(extraHeaders).apply { put("Content-Length", body.size.toString()) }
         }
-        for ((k, v) in extraHeaders) {
-            sb.append(k).append(": ").append(v).append("\r\n")
-        }
-        sb.append("\r\n")
-        output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        writeHeaders(output, statusCode, statusText, contentType, headersOut)
         if (body.isNotEmpty()) {
             output.write(body)
         }
         output.flush()
     }
 
+    private fun hasPathTraversal(rawPath: String): Boolean {
+        if (rawPath.contains('\u0000') || rawPath.contains('\\')) return true
+        return rawPath.split('/').any { it == ".." }
+    }
+
     private fun normalizeAssetPath(rawPath: String): String? {
+        if (hasPathTraversal(rawPath)) return null
         val trimmed = rawPath.trimStart('/')
         val resolved = if (trimmed.isEmpty()) "index.html" else trimmed
-        if (resolved.contains("..") || resolved.contains('\\')) return null
+        if (resolved.contains("..") || resolved.contains('\\') || resolved.contains('\u0000')) return null
         return resolved
     }
 
@@ -609,7 +1089,95 @@ class LocalAppServer(
 
     companion object {
         private const val MAX_BODY_BYTES = 50 * 1024 * 1024 // 50 MB
+        const val STREAM_CHUNK_BYTES = 64 * 1024 // 64 KB chunked streaming
+        const val IMMUTABLE_CACHE_CONTROL = "public, max-age=86400"
         private val VALID_INSTRUMENTS = setOf("piano", "ukulele", "guitar", "vocal")
+
+        internal fun skipExact(stream: InputStream, bytesToSkip: Long): Boolean {
+            var remaining = bytesToSkip
+            val discard = ByteArray(min(STREAM_CHUNK_BYTES.toLong(), maxOf(1L, remaining)).toInt())
+            while (remaining > 0L) {
+                val skipped = stream.skip(remaining)
+                if (skipped > 0L) {
+                    remaining -= skipped
+                    continue
+                }
+                val toRead = min(discard.size.toLong(), remaining).toInt()
+                val read = stream.read(discard, 0, toRead)
+                if (read <= 0) return false
+                remaining -= read.toLong()
+            }
+            return true
+        }
+
+        /**
+         * Creates a streaming opener backed by Android [AssetManager]: uses zero-copy
+         * [AssetManager.openFd] for uncompressed `noCompress` media assets (`.m4a`, `.sf3`, `.wasm`,
+         * etc.), falling back to streamed [AssetManager.open] + [skipExact] for compressed assets.
+         */
+        fun assetManagerStreamOpener(
+            assetManager: AssetManager,
+            rootPrefix: String = "www"
+        ): (String) -> StaticAssetStream? = { relPath ->
+            val fullPath = "$rootPrefix/$relPath"
+            val afd = try {
+                assetManager.openFd(fullPath)
+            } catch (_: Exception) {
+                null
+            }
+            if (afd != null) {
+                val len = afd.length
+                afd.close()
+                if (len >= 0L) {
+                    StaticAssetStream(totalLength = len) { offset ->
+                        var fd: android.content.res.AssetFileDescriptor? = null
+                        try {
+                            fd = assetManager.openFd(fullPath)
+                            val stream = fd.createInputStream()
+                            fd = null // Ownership transferred to AutoCloseInputStream
+                            if (offset > 0L && !skipExact(stream, offset)) {
+                                stream.close()
+                                null
+                            } else {
+                                stream
+                            }
+                        } catch (_: Exception) {
+                            try {
+                                fd?.close()
+                            } catch (_: Exception) {
+                            }
+                            null
+                        }
+                    }
+                } else {
+                    null
+                }
+            } else {
+                val probe = try {
+                    assetManager.open(fullPath)
+                } catch (_: Exception) {
+                    null
+                }
+                if (probe == null) {
+                    null
+                } else {
+                    probe.close()
+                    StaticAssetStream(totalLength = null) { offset ->
+                        try {
+                            val stream = assetManager.open(fullPath)
+                            if (offset > 0L && !skipExact(stream, offset)) {
+                                stream.close()
+                                null
+                            } else {
+                                stream
+                            }
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                }
+            }
+        }
 
         fun guessMimeType(path: String): String {
             val lower = path.lowercase()
@@ -617,7 +1185,7 @@ class LocalAppServer(
                 lower.endsWith(".html") || lower.endsWith(".htm") -> "text/html; charset=utf-8"
                 lower.endsWith(".js") || lower.endsWith(".mjs") -> "application/javascript; charset=utf-8"
                 lower.endsWith(".css") -> "text/css; charset=utf-8"
-                lower.endsWith(".json") -> "application/json; charset=utf-8"
+                lower.endsWith(".json") || lower.endsWith(".map") -> "application/json; charset=utf-8"
                 lower.endsWith(".svg") -> "image/svg+xml"
                 lower.endsWith(".png") -> "image/png"
                 lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
@@ -625,7 +1193,16 @@ class LocalAppServer(
                 lower.endsWith(".mid") || lower.endsWith(".midi") -> "audio/midi"
                 lower.endsWith(".musicxml") || lower.endsWith(".xml") -> "application/xml; charset=utf-8"
                 lower.endsWith(".wav") -> "audio/wav"
+                lower.endsWith(".m4a") -> "audio/mp4"
+                lower.endsWith(".mp3") -> "audio/mpeg"
+                lower.endsWith(".opus") || lower.endsWith(".ogg") -> "audio/ogg"
+                lower.endsWith(".webm") -> "audio/webm"
+                lower.endsWith(".aac") -> "audio/aac"
+                lower.endsWith(".sf3") || lower.endsWith(".sf2") -> "application/octet-stream"
+                lower.endsWith(".wasm") -> "application/wasm"
                 lower.endsWith(".woff2") -> "font/woff2"
+                lower.endsWith(".md") -> "text/markdown; charset=utf-8"
+                lower.endsWith(".txt") -> "text/plain; charset=utf-8"
                 else -> "application/octet-stream"
             }
         }

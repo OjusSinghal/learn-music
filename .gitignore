@@ -16,6 +16,9 @@ android/.idea/
 *.jks
 *.keystore
 session_recordings/
+audio_packs/
+learning_feedback/feedback_log.json
+learning_feedback/*.tmp
 
 
 

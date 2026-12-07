@@ -37,10 +37,21 @@ val syncWebAssets by tasks.registering(Sync::class) {
         include("style.css")
     }
     from(File(repoRootDir, "js")) {
+        // Includes app ES modules and vendored zero-CDN worklets under js/vendor/
         into("js")
+        exclude("**/.DS_Store")
     }
     from(File(repoRootDir, "assets")) {
+        // Includes app icons and pruned strict-MIT SoundFonts under assets/soundfonts/
         into("assets")
+        exclude("**/.DS_Store")
+    }
+    from(File(repoRootDir, "audio_backing")) {
+        // Bundles demo & L1-L2 curriculum backing stems (audio_backing/demos/, audio_backing/l1_l2/);
+        // never copies gitignored audio_packs/ or learning_feedback/feedback_log.json
+        into("audio_backing")
+        exclude("**/.DS_Store")
+        exclude("**/*.tmp")
     }
     from(File(repoRootDir, "songs_data")) {
         into("songs_data")
@@ -48,6 +59,7 @@ val syncWebAssets by tasks.registering(Sync::class) {
     }
     from(File(repoRootDir, "samples")) {
         into("samples")
+        exclude("**/.DS_Store")
     }
     from(File(repoRootDir, "audio_dataset")) {
         into("audio_dataset")
@@ -125,6 +137,12 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+
+    androidResources {
+        // Keep compressed audio, SoundFonts & WASM uncompressed in APK so AssetManager.openFd()
+        // serves them directly without redundant ZIP decompression overhead.
+        noCompress += listOf("m4a", "opus", "webm", "ogg", "mp3", "aac", "sf3", "sf2", "wasm")
     }
 
     packaging {

@@ -1,20 +1,23 @@
 /**
  * Web Audio Acoustic Nylon-String Ukulele Synthesizer & Metronome
  *
- * Synthesizes a warm, woody concert/soprano nylon-string ukulele voice:
- *   - 8–15ms filtered noise pluck transient simulating thumb/finger attack
- *   - Warm fundamental + exponentially damped nylon upper harmonics (2nd, 3rd, 4th)
- *   - Subtle plucked-string initial pitch-tension bloom (+6 cents settling over 18ms)
- *   - Wooden soundbox Helmholtz & top-plate body resonances (~300 Hz & ~520 Hz)
- *   - Subtle per-string stereo panning & 14ms arpeggiated brush stagger on `playStrum()`
- *   - Shares an existing AudioContext (e.g. from PianoSynthesizer) so the app maintains
- *     a single AudioContext across Piano, Ukulele, and BackingTrackEngine.
- *   - Strict headphone split: `setMuted(true)` silences ONLY ukulele guide notes,
- *     NEVER `BackingTrackEngine` or metronome clicks.
+ * Play-Along ON voice architecture:
+ * - Primary: Routes through shared `AcousticGuideSampler` (vendored SpessaSynth + stereo MIT
+ *   `assets/soundfonts/studio_band.sf3` GM 24 Warm Acoustic Nylon Guitar + conservatory room
+ *   `ConvolverNode` reverb + acoustic body EQ + soft-limiter) directly into `this.masterGain`.
+ *   Custom microtonal `options.freqHz` calls (e.g. `UkuleleTunerModal` A4=432/442 Hz reference tones)
+ *   use the exact-frequency warm nylon fallback so sub-cent tuner accuracy is preserved.
+ * - Fallback (first ~100 ms before SF3 loads or headless `jsc`): Soothing warm wooden nylon-string
+ *   synthesis (soft 9 ms fleshy thumb pluck, warm 2.6 kHz low-pass, mellow damped overtones).
+ * - Shares an existing AudioContext (e.g. from PianoSynthesizer) so the app maintains
+ *   a single AudioContext across Piano, Ukulele, Guitar, Vocal, and BackingTrackEngine.
+ * - Strict headphone split: `setMuted(true)` silences ONLY ukulele guide notes,
+ *   NEVER `BackingTrackEngine` or metronome clicks.
  */
 
 import { BackingTrackEngine } from "./backing_track.js";
 import { UKULELE_STRINGS } from "../ukulele/chords.js";
+import { getSharedAcousticGuideSampler } from "./acoustic_guide_sampler.js";
 
 // Subtle stereo panning per tab string index (0=A, 1=E, 2=C, 3=G)
 const STRING_PAN_MAP = [0.14, 0.05, -0.05, -0.14];
@@ -55,7 +58,9 @@ export class UkuleleSynthesizer {
         this.bodyResonatorA = null;
         this.bodyResonatorB = null;
         this.nylonLowpass = null;
+        this._auditionFallbackFilter = null;
         this._pluckNoiseBuffer = null;
+        this.guideSampler = null;
 
         this.muted = false;
         this.volume = volume;
@@ -126,39 +131,67 @@ export class UkuleleSynthesizer {
         if (!this.ctx || this.masterGain) return;
         const now = this.ctx.currentTime || 0;
 
+        // Final output bus (`masterGain -> destination`) receives BOTH stereo SF3 AcousticGuideSampler
+        // AND soothing warm Web Audio fallback voices so volume/mute & AnalyserNode metering capture 100%!
         this.masterGain = this.ctx.createGain();
         this._setParam(this.masterGain.gain, this.muted ? 0 : this.volume, now);
+        if (this.ctx.destination) {
+            this.masterGain.connect(this.ctx.destination);
+        }
 
+        // Warm koa-wood body filter chain for Web Audio fallback voices (feeds into masterGain)
         if (typeof this.ctx.createBiquadFilter === "function") {
-            // Soundbox Helmholtz cavity warmth (~300 Hz)
             this.bodyResonatorA = this.ctx.createBiquadFilter();
             this.bodyResonatorA.type = "peaking";
-            this._setParam(this.bodyResonatorA.frequency, 300, now);
-            this._setParam(this.bodyResonatorA.Q, 2.2, now);
-            this._setParam(this.bodyResonatorA.gain, 3.4, now);
+            this._setParam(this.bodyResonatorA.frequency, 295, now);
+            this._setParam(this.bodyResonatorA.Q, 1.8, now);
+            this._setParam(this.bodyResonatorA.gain, 2.4, now);
 
-            // Koa/spruce top-plate wood resonance (~520 Hz)
             this.bodyResonatorB = this.ctx.createBiquadFilter();
             this.bodyResonatorB.type = "peaking";
             this._setParam(this.bodyResonatorB.frequency, 520, now);
-            this._setParam(this.bodyResonatorB.Q, 2.4, now);
-            this._setParam(this.bodyResonatorB.gain, 2.6, now);
+            this._setParam(this.bodyResonatorB.Q, 2.0, now);
+            this._setParam(this.bodyResonatorB.gain, 1.6, now);
 
-            // Smooth nylon treble roll-off
+            // Velvet nylon treble roll-off removes any brittle oscillator harshness
             this.nylonLowpass = this.ctx.createBiquadFilter();
             this.nylonLowpass.type = "lowpass";
-            this._setParam(this.nylonLowpass.frequency, 3800, now);
-            this._setParam(this.nylonLowpass.Q, 0.75, now);
+            this._setParam(this.nylonLowpass.frequency, 2600, now);
+            this._setParam(this.nylonLowpass.Q, 0.65, now);
 
-            this.masterGain.connect(this.bodyResonatorA);
             this.bodyResonatorA.connect(this.bodyResonatorB);
             this.bodyResonatorB.connect(this.nylonLowpass);
+            this.nylonLowpass.connect(this.masterGain);
+
+            // Separate warm lowpass directly to destination for `ignoreMute: true` paused Chord How-To audition
+            this._auditionFallbackFilter = this.ctx.createBiquadFilter();
+            this._auditionFallbackFilter.type = "lowpass";
+            this._setParam(this._auditionFallbackFilter.frequency, 2600, now);
+            this._setParam(this._auditionFallbackFilter.Q, 0.65, now);
             if (this.ctx.destination) {
-                this.nylonLowpass.connect(this.ctx.destination);
+                this._auditionFallbackFilter.connect(this.ctx.destination);
             }
-        } else if (this.ctx.destination) {
-            this.masterGain.connect(this.ctx.destination);
+        } else {
+            this.bodyResonatorA = null;
+            this.bodyResonatorB = null;
+            this.nylonLowpass = null;
+            this._auditionFallbackFilter = null;
         }
+
+        // Bind shared stereo AcousticGuideSampler (GM 24 Warm Nylon -> studio chain -> this.masterGain)
+        this.guideSampler = getSharedAcousticGuideSampler(this.ctx);
+        if (this.guideSampler) {
+            this.guideSampler.registerInstrumentOutput("ukulele", this.masterGain);
+        }
+    }
+
+    preloadGuideSampler() {
+        if (!this.ctx) return Promise.resolve({ ready: false, mode: "fallback" });
+        if (!this.masterGain) this._setupUkuleleBus();
+        if (this.guideSampler && typeof this.guideSampler.load === "function") {
+            return this.guideSampler.load().catch(() => ({ ready: false, mode: "fallback" }));
+        }
+        return Promise.resolve({ ready: false, mode: "fallback" });
     }
 
     _getPluckNoiseBuffer() {
@@ -166,19 +199,18 @@ export class UkuleleSynthesizer {
         if (!this.ctx || typeof this.ctx.createBuffer !== "function") return null;
         try {
             const sr = this.ctx.sampleRate || 44100;
-            const len = Math.max(64, Math.floor(sr * 0.025)); // 25ms noise burst
+            const len = Math.max(64, Math.floor(sr * 0.022));
             const buf = this.ctx.createBuffer(1, len, sr);
             const data = buf.getChannelData(0);
-            // Deterministic LCG PRNG for reproducible warm pluck transient
             let seed = 0x51a7c3d1;
             let last = 0;
             for (let i = 0; i < len; i++) {
                 seed = (seed * 1664525 + 1013904223) >>> 0;
                 const white = (seed / 0xffffffff) * 2 - 1;
-                // Gentle pink-tinted smoothing
-                last = 0.62 * last + 0.38 * white;
-                const env = Math.exp(-i / (sr * 0.0045));
-                data[i] = last * env;
+                // Smooth warm pink-tinted fleshy thumb pluck
+                last = 0.76 * last + 0.24 * white;
+                const env = Math.exp(-i / (sr * 0.0040));
+                data[i] = last * env * 0.65;
             }
             this._pluckNoiseBuffer = buf;
             return buf;
@@ -200,6 +232,7 @@ export class UkuleleSynthesizer {
         if (this.backingTrack) {
             this.backingTrack.attachContext(this.ctx);
         }
+        this.preloadGuideSampler();
     }
 
     /**
@@ -228,13 +261,15 @@ export class UkuleleSynthesizer {
         if (this.backingTrack) {
             this.backingTrack.attachContext(this.ctx);
         }
+        this.preloadGuideSampler();
         return this.ctx;
     }
 
     resume() {
         if (this.ctx && this.ctx.state === "suspended" && typeof this.ctx.resume === "function") {
-            this.ctx.resume();
+            return this.ctx.resume();
         }
+        return Promise.resolve();
     }
 
     /**
@@ -260,6 +295,13 @@ export class UkuleleSynthesizer {
             return this.midiFreqTable[m];
         }
         return 440 * Math.pow(2, ((Number(midi) || 69) - 69) / 12);
+    }
+
+    getActiveVoiceCount() {
+        const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
+        this._pruneFinishedVoices(now);
+        const sf3Voices = this.guideSampler ? this.guideSampler.getActiveVoiceCount("ukulele") : 0;
+        return this.activeVoices.size + sf3Voices;
     }
 
     _pruneFinishedVoices(now) {
@@ -291,8 +333,12 @@ export class UkuleleSynthesizer {
 
     /**
      * Clean 30ms release of all ringing ukulele voices (pause, seek, Wait-freeze, or Play-Along mute).
+     * Guarantees `getActiveVoiceCount() === 0` immediately on return.
      */
     stopAllNotes() {
+        if (this.guideSampler) {
+            this.guideSampler.stopAll("ukulele");
+        }
         if (this.activeVoices.size === 0) return;
         const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
         for (const voice of this.activeVoices.values()) {
@@ -301,10 +347,14 @@ export class UkuleleSynthesizer {
         this.activeVoices.clear();
     }
 
+    stopAll() {
+        this.stopAllNotes();
+    }
+
     /**
-     * Synthesizes a single plucked nylon-string ukulele note.
-     * Compatible with both `PianoSynthesizer.playNote(midi, dur, vel, startTime)`
-     * and extended `playNote(midi, dur, vel, { startTime, string, fret, pan })`.
+     * Plays a single plucked nylon-string ukulele note.
+     * Routes through stereo SF3 `AcousticGuideSampler` (GM 24 Warm Nylon + studio room reverb) when ready
+     * (preserving exact-Hz warm fallback when `options.freqHz` is explicitly passed by the Tuner).
      */
     playNote(midi, durationSec = 0.65, velocity = 0.8, opts = null) {
         const options = (opts && typeof opts === "object")
@@ -320,32 +370,42 @@ export class UkuleleSynthesizer {
             : now;
         const dur = Math.max(0.18, Number(durationSec) || 0.65);
         const vel = Math.max(0.05, Math.min(1.0, Number(velocity) || 0.8));
+        const hasCustomFreq = typeof options.freqHz === "number" && Number.isFinite(options.freqHz) && options.freqHz > 20;
+
+        // Primary path: Stereo MIT SoundFont Warm Nylon + studio conservatory room reverb
+        if (!hasCustomFreq && this.guideSampler && this.guideSampler.isReady()) {
+            const dispatched = this.guideSampler.playGuideNote("ukulele", midi, dur, vel, t0, {
+                useAuditionChannel: Boolean(this.muted && options.ignoreMute),
+                auditionVolume: Math.max(0.35, this.volume)
+            });
+            if (dispatched) {
+                this.playNoteCount++;
+                return;
+            }
+        }
+
+        // Soothing warm nylon Web Audio fallback
         const stringIdx = Number.isInteger(options.string) && options.string >= 0 && options.string <= 3
             ? options.string
             : null;
 
         this._pruneFinishedVoices(now);
 
-        const freq = (typeof options.freqHz === "number" && Number.isFinite(options.freqHz) && options.freqHz > 20)
-            ? options.freqHz
-            : this.getFrequency(midi);
+        const freq = hasCustomFreq ? options.freqHz : this.getFrequency(midi);
         const voiceKey = stringIdx !== null ? `s${stringIdx}` : `m${Math.round(midi)}`;
 
-        // Gently damp any ringing note on the same physical string (or same pitch)
         if (this.activeVoices.has(voiceKey)) {
             this._fadeOutVoice(this.activeVoices.get(voiceKey), t0, 0.025);
             this.activeVoices.delete(voiceKey);
         }
 
-        // Route directly to bodyResonatorA (or destination) if ignoreMute is set while muted
         const destNode = (this.muted && options.ignoreMute)
-            ? (this.bodyResonatorA || this.ctx.destination)
-            : this.masterGain;
+            ? (this._auditionFallbackFilter || this.ctx.destination)
+            : (this.bodyResonatorA || this.masterGain);
 
         const voiceGain = this.ctx.createGain();
-        this._setParam(voiceGain.gain, (this.muted && options.ignoreMute) ? Math.max(0.25, this.volume) : 1.0, t0);
+        this._setParam(voiceGain.gain, (this.muted && options.ignoreMute) ? Math.max(0.28, this.volume * 0.85) : 0.82, t0);
 
-        // Subtle per-string stereo placement
         const panVal = typeof options.pan === "number"
             ? options.pan
             : (stringIdx !== null ? STRING_PAN_MAP[stringIdx] : 0);
@@ -365,25 +425,25 @@ export class UkuleleSynthesizer {
         const sources = [];
         let maxEndTime = t0 + 0.35;
         const brightness = (typeof options.brightness === "number" && Number.isFinite(options.brightness))
-            ? Math.max(0.7, Math.min(1.4, options.brightness))
+            ? Math.max(0.7, Math.min(1.25, options.brightness))
             : 1.0;
 
-        // 1. Filtered noise pluck transient (8–15ms fleshy nylon finger attack)
+        // 1. Subtle fleshy thumb pluck transient (softened to eliminate clicky/digital artifacts)
         const noiseBuf = this._getPluckNoiseBuffer();
         if (noiseBuf && typeof this.ctx.createBufferSource === "function") {
             try {
                 const noiseSrc = this.ctx.createBufferSource();
                 noiseSrc.buffer = noiseBuf;
                 const nGain = this.ctx.createGain();
-                const pluckLevel = 0.22 * vel * brightness;
+                const pluckLevel = 0.095 * vel * brightness;
                 this._setParam(nGain.gain, Math.max(0.0001, pluckLevel), t0);
-                this._expRamp(nGain.gain, 0.0001, t0 + 0.014);
+                this._expRamp(nGain.gain, 0.0001, t0 + 0.012);
 
                 if (typeof this.ctx.createBiquadFilter === "function") {
                     const bp = this.ctx.createBiquadFilter();
                     bp.type = "bandpass";
-                    this._setParam(bp.frequency, Math.min(3600, Math.max(1200, freq * 3.8 * brightness)), t0);
-                    this._setParam(bp.Q, 1.4, t0);
+                    this._setParam(bp.frequency, Math.min(2200, Math.max(950, freq * 2.8 * brightness)), t0);
+                    this._setParam(bp.Q, 1.2, t0);
                     noiseSrc.connect(bp);
                     bp.connect(nGain);
                 } else {
@@ -391,18 +451,17 @@ export class UkuleleSynthesizer {
                 }
                 nGain.connect(voiceGain);
                 noiseSrc.start(t0);
-                noiseSrc.stop(t0 + 0.022);
+                noiseSrc.stop(t0 + 0.020);
                 sources.push(noiseSrc);
             } catch (_) {}
         }
 
-        // 2. Warm nylon harmonics with rapid upper-partial damping
+        // 2. Warm mellow nylon harmonics with soft 9ms finger attack
         const ringScale = Math.min(1.85, Math.max(0.45, dur * 1.35));
         const harmonics = [
-            { mult: 1, type: "sine",     gain: 0.72 * vel, decay: Math.max(0.35, ringScale * 1.05) },
-            { mult: 2, type: "triangle", gain: 0.31 * vel * (0.9 + 0.1 * brightness), decay: Math.max(0.22, ringScale * 0.58) },
-            { mult: 3, type: "sine",     gain: 0.13 * vel * brightness, decay: Math.max(0.14, ringScale * 0.32) },
-            { mult: 4, type: "sine",     gain: 0.05 * vel * brightness, decay: Math.max(0.09, ringScale * 0.19) }
+            { mult: 1, type: "sine",     gain: 0.72 * vel, decay: Math.max(0.36, ringScale * 1.08) },
+            { mult: 2, type: "sine",     gain: 0.24 * vel, decay: Math.max(0.22, ringScale * 0.56) },
+            { mult: 3, type: "triangle", gain: 0.08 * vel * brightness, decay: Math.max(0.14, ringScale * 0.30) }
         ];
 
         for (let i = 0; i < harmonics.length; i++) {
@@ -411,18 +470,17 @@ export class UkuleleSynthesizer {
             const hGain = this.ctx.createGain();
             osc.type = h.type;
 
-            // Gentle plucked-string tension pitch-drop (~+6 cents settling in 18ms)
             const targetFreq = freq * h.mult;
-            this._setParam(osc.frequency, targetFreq * 1.0035, t0);
-            this._expRamp(osc.frequency, targetFreq, t0 + 0.018);
+            this._setParam(osc.frequency, targetFreq * 1.0022, t0);
+            this._expRamp(osc.frequency, targetFreq, t0 + 0.016);
 
             const decayEnd = t0 + h.decay;
             const stopAt = decayEnd + 0.06;
             if (stopAt > maxEndTime) maxEndTime = stopAt;
 
             this._setParam(hGain.gain, 0.0001, t0);
-            this._linRamp(hGain.gain, Math.max(0.0002, h.gain), t0 + 0.005); // 5ms crisp nylon pluck
-            this._expRamp(hGain.gain, Math.max(0.0001, h.gain * 0.48), t0 + 0.065);
+            this._linRamp(hGain.gain, Math.max(0.0002, h.gain), t0 + 0.009); // Soft warm nylon attack
+            this._expRamp(hGain.gain, Math.max(0.0001, h.gain * 0.50), t0 + 0.075);
             this._expRamp(hGain.gain, 0.0001, decayEnd);
 
             osc.connect(hGain);
@@ -449,17 +507,34 @@ export class UkuleleSynthesizer {
     /**
      * Strums an array of ukulele notes (`[{ pitch, string, fret }]` or `[midi, ...]`)
      * with authentic arpeggiated brush stagger in `"down"` (G->C->E->A, warm 15ms sweep)
-     * or `"up"` (A->E->C->G, crisp treble-led 11ms sweep) order.
+     * or `"up"` (A->E->C->G, gentle 12ms sweep) order.
      */
     playStrum(notesArray, durationSec = 0.75, strumDir = "down", options = {}) {
         if (!this.ctx || (this.muted && !options.ignoreMute) || !Array.isArray(notesArray) || notesArray.length === 0) return;
+        if (!this.masterGain) this._setupUkuleleBus();
 
         const dir = (options.strumDirection || options.strumDir || strumDir) === "up" ? "up" : "down";
-        const defaultStagger = dir === "up" ? 0.011 : 0.015;
+        const defaultStagger = dir === "up" ? 0.012 : 0.015;
         const staggerSec = typeof options.staggerSec === "number" ? Math.max(0, options.staggerSec) : defaultStagger;
         const baseVel = typeof options.velocity === "number" ? options.velocity : 0.72;
         const now = this.ctx.currentTime || 0;
         const baseTime = typeof options.startTime === "number" ? Math.max(now, options.startTime) : now;
+
+        // Primary path: Stereo MIT SoundFont strum via AcousticGuideSampler
+        if (this.guideSampler && this.guideSampler.isReady()) {
+            const dispatched = this.guideSampler.playGuideStrum("ukulele", notesArray, dir, baseTime, {
+                duration: durationSec,
+                velocity: baseVel,
+                staggerSec,
+                useAuditionChannel: Boolean(this.muted && options.ignoreMute),
+                auditionVolume: Math.max(0.35, this.volume)
+            });
+            if (dispatched) {
+                this.playNoteCount += notesArray.length;
+                this.playStrumCount++;
+                return;
+            }
+        }
 
         const normalized = notesArray.map((item, idx) => {
             if (typeof item === "number") {
@@ -484,15 +559,13 @@ export class UkuleleSynthesizer {
             return dir === "down" ? (sb - sa) : (sa - sb);
         });
 
-        // Natural directional strum dynamics & subtle timbre nuance:
-        // Down-strum: warm full thumb/index sweep; Up-strum: lighter crisp treble-leading brush
-        const perStringGainScale = normalized.length >= 3 ? 0.82 : 0.92;
-        const brightness = dir === "up" ? 1.14 : 0.96;
+        const perStringGainScale = normalized.length >= 3 ? 0.80 : 0.90;
+        const brightness = dir === "up" ? 1.06 : 0.95;
         for (let i = 0; i < normalized.length; i++) {
             const n = normalized[i];
             const sweepShade = dir === "down"
-                ? (1.04 - i * 0.045)
-                : (0.98 - i * 0.065);
+                ? (1.02 - i * 0.045)
+                : (0.96 - i * 0.065);
             const velShade = baseVel * perStringGainScale * Math.max(0.55, sweepShade);
             this.playNote(n.pitch, n.duration || durationSec, Math.min(1.0, velShade), {
                 startTime: baseTime + i * staggerSec,

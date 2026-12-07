@@ -11,6 +11,8 @@ const DEFAULT_STORAGE_KEY = "yousician_piano_progress_v1";
 const UKULELE_STORAGE_KEY = "yousician_ukulele_progress_v1";
 export const GUITAR_STORAGE_KEY = "yousician_guitar_progress_v1";
 export const VOCAL_STORAGE_KEY = "yousician_vocal_progress_v1";
+export const CURRENT_CURRICULUM_VERSION = 2;
+export const VOCAL_CURRICULUM_VERSION = 1;
 const IN_MEMORY_FALLBACK_STORE = new Map();
 
 export const PIANIST_RANKS = [
@@ -324,6 +326,11 @@ export class ProgressManager {
                     : (this.instrument === "vocal" ? VOCAL_ACHIEVEMENT_DEFINITIONS : ACHIEVEMENT_DEFINITIONS)));
         this.onChange = typeof options.onChange === "function" ? options.onChange : null;
 
+        this.curriculumVersion = this.instrument === "vocal"
+            ? VOCAL_CURRICULUM_VERSION
+            : CURRENT_CURRICULUM_VERSION;
+        this._curriculumMigrated = false;
+
         this._partIndex = new Map();
         this._lessonIndex = new Map();
         this._levelIndex = new Map();
@@ -332,6 +339,11 @@ export class ProgressManager {
         this._indexCurriculum();
         this.state = this._loadState();
         this._recomputeHierarchy(false);
+        if (this._curriculumMigrated) {
+            this._evaluateAchievements({});
+            this._saveState();
+            this._curriculumMigrated = false;
+        }
     }
 
     /**
@@ -395,6 +407,7 @@ export class ProgressManager {
     _createDefaultState() {
         return {
             version: 1,
+            curriculumVersion: this.curriculumVersion,
             totalXp: 0,
             parts: {},
             lessons: {},
@@ -437,13 +450,6 @@ export class ProgressManager {
             const parsed = JSON.parse(raw);
             if (!parsed || typeof parsed !== "object") return defaults;
 
-            const parts = {};
-            if (parsed.parts && typeof parsed.parts === "object") {
-                for (const [k, v] of Object.entries(parsed.parts)) {
-                    parts[k] = this._sanitizeItemRecord(v);
-                }
-            }
-
             const songs = {};
             if (parsed.songs && typeof parsed.songs === "object") {
                 for (const [k, v] of Object.entries(parsed.songs)) {
@@ -451,8 +457,76 @@ export class ProgressManager {
                 }
             }
 
+            const streak = {
+                current: Math.max(0, Math.floor(Number(parsed.streak?.current) || 0)),
+                best: Math.max(0, Math.floor(Number(parsed.streak?.best) || 0)),
+                lastPracticeDate: typeof parsed.streak?.lastPracticeDate === "string"
+                    ? parsed.streak.lastPracticeDate
+                    : null
+            };
+
+            const parsedCurrVer = Number(parsed.curriculumVersion) || 1;
+            const shouldResetCurriculum = this.instrument !== "vocal"
+                && parsedCurrVer < CURRENT_CURRICULUM_VERSION;
+
+            if (shouldResetCurriculum) {
+                const preservedXpLedger = {};
+                let songXpSum = 0;
+                if (parsed.xpLedger && typeof parsed.xpLedger === "object") {
+                    for (const [k, v] of Object.entries(parsed.xpLedger)) {
+                        if (String(k).startsWith("song:")) {
+                            const num = Math.max(0, Math.round(Number(v) || 0));
+                            preservedXpLedger[k] = num;
+                            songXpSum += num;
+                        }
+                    }
+                }
+                const preservedManualLedger = {};
+                if (parsed.manualCreditLedger && typeof parsed.manualCreditLedger === "object") {
+                    for (const [k, v] of Object.entries(parsed.manualCreditLedger)) {
+                        if (String(k).startsWith("song:")) {
+                            const num = Math.max(0, Math.round(Number(v) || 0));
+                            preservedManualLedger[k] = num;
+                            songXpSum += num;
+                        }
+                    }
+                }
+                const parsedTotalXp = Math.max(0, Math.round(Number(parsed.totalXp) || 0));
+                const retainedTotalXp = Object.keys(songs).length > 0
+                    ? Math.min(parsedTotalXp, songXpSum)
+                    : 0;
+
+                this._curriculumMigrated = true;
+                return {
+                    ...defaults,
+                    curriculumVersion: CURRENT_CURRICULUM_VERSION,
+                    totalXp: retainedTotalXp,
+                    parts: {},
+                    lessons: {},
+                    levels: {},
+                    songs,
+                    xpLedger: preservedXpLedger,
+                    manualCreditLedger: preservedManualLedger,
+                    lessonBonusGranted: {},
+                    levelBonusGranted: {},
+                    streak,
+                    achievements: {},
+                    lastPartId: null,
+                    lastSongId: typeof parsed.lastSongId === "string" ? parsed.lastSongId : null,
+                    updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : null
+                };
+            }
+
+            const parts = {};
+            if (parsed.parts && typeof parsed.parts === "object") {
+                for (const [k, v] of Object.entries(parsed.parts)) {
+                    parts[k] = this._sanitizeItemRecord(v);
+                }
+            }
+
             return {
                 ...defaults,
+                curriculumVersion: this.instrument === "vocal" ? parsedCurrVer : CURRENT_CURRICULUM_VERSION,
                 totalXp: Math.max(0, Math.round(Number(parsed.totalXp) || 0)),
                 parts,
                 lessons: (parsed.lessons && typeof parsed.lessons === "object") ? { ...parsed.lessons } : {},
@@ -468,13 +542,7 @@ export class ProgressManager {
                 levelBonusGranted: (parsed.levelBonusGranted && typeof parsed.levelBonusGranted === "object")
                     ? { ...parsed.levelBonusGranted }
                     : {},
-                streak: {
-                    current: Math.max(0, Math.floor(Number(parsed.streak?.current) || 0)),
-                    best: Math.max(0, Math.floor(Number(parsed.streak?.best) || 0)),
-                    lastPracticeDate: typeof parsed.streak?.lastPracticeDate === "string"
-                        ? parsed.streak.lastPracticeDate
-                        : null
-                },
+                streak,
                 achievements: (parsed.achievements && typeof parsed.achievements === "object")
                     ? { ...parsed.achievements }
                     : {},
@@ -1310,6 +1378,7 @@ export class ProgressManager {
 
         return {
             instrument: this.instrument,
+            curriculumVersion: this.state.curriculumVersion,
             totalXp: this.state.totalXp,
             rank,
             streak,

@@ -451,8 +451,10 @@ export class YousicianRenderer {
         ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, w, h);
 
+        const hasLyrics = Boolean(song && Array.isArray(song.lyrics) && song.lyrics.length > 0);
+        const bottomLyricsPadding = hasLyrics ? 34 : 0;
         const playheadX = this.getPlayheadX();
-        const staffSpacing = Math.min(16, Math.max(11, Math.floor(h / 32)));
+        const staffSpacing = Math.min(16, Math.max(11, Math.floor((h - bottomLyricsPadding) / 32)));
 
         // Subtle ambient radial studio glow centered at the playhead
         const ambientGrad = ctx.createRadialGradient(playheadX, h * 0.5, 16, playheadX, h * 0.5, Math.max(w * 0.45, 320));
@@ -461,9 +463,9 @@ export class YousicianRenderer {
         ctx.fillStyle = ambientGrad;
         ctx.fillRect(0, 0, w, h);
 
-        // Layout zones
+        // Layout zones (reserve 34px bottom clearance when synced karaoke lyrics are active)
         const topBarHeight = 40;
-        const availableHeight = h - topBarHeight;
+        const availableHeight = Math.max(120, h - topBarHeight - bottomLyricsPadding);
         const trebleBandY = topBarHeight;
         const trebleBandH = availableHeight * 0.475;
         const dividerY = topBarHeight + availableHeight * 0.475;
@@ -474,6 +476,7 @@ export class YousicianRenderer {
 
         this._lastLayout = {
             topBarHeight,
+            bottomLyricsPadding,
             trebleBandY,
             bassBandY,
             trebleCenterY,

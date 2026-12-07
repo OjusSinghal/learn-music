@@ -1,22 +1,21 @@
 /**
  * Web Audio Steel-String Acoustic Guitar Synthesizer & Metronome
  * ==============================================================
- * Synthesizes a rich, warm dreadnought / OM steel-string acoustic guitar voice:
- *   - 11 ms bandpassed crisp pick / nail attack transient (1.8–6.8 kHz)
- *   - Material-aware harmonic stack:
- *       * Wound phosphor-bronze bass strings (MIDI < 59, E2..G3): warm body fundamental
- *         with rich bronze 2nd–6th overtones and long acoustic sustain
- *       * Plain high-carbon steel treble strings (MIDI >= 59, B3..E5): singing fundamental
- *         with bright crystalline upper shimmer and subtle +5 cent 14 ms tension bloom
- *   - Coupled dreadnought soundbox EQ chain: Helmholtz A0 (~102 Hz), spruce top-plate
- *     monopole T(1,1) (~192 Hz), subtle acoustic presence (~2800 Hz), and 6800 Hz air roll-off
- *   - Subtle 6-string stereo placement & 11 ms arpeggiated brush stagger on `playStrum()`
- *   - Shares the parent AudioContext & BackingTrackEngine so Learn Music runs ONE AudioContext
- *   - Strict headphone split: `setMuted(true)` silences ONLY guide guitar notes,
- *     NEVER `BackingTrackEngine` or metronome clicks.
+ * Play-Along ON voice architecture:
+ * - Primary: Routes through shared `AcousticGuideSampler` (vendored SpessaSynth + stereo MIT
+ *   `assets/soundfonts/studio_band.sf3` GM 25 Warm Steel-String Acoustic Guitar + conservatory room
+ *   `ConvolverNode` reverb + dreadnought body EQ + soft-limiter) directly into `this.masterGain`.
+ *   Custom microtonal `options.freqHz` calls (e.g. `GuitarTunerModal` A4=432/442 Hz reference tones)
+ *   use the exact-frequency warm acoustic fallback so sub-cent tuner accuracy is preserved.
+ * - Fallback (first ~100 ms before SF3 loads or headless `jsc`): Soothing warm dreadnought synthesis
+ *   (gentle 8 ms finger/pick attack, smoothed 3.4 kHz low-pass, warm wooden Helmholtz body resonance).
+ * - Shares the parent AudioContext & BackingTrackEngine so Learn Music runs ONE AudioContext.
+ * - Strict headphone split: `setMuted(true)` silences ONLY guide guitar notes,
+ *   NEVER `BackingTrackEngine` or metronome clicks.
  */
 
 import { BackingTrackEngine } from "./backing_track.js";
+import { getSharedAcousticGuideSampler } from "./acoustic_guide_sampler.js";
 
 // Open MIDI pitches in tab string order: 0=E4, 1=B3, 2=G3, 3=D3, 4=A2, 5=E2
 const GUITAR_TAB_OPEN_MIDIS = [64, 59, 55, 50, 45, 40];
@@ -60,7 +59,9 @@ export class GuitarSynthesizer {
         this.bodyResonatorB = null;
         this.presenceShelf = null;
         this.steelLowpass = null;
+        this._auditionFallbackFilter = null;
         this._pickNoiseBuffer = null;
+        this.guideSampler = null;
 
         this.muted = false;
         this.volume = volume;
@@ -131,47 +132,76 @@ export class GuitarSynthesizer {
         if (!this.ctx || this.masterGain) return;
         const now = this.ctx.currentTime || 0;
 
+        // Final output bus (`masterGain -> destination`) receives BOTH stereo SF3 AcousticGuideSampler
+        // AND soothing warm Web Audio fallback voices so volume/mute & AnalyserNode metering capture 100%!
         this.masterGain = this.ctx.createGain();
         this._setParam(this.masterGain.gain, this.muted ? 0 : this.volume, now);
+        if (this.ctx.destination) {
+            this.masterGain.connect(this.ctx.destination);
+        }
 
+        // Warm dreadnought body EQ chain for Web Audio fallback voices (feeds into masterGain)
         if (typeof this.ctx.createBiquadFilter === "function") {
-            // Dreadnought Helmholtz soundhole resonance A0 (~102 Hz)
             this.bodyResonatorA = this.ctx.createBiquadFilter();
             this.bodyResonatorA.type = "peaking";
-            this._setParam(this.bodyResonatorA.frequency, 102, now);
-            this._setParam(this.bodyResonatorA.Q, 3.2, now);
-            this._setParam(this.bodyResonatorA.gain, 3.6, now);
+            this._setParam(this.bodyResonatorA.frequency, 110, now);
+            this._setParam(this.bodyResonatorA.Q, 2.2, now);
+            this._setParam(this.bodyResonatorA.gain, 2.4, now);
 
-            // Spruce top-plate monopole T(1,1) resonance (~192 Hz)
             this.bodyResonatorB = this.ctx.createBiquadFilter();
             this.bodyResonatorB.type = "peaking";
-            this._setParam(this.bodyResonatorB.frequency, 192, now);
-            this._setParam(this.bodyResonatorB.Q, 2.8, now);
-            this._setParam(this.bodyResonatorB.gain, 3.0, now);
+            this._setParam(this.bodyResonatorB.frequency, 210, now);
+            this._setParam(this.bodyResonatorB.Q, 2.0, now);
+            this._setParam(this.bodyResonatorB.gain, 2.0, now);
 
-            // Phosphor-bronze upper-mid acoustic presence (~2800 Hz)
+            // Gentle upper-mid smoothing (prevents harsh digital metallic bite)
             this.presenceShelf = this.ctx.createBiquadFilter();
             this.presenceShelf.type = "peaking";
             this._setParam(this.presenceShelf.frequency, 2800, now);
             this._setParam(this.presenceShelf.Q, 1.1, now);
-            this._setParam(this.presenceShelf.gain, 2.2, now);
+            this._setParam(this.presenceShelf.gain, -1.2, now);
 
-            // Natural acoustic room air low-pass (6800 Hz — brighter than nylon's 3800 Hz)
+            // Smooth warm acoustic low-pass roll-off
             this.steelLowpass = this.ctx.createBiquadFilter();
             this.steelLowpass.type = "lowpass";
-            this._setParam(this.steelLowpass.frequency, 6800, now);
-            this._setParam(this.steelLowpass.Q, 0.72, now);
+            this._setParam(this.steelLowpass.frequency, 3400, now);
+            this._setParam(this.steelLowpass.Q, 0.65, now);
 
-            this.masterGain.connect(this.bodyResonatorA);
             this.bodyResonatorA.connect(this.bodyResonatorB);
             this.bodyResonatorB.connect(this.presenceShelf);
             this.presenceShelf.connect(this.steelLowpass);
+            this.steelLowpass.connect(this.masterGain);
+
+            // Separate warm lowpass directly to destination for `ignoreMute: true` paused Chord How-To audition
+            this._auditionFallbackFilter = this.ctx.createBiquadFilter();
+            this._auditionFallbackFilter.type = "lowpass";
+            this._setParam(this._auditionFallbackFilter.frequency, 3400, now);
+            this._setParam(this._auditionFallbackFilter.Q, 0.65, now);
             if (this.ctx.destination) {
-                this.steelLowpass.connect(this.ctx.destination);
+                this._auditionFallbackFilter.connect(this.ctx.destination);
             }
-        } else if (this.ctx.destination) {
-            this.masterGain.connect(this.ctx.destination);
+        } else {
+            this.bodyResonatorA = null;
+            this.bodyResonatorB = null;
+            this.presenceShelf = null;
+            this.steelLowpass = null;
+            this._auditionFallbackFilter = null;
         }
+
+        // Bind shared stereo AcousticGuideSampler (GM 25 Warm Steel Guitar -> studio chain -> this.masterGain)
+        this.guideSampler = getSharedAcousticGuideSampler(this.ctx);
+        if (this.guideSampler) {
+            this.guideSampler.registerInstrumentOutput("guitar", this.masterGain);
+        }
+    }
+
+    preloadGuideSampler() {
+        if (!this.ctx) return Promise.resolve({ ready: false, mode: "fallback" });
+        if (!this.masterGain) this._setupGuitarBus();
+        if (this.guideSampler && typeof this.guideSampler.load === "function") {
+            return this.guideSampler.load().catch(() => ({ ready: false, mode: "fallback" }));
+        }
+        return Promise.resolve({ ready: false, mode: "fallback" });
     }
 
     _getPickNoiseBuffer() {
@@ -179,7 +209,7 @@ export class GuitarSynthesizer {
         if (!this.ctx || typeof this.ctx.createBuffer !== "function") return null;
         try {
             const sr = this.ctx.sampleRate || 44100;
-            const len = Math.max(64, Math.floor(sr * 0.022)); // 22 ms crisp pick impulse
+            const len = Math.max(64, Math.floor(sr * 0.020));
             const buf = this.ctx.createBuffer(1, len, sr);
             const data = buf.getChannelData(0);
             let seed = 0x73b9d14f;
@@ -187,11 +217,10 @@ export class GuitarSynthesizer {
             for (let i = 0; i < len; i++) {
                 seed = (seed * 1664525 + 1013904223) >>> 0;
                 const white = (seed / 0xffffffff) * 2 - 1;
-                // Slightly crisper bronze pick transient than nylon
-                const hp = white - 0.35 * last;
-                last = white;
+                // Warm low-passed finger/pick transient (no sharp high-frequency hiss)
+                last = 0.72 * last + 0.28 * white;
                 const env = Math.exp(-i / (sr * 0.0036));
-                data[i] = hp * env * 0.78;
+                data[i] = last * env * 0.58;
             }
             this._pickNoiseBuffer = buf;
             return buf;
@@ -210,6 +239,7 @@ export class GuitarSynthesizer {
         if (this.backingTrack) {
             this.backingTrack.attachContext(this.ctx);
         }
+        this.preloadGuideSampler();
     }
 
     init() {
@@ -234,13 +264,15 @@ export class GuitarSynthesizer {
         if (this.backingTrack) {
             this.backingTrack.attachContext(this.ctx);
         }
+        this.preloadGuideSampler();
         return this.ctx;
     }
 
     resume() {
         if (this.ctx && this.ctx.state === "suspended" && typeof this.ctx.resume === "function") {
-            this.ctx.resume();
+            return this.ctx.resume();
         }
+        return Promise.resolve();
     }
 
     /**
@@ -271,7 +303,8 @@ export class GuitarSynthesizer {
     getActiveVoiceCount() {
         const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
         this._pruneFinishedVoices(now);
-        return this.activeVoices.size;
+        const sf3Voices = this.guideSampler ? this.guideSampler.getActiveVoiceCount("guitar") : 0;
+        return this.activeVoices.size + sf3Voices;
     }
 
     _pruneFinishedVoices(now) {
@@ -303,8 +336,12 @@ export class GuitarSynthesizer {
 
     /**
      * Clean 30 ms release of all ringing guitar voices (pause, seek, Wait-freeze, or Play-Along mute).
+     * Guarantees `getActiveVoiceCount() === 0` immediately on return.
      */
     stopAllNotes() {
+        if (this.guideSampler) {
+            this.guideSampler.stopAll("guitar");
+        }
         if (this.activeVoices.size === 0) return;
         const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
         for (const voice of this.activeVoices.values()) {
@@ -318,8 +355,9 @@ export class GuitarSynthesizer {
     }
 
     /**
-     * Synthesizes a single plucked steel-string acoustic guitar note.
-     * Supports `playNote(midi, dur, vel, startTime)` and `playNote(midi, dur, vel, { startTime, string, fret, pan, freqHz, ignoreMute })`.
+     * Plays a single plucked steel-string acoustic guitar note.
+     * Routes through stereo SF3 `AcousticGuideSampler` (GM 25 Warm Steel Guitar + studio room reverb) when ready
+     * (preserving exact-Hz warm fallback when `options.freqHz` is explicitly passed by the Tuner).
      */
     playNote(midi, durationSec = 0.85, velocity = 0.8, opts = null) {
         const options = (opts && typeof opts === "object")
@@ -335,15 +373,28 @@ export class GuitarSynthesizer {
             : now;
         const dur = Math.max(0.20, Number(durationSec) || 0.85);
         const vel = Math.max(0.05, Math.min(1.0, Number(velocity) || 0.8));
+        const hasCustomFreq = typeof options.freqHz === "number" && Number.isFinite(options.freqHz) && options.freqHz > 20;
+
+        // Primary path: Stereo MIT SoundFont Steel-String Guitar + studio conservatory room reverb
+        if (!hasCustomFreq && this.guideSampler && this.guideSampler.isReady()) {
+            const dispatched = this.guideSampler.playGuideNote("guitar", midi, dur, vel, t0, {
+                useAuditionChannel: Boolean(this.muted && options.ignoreMute),
+                auditionVolume: Math.max(0.35, this.volume)
+            });
+            if (dispatched) {
+                this.playNoteCount++;
+                return;
+            }
+        }
+
+        // Soothing warm dreadnought Web Audio fallback
         const stringIdx = Number.isInteger(options.string) && options.string >= 0 && options.string <= 5
             ? options.string
             : null;
 
         this._pruneFinishedVoices(now);
 
-        const freq = (typeof options.freqHz === "number" && Number.isFinite(options.freqHz) && options.freqHz > 20)
-            ? options.freqHz
-            : this.getFrequency(midi);
+        const freq = hasCustomFreq ? options.freqHz : this.getFrequency(midi);
         const voiceKey = stringIdx !== null ? `s${stringIdx}` : `m${Math.round(midi)}`;
 
         if (this.activeVoices.has(voiceKey)) {
@@ -352,11 +403,11 @@ export class GuitarSynthesizer {
         }
 
         const destNode = (this.muted && options.ignoreMute)
-            ? (this.bodyResonatorA || this.ctx.destination)
-            : this.masterGain;
+            ? (this._auditionFallbackFilter || this.ctx.destination)
+            : (this.bodyResonatorA || this.masterGain);
 
         const voiceGain = this.ctx.createGain();
-        this._setParam(voiceGain.gain, (this.muted && options.ignoreMute) ? Math.max(0.25, this.volume) : 1.0, t0);
+        this._setParam(voiceGain.gain, (this.muted && options.ignoreMute) ? Math.max(0.28, this.volume * 0.85) : 0.80, t0);
 
         const panVal = typeof options.pan === "number"
             ? options.pan
@@ -378,25 +429,25 @@ export class GuitarSynthesizer {
         let maxEndTime = t0 + 0.45;
         const isWoundBass = (stringIdx !== null ? stringIdx >= 2 : midi < 59);
         const brightness = (typeof options.brightness === "number" && Number.isFinite(options.brightness))
-            ? Math.max(0.7, Math.min(1.4, options.brightness))
+            ? Math.max(0.7, Math.min(1.25, options.brightness))
             : 1.0;
 
-        // 1. Crisp steel-string pick/nail transient (11 ms bandpassed burst)
+        // 1. Subtle warm acoustic pick transient (tamed to avoid harsh high-frequency click)
         const noiseBuf = this._getPickNoiseBuffer();
         if (noiseBuf && typeof this.ctx.createBufferSource === "function") {
             try {
                 const noiseSrc = this.ctx.createBufferSource();
                 noiseSrc.buffer = noiseBuf;
                 const nGain = this.ctx.createGain();
-                const pluckLevel = (isWoundBass ? 0.24 : 0.20) * vel * brightness;
+                const pluckLevel = (isWoundBass ? 0.095 : 0.080) * vel * brightness;
                 this._setParam(nGain.gain, Math.max(0.0001, pluckLevel), t0);
                 this._expRamp(nGain.gain, 0.0001, t0 + 0.011);
 
                 if (typeof this.ctx.createBiquadFilter === "function") {
                     const bp = this.ctx.createBiquadFilter();
                     bp.type = "bandpass";
-                    this._setParam(bp.frequency, Math.min(6000, Math.max(1800, freq * 6.5 * brightness)), t0);
-                    this._setParam(bp.Q, 1.25, t0);
+                    this._setParam(bp.frequency, Math.min(2600, Math.max(1100, freq * 3.8 * brightness)), t0);
+                    this._setParam(bp.Q, 1.15, t0);
                     noiseSrc.connect(bp);
                     bp.connect(nGain);
                 } else {
@@ -404,42 +455,38 @@ export class GuitarSynthesizer {
                 }
                 nGain.connect(voiceGain);
                 noiseSrc.start(t0);
-                noiseSrc.stop(t0 + 0.020);
+                noiseSrc.stop(t0 + 0.019);
                 sources.push(noiseSrc);
             } catch (_) {}
         }
 
-        // 2. Material-aware steel / phosphor-bronze harmonics with authentic dreadnought sustain
-        const ringScale = Math.min(2.6, Math.max(0.55, dur * (isWoundBass ? 1.85 : 1.45)));
+        // 2. Warm acoustic steel / phosphor-bronze harmonics with smooth 8ms attack
+        const ringScale = Math.min(2.4, Math.max(0.55, dur * (isWoundBass ? 1.75 : 1.40)));
         const hiScale = 0.88 + 0.12 * brightness;
         const harmonics = isWoundBass
             ? [
-                { mult: 1, type: "sine",     gain: (midi <= 44 ? 0.42 : 0.56) * vel, decay: Math.max(0.65, ringScale * 1.35) },
-                { mult: 2, type: "triangle", gain: 0.44 * vel, decay: Math.max(0.50, ringScale * 0.98) },
-                { mult: 3, type: "sine",     gain: 0.28 * vel * hiScale, decay: Math.max(0.36, ringScale * 0.72) },
-                { mult: 4, type: "sine",     gain: 0.17 * vel * brightness, decay: Math.max(0.24, ringScale * 0.50) },
-                { mult: 5, type: "sine",     gain: 0.10 * vel * brightness, decay: Math.max(0.16, ringScale * 0.34) },
-                { mult: 6, type: "sine",     gain: 0.06 * vel * brightness, decay: Math.max(0.12, ringScale * 0.24) }
+                { mult: 1, type: "sine",     gain: (midi <= 44 ? 0.50 : 0.62) * vel, decay: Math.max(0.65, ringScale * 1.30) },
+                { mult: 2, type: "sine",     gain: 0.36 * vel, decay: Math.max(0.48, ringScale * 0.90) },
+                { mult: 3, type: "triangle", gain: 0.18 * vel * hiScale, decay: Math.max(0.32, ringScale * 0.60) },
+                { mult: 4, type: "sine",     gain: 0.08 * vel * brightness, decay: Math.max(0.20, ringScale * 0.38) }
             ]
             : [
-                { mult: 1, type: "sine",     gain: 0.62 * vel, decay: Math.max(0.45, ringScale * 1.15) },
-                { mult: 2, type: "triangle", gain: 0.36 * vel * hiScale, decay: Math.max(0.30, ringScale * 0.74) },
-                { mult: 3, type: "sine",     gain: 0.22 * vel * brightness, decay: Math.max(0.20, ringScale * 0.48) },
-                { mult: 4, type: "sine",     gain: 0.12 * vel * brightness, decay: Math.max(0.14, ringScale * 0.32) },
-                { mult: 5, type: "sine",     gain: 0.06 * vel * brightness, decay: Math.max(0.10, ringScale * 0.22) }
+                { mult: 1, type: "sine",     gain: 0.66 * vel, decay: Math.max(0.45, ringScale * 1.12) },
+                { mult: 2, type: "sine",     gain: 0.28 * vel * hiScale, decay: Math.max(0.28, ringScale * 0.68) },
+                { mult: 3, type: "triangle", gain: 0.12 * vel * brightness, decay: Math.max(0.18, ringScale * 0.42) },
+                { mult: 4, type: "sine",     gain: 0.05 * vel * brightness, decay: Math.max(0.12, ringScale * 0.26) }
             ];
 
         for (let i = 0; i < harmonics.length; i++) {
             const h = harmonics[i];
             const targetFreq = freq * h.mult;
-            if (targetFreq > 12000) continue;
+            if (targetFreq > 8500) continue;
 
             const osc = this.ctx.createOscillator();
             const hGain = this.ctx.createGain();
             osc.type = h.type;
 
-            // Subtle steel tension bloom (~+5 cents settling over 14 ms)
-            this._setParam(osc.frequency, targetFreq * 1.0029, t0);
+            this._setParam(osc.frequency, targetFreq * 1.0020, t0);
             this._expRamp(osc.frequency, targetFreq, t0 + 0.014);
 
             const decayEnd = t0 + h.decay;
@@ -447,8 +494,8 @@ export class GuitarSynthesizer {
             if (stopAt > maxEndTime) maxEndTime = stopAt;
 
             this._setParam(hGain.gain, 0.0001, t0);
-            this._linRamp(hGain.gain, Math.max(0.0002, h.gain), t0 + 0.004);
-            this._expRamp(hGain.gain, Math.max(0.0001, h.gain * 0.56), t0 + 0.080);
+            this._linRamp(hGain.gain, Math.max(0.0002, h.gain), t0 + 0.008);
+            this._expRamp(hGain.gain, Math.max(0.0001, h.gain * 0.56), t0 + 0.085);
             this._expRamp(hGain.gain, 0.0001, decayEnd);
 
             osc.connect(hGain);
@@ -474,18 +521,35 @@ export class GuitarSynthesizer {
 
     /**
      * Strums an array of 4, 5, or 6 guitar notes (`[{ pitch, string, fret }]` or `[midi, ...]`)
-     * with authentic directional brush stagger in `"down"` (E2->E4, warm 12ms sweep)
-     * or `"up"` (E4->E2, crisp treble-led 9ms sweep) order.
+     * with authentic directional brush stagger in `"down"` (E2->E4, warm 14ms sweep)
+     * or `"up"` (E4->E2, gentle 11ms sweep) order.
      */
     playStrum(notesArray, durationSec = 0.95, strumDir = "down", options = {}) {
         if (!this.ctx || (this.muted && !options.ignoreMute) || !Array.isArray(notesArray) || notesArray.length === 0) return;
+        if (!this.masterGain) this._setupGuitarBus();
 
         const dir = (options.strumDirection || options.strumDir || strumDir) === "up" ? "up" : "down";
-        const defaultStagger = dir === "up" ? 0.009 : 0.012;
+        const defaultStagger = dir === "up" ? 0.011 : 0.014;
         const staggerSec = typeof options.staggerSec === "number" ? Math.max(0, options.staggerSec) : defaultStagger;
         const baseVel = typeof options.velocity === "number" ? options.velocity : 0.74;
         const now = this.ctx.currentTime || 0;
         const baseTime = typeof options.startTime === "number" ? Math.max(now, options.startTime) : now;
+
+        // Primary path: Stereo MIT SoundFont strum via AcousticGuideSampler
+        if (this.guideSampler && this.guideSampler.isReady()) {
+            const dispatched = this.guideSampler.playGuideStrum("guitar", notesArray, dir, baseTime, {
+                duration: durationSec,
+                velocity: baseVel,
+                staggerSec,
+                useAuditionChannel: Boolean(this.muted && options.ignoreMute),
+                auditionVolume: Math.max(0.35, this.volume)
+            });
+            if (dispatched) {
+                this.playNoteCount += notesArray.length;
+                this.playStrumCount++;
+                return;
+            }
+        }
 
         const normalized = notesArray.map((item, idx) => {
             if (typeof item === "number") {
@@ -510,14 +574,13 @@ export class GuitarSynthesizer {
             return dir === "down" ? (sb - sa) : (sa - sb);
         });
 
-        // Balanced multi-string gain scaling & directional pick attack nuance
-        const perStringGainScale = normalized.length >= 5 ? 0.64 : (normalized.length >= 3 ? 0.76 : 0.90);
-        const brightness = dir === "up" ? 1.15 : 0.96;
+        const perStringGainScale = normalized.length >= 5 ? 0.62 : (normalized.length >= 3 ? 0.74 : 0.88);
+        const brightness = dir === "up" ? 1.06 : 0.95;
         for (let i = 0; i < normalized.length; i++) {
             const n = normalized[i];
             const sweepShade = dir === "down"
-                ? (1.03 - i * 0.03)
-                : (0.96 - i * 0.048);
+                ? (1.02 - i * 0.035)
+                : (0.95 - i * 0.05);
             const velShade = baseVel * perStringGainScale * Math.max(0.52, sweepShade);
             this.playNote(n.pitch, n.duration || durationSec, Math.min(1.0, velShade), {
                 startTime: baseTime + i * staggerSec,

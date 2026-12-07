@@ -20,6 +20,8 @@ import subprocess
 import sys
 import re
 import threading
+import datetime
+import math
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8080
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -52,6 +54,34 @@ SESSION_RECORDINGS_DIR = os.path.join(BASE_DIR, "session_recordings")
 SESSION_INDEX_PATH = os.path.join(SESSION_RECORDINGS_DIR, "index.json")
 SESSION_INDEX_LOCK = threading.Lock()
 
+# Bundled real-song backing assets, SoundFonts, vendored worklets & optional local BYO packs (gitignored)
+AUDIO_BACKING_DIR = os.path.join(BASE_DIR, "audio_backing")
+AUDIO_BACKING_DEMOS_DIR = os.path.join(AUDIO_BACKING_DIR, "demos")
+AUDIO_BACKING_L1_L2_DIR = os.path.join(AUDIO_BACKING_DIR, "l1_l2")
+CURRICULUM_BACKING_BATCHES = ("l1_l2", "l3_l4", "l5_l6", "l7_l8", "l9")
+SOUNDFONTS_DIR = os.path.join(BASE_DIR, "assets", "soundfonts")
+JS_VENDOR_DIR = os.path.join(BASE_DIR, "js", "vendor")
+AUDIO_PACKS_DIR = os.path.join(BASE_DIR, "audio_packs")
+
+# Per-session learning feedback store (user log file is gitignored; README.md documents schema)
+LEARNING_FEEDBACK_DIR = os.path.join(BASE_DIR, "learning_feedback")
+FEEDBACK_LOG_PATH = os.path.join(LEARNING_FEEDBACK_DIR, "feedback_log.json")
+FEEDBACK_LOCK = threading.Lock()
+FEEDBACK_SCHEMA_VERSION = 1
+FEEDBACK_MAX_COMMENT_CHARS = 4000
+FEEDBACK_MAX_TAGS = 12
+FEEDBACK_MAX_TAG_CHARS = 48
+VALID_INSTRUMENTS = ("piano", "ukulele", "guitar", "vocal")
+
+STREAM_CHUNK_BYTES = 64 * 1024  # 64 KB streaming chunks (zero full-file RAM spikes)
+IMMUTABLE_CACHE_CONTROL = "public, max-age=86400"
+DEMO_AUDIO_EXTS = (".m4a", ".mp3", ".opus", ".ogg", ".webm", ".aac", ".wav")
+SOUNDFONT_EXTS = (".sf3", ".sf2")
+
+
+def _utc_now_iso_ms():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
 
 def _sanitize_session_instrument(raw):
     val = str(raw or "").strip().lower()
@@ -67,10 +97,364 @@ def _sanitize_session_id(raw):
 
 def _atomic_write_bytes(path, data_bytes):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp_path = f"{path}.tmp.{threading.get_ident()}"
-    with open(tmp_path, "wb") as f:
-        f.write(data_bytes)
-    os.replace(tmp_path, path)
+    tmp_path = f"{path}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp_path, "wb") as f:
+            f.write(data_bytes)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        raise
+
+
+def _sanitize_feedback_id(raw):
+    if raw is None or isinstance(raw, bool):
+        return None
+    if not isinstance(raw, str):
+        return None
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw.strip()).strip("_")[:96]
+    return cleaned or None
+
+
+def _sanitize_short_text(raw, max_len):
+    if raw is None or isinstance(raw, bool):
+        return None
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.replace("\x00", "").replace("\r\n", " ").replace("\r", " ").replace("\n", " ").strip()
+    if not cleaned:
+        return None
+    return cleaned[:max_len]
+
+
+def _sanitize_feedback_tags(raw_tags):
+    if not isinstance(raw_tags, list):
+        return []
+    out = []
+    seen = set()
+    for item in raw_tags:
+        if not isinstance(item, str):
+            continue
+        cleaned = re.sub(r"\s+", " ", item.replace("\x00", "")).strip()[:FEEDBACK_MAX_TAG_CHARS]
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        out.append(cleaned)
+        if len(out) >= FEEDBACK_MAX_TAGS:
+            break
+    return out
+
+
+def _sanitize_level_number(raw):
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw if 0 <= raw <= 99 else None
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s.isdigit():
+            val = int(s)
+            return val if 0 <= val <= 99 else None
+    return None
+
+
+def _sanitize_session_metrics(raw_metrics):
+    if not isinstance(raw_metrics, dict):
+        return {}
+    clean = {}
+    float_specs = (("accuracy", 2), ("tempoMultiplier", 3))
+    for key, digits in float_specs:
+        if key in raw_metrics:
+            val = raw_metrics[key]
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)):
+                clean[key] = round(float(val), digits)
+    if "stars" in raw_metrics:
+        val = raw_metrics["stars"]
+        if isinstance(val, int) and not isinstance(val, bool):
+            clean["stars"] = val
+    if "practiceMode" in raw_metrics:
+        mode = _sanitize_short_text(raw_metrics["practiceMode"], 32)
+        if mode is not None:
+            clean["practiceMode"] = mode
+    for bkey in ("playAlongEnabled", "backingEnabled", "vocalEnabled", "completed"):
+        if bkey in raw_metrics and isinstance(raw_metrics[bkey], bool):
+            clean[bkey] = raw_metrics[bkey]
+    # Preserve additional safe scalar metrics (up to 24 keys total)
+    for k, v in raw_metrics.items():
+        if len(clean) >= 24:
+            break
+        if k in clean or not isinstance(k, str):
+            continue
+        safe_k = re.sub(r"[^a-zA-Z0-9_.-]+", "_", k.strip())[:48]
+        if not safe_k or safe_k in clean:
+            continue
+        if v is None or isinstance(v, bool):
+            clean[safe_k] = v
+        elif isinstance(v, int):
+            clean[safe_k] = v
+        elif isinstance(v, float) and math.isfinite(v):
+            clean[safe_k] = round(v, 4)
+        elif isinstance(v, str):
+            clean[safe_k] = v.replace("\x00", "").strip()[:128]
+    return clean
+
+
+def _load_feedback_log():
+    if os.path.isfile(FEEDBACK_LOG_PATH):
+        try:
+            with open(FEEDBACK_LOG_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and isinstance(data.get("entries"), list):
+                entries = [e for e in data["entries"] if isinstance(e, dict)]
+                return {
+                    "version": FEEDBACK_SCHEMA_VERSION,
+                    "updatedAt": data.get("updatedAt"),
+                    "entries": entries,
+                }
+        except Exception:
+            pass
+    return {"version": FEEDBACK_SCHEMA_VERSION, "updatedAt": None, "entries": []}
+
+
+def _compute_feedback_summary(entries):
+    rated_sum = 0
+    rated_count = 0
+    inst_stats = {}
+    level_stats = {}
+    tag_counts = {}
+
+    for entry in entries:
+        raw_rating = entry.get("rating")
+        valid_rating = (
+            raw_rating
+            if isinstance(raw_rating, int) and not isinstance(raw_rating, bool) and 1 <= raw_rating <= 5
+            else None
+        )
+        if valid_rating is not None:
+            rated_sum += valid_rating
+            rated_count += 1
+
+        inst = entry.get("instrument") or "piano"
+        ist = inst_stats.setdefault(inst, {"count": 0, "ratedCount": 0, "sum": 0})
+        ist["count"] += 1
+        if valid_rating is not None:
+            ist["ratedCount"] += 1
+            ist["sum"] += valid_rating
+
+        lvl = entry.get("levelNumber")
+        if isinstance(lvl, int) and not isinstance(lvl, bool):
+            lkey = str(lvl)
+            lst = level_stats.setdefault(lkey, {"count": 0, "ratedCount": 0, "sum": 0})
+            lst["count"] += 1
+            if valid_rating is not None:
+                lst["ratedCount"] += 1
+                lst["sum"] += valid_rating
+
+        tags = entry.get("tags")
+        if isinstance(tags, list):
+            for tag in tags:
+                if isinstance(tag, str) and tag.strip():
+                    t = tag.strip()
+                    tag_counts[t] = tag_counts.get(t, 0) + 1
+
+    by_instrument = {}
+    ordered_insts = list(VALID_INSTRUMENTS) + sorted(k for k in inst_stats.keys() if k not in VALID_INSTRUMENTS)
+    for inst in ordered_insts:
+        if inst not in inst_stats:
+            continue
+        st = inst_stats[inst]
+        by_instrument[inst] = {
+            "count": st["count"],
+            "ratedCount": st["ratedCount"],
+            "avgRating": round(st["sum"] / st["ratedCount"], 2) if st["ratedCount"] > 0 else None,
+        }
+
+    by_level = {}
+    for lkey in sorted(level_stats.keys(), key=lambda s: int(s) if s.isdigit() else 9999):
+        st = level_stats[lkey]
+        by_level[lkey] = {
+            "count": st["count"],
+            "ratedCount": st["ratedCount"],
+            "avgRating": round(st["sum"] / st["ratedCount"], 2) if st["ratedCount"] > 0 else None,
+        }
+
+    top_tags = {}
+    for tag, cnt in sorted(tag_counts.items(), key=lambda kv: (-kv[1], kv[0])):
+        top_tags[tag] = cnt
+
+    return {
+        "averageRating": round(rated_sum / rated_count, 2) if rated_count > 0 else None,
+        "ratedCount": rated_count,
+        "byInstrument": by_instrument,
+        "byLevel": by_level,
+        "topTags": top_tags,
+    }
+
+
+def _filter_feedback_entries(entries, instrument=None, level=None, lesson_id=None, part_id=None):
+    ordered = list(entries)
+    ordered.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
+
+    inst_q = str(instrument).strip().lower() if instrument is not None and str(instrument).strip() else None
+    lesson_q = str(lesson_id).strip() if lesson_id is not None and str(lesson_id).strip() else None
+    part_q = str(part_id).strip() if part_id is not None and str(part_id).strip() else None
+
+    has_level_q = level is not None and str(level).strip() != ""
+    level_int = None
+    if has_level_q:
+        try:
+            level_int = int(str(level).strip())
+        except ValueError:
+            return []
+
+    filtered = []
+    for entry in ordered:
+        if inst_q is not None and str(entry.get("instrument") or "").strip().lower() != inst_q:
+            continue
+        if has_level_q:
+            elvl = entry.get("levelNumber")
+            if not (isinstance(elvl, int) and not isinstance(elvl, bool) and elvl == level_int):
+                continue
+        if lesson_q is not None and str(entry.get("lessonId") or "").strip() != lesson_q:
+            continue
+        if part_q is not None and str(entry.get("partId") or "").strip() != part_q:
+            continue
+        filtered.append(entry)
+    return filtered
+
+
+def _save_feedback_entry(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("Feedback payload must be a JSON object")
+
+    raw_rating = payload.get("rating")
+    if raw_rating is None:
+        rating = None
+    elif isinstance(raw_rating, bool) or not isinstance(raw_rating, int) or not (1 <= raw_rating <= 5):
+        raise ValueError("rating must be an integer between 1 and 5")
+    else:
+        rating = raw_rating
+
+    raw_comment = payload.get("comment")
+    if raw_comment is None:
+        comment = ""
+    elif not isinstance(raw_comment, str):
+        raise ValueError("comment must be a string")
+    else:
+        comment = (
+            raw_comment.replace("\x00", "")
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .strip()[:FEEDBACK_MAX_COMMENT_CHARS]
+        )
+
+    if rating is None and not comment:
+        raise ValueError("Provide a rating (1-5) or a non-empty written comment")
+
+    now_iso = _utc_now_iso_ms()
+    client_id = _sanitize_feedback_id(payload.get("id"))
+    entry_id = client_id or f"fb_{int(time.time() * 1000)}_{os.urandom(4).hex()}"
+
+    instrument = _sanitize_session_instrument(payload.get("instrument"))
+    level_num = _sanitize_level_number(
+        payload.get("levelNumber") if "levelNumber" in payload else payload.get("level")
+    )
+    lesson_id = _sanitize_short_text(payload.get("lessonId"), 128)
+    lesson_title = _sanitize_short_text(payload.get("lessonTitle"), 200)
+    part_id = _sanitize_short_text(payload.get("partId"), 128)
+    part_type = _sanitize_short_text(payload.get("partType"), 64)
+    is_instrumental = bool(payload["isInstrumental"]) if isinstance(payload.get("isInstrumental"), bool) else False
+    tags = _sanitize_feedback_tags(payload.get("tags"))
+    metrics = _sanitize_session_metrics(payload.get("sessionMetrics"))
+
+    optional_part_title = _sanitize_short_text(payload.get("partTitle"), 200)
+    optional_song_id = _sanitize_short_text(payload.get("songId"), 128)
+    optional_source = _sanitize_short_text(payload.get("source"), 64)
+
+    with FEEDBACK_LOCK:
+        log_data = _load_feedback_log()
+        entries = list(log_data.get("entries", []))
+        existing_idx = next((i for i, e in enumerate(entries) if e.get("id") == entry_id), None)
+        created_ts = (
+            entries[existing_idx].get("timestamp")
+            if existing_idx is not None and isinstance(entries[existing_idx].get("timestamp"), str) and entries[existing_idx].get("timestamp")
+            else now_iso
+        )
+
+        entry = {
+            "id": entry_id,
+            "timestamp": created_ts,
+            "updatedAt": now_iso,
+            "instrument": instrument,
+            "levelNumber": level_num,
+            "lessonId": lesson_id,
+            "lessonTitle": lesson_title,
+            "partId": part_id,
+            "partType": part_type,
+            "isInstrumental": is_instrumental,
+            "rating": rating,
+            "tags": tags,
+            "comment": comment,
+            "sessionMetrics": metrics,
+        }
+        if optional_part_title is not None:
+            entry["partTitle"] = optional_part_title
+        if optional_song_id is not None:
+            entry["songId"] = optional_song_id
+        if optional_source is not None:
+            entry["source"] = optional_source
+
+        if existing_idx is not None:
+            entries[existing_idx] = entry
+        else:
+            entries.insert(0, entry)
+
+        entries.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
+        updated_log = {
+            "version": FEEDBACK_SCHEMA_VERSION,
+            "updatedAt": now_iso,
+            "entries": entries,
+        }
+        _atomic_write_bytes(
+            FEEDBACK_LOG_PATH,
+            json.dumps(updated_log, indent=2, ensure_ascii=False).encode("utf-8"),
+        )
+        total_count = len(entries)
+
+    return {
+        "ok": True,
+        "entry": entry,
+        "totalCount": total_count,
+    }
+
+
+def _query_feedback(instrument=None, level=None, lesson_id=None, part_id=None, include_exported_at=False):
+    with FEEDBACK_LOCK:
+        log_data = _load_feedback_log()
+        all_entries = list(log_data.get("entries", []))
+    filtered = _filter_feedback_entries(
+        all_entries,
+        instrument=instrument,
+        level=level,
+        lesson_id=lesson_id,
+        part_id=part_id,
+    )
+    summary = _compute_feedback_summary(filtered)
+    resp = {
+        "ok": True,
+        "version": FEEDBACK_SCHEMA_VERSION,
+        "count": len(filtered),
+        "totalCount": len(all_entries),
+        "summary": summary,
+        "entries": filtered,
+    }
+    if include_exported_at:
+        resp["exportedAt"] = _utc_now_iso_ms()
+    return resp
 
 
 def _load_session_index():
@@ -87,17 +471,218 @@ def _load_session_index():
 os.makedirs(SONGS_DIR, exist_ok=True)
 os.makedirs(SAMPLES_DIR, exist_ok=True)
 
-# Ensure proper MIME types
+# Ensure proper MIME types (mirrored 1:1 in Android LocalAppServer.kt)
 mimetypes.add_type("application/javascript", ".js")
-mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("application/json", ".json")
 mimetypes.add_type("audio/midi", ".mid")
 mimetypes.add_type("audio/midi", ".midi")
 mimetypes.add_type("application/xml", ".musicxml")
 mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("audio/wav", ".wav")
-mimetypes.add_type("audio/x-wav", ".wav")
+mimetypes.add_type("audio/mp4", ".m4a")
+mimetypes.add_type("audio/mpeg", ".mp3")
+mimetypes.add_type("audio/ogg", ".opus")
+mimetypes.add_type("audio/ogg", ".ogg")
+mimetypes.add_type("audio/webm", ".webm")
+mimetypes.add_type("audio/aac", ".aac")
+mimetypes.add_type("application/octet-stream", ".sf3")
+mimetypes.add_type("application/octet-stream", ".sf2")
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("text/markdown", ".md")
+mimetypes.add_type("text/plain", ".txt")
+
+EXPLICIT_MIME_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".mid": "audio/midi",
+    ".midi": "audio/midi",
+    ".musicxml": "application/xml; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
+    ".wav": "audio/wav",
+    ".m4a": "audio/mp4",
+    ".mp3": "audio/mpeg",
+    ".opus": "audio/ogg",
+    ".ogg": "audio/ogg",
+    ".webm": "audio/webm",
+    ".aac": "audio/aac",
+    ".sf3": "application/octet-stream",
+    ".sf2": "application/octet-stream",
+    ".wasm": "application/wasm",
+    ".woff2": "font/woff2",
+    ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+def _guess_media_mime(path):
+    lower = str(path or "").lower()
+    ext = os.path.splitext(lower)[1]
+    if ext in EXPLICIT_MIME_TYPES:
+        return EXPLICIT_MIME_TYPES[ext]
+    guessed = mimetypes.guess_type(lower)[0]
+    return guessed or "application/octet-stream"
+
+
+def _has_path_traversal(raw_rel):
+    if raw_rel is None:
+        return True
+    decoded = urllib.parse.unquote(raw_rel)
+    if "\x00" in decoded or "\\" in decoded or decoded.startswith("/"):
+        return True
+    for seg in decoded.split("/"):
+        if seg in ("..", "."):
+            return True
+    return False
+
+
+def _safe_resolve_under(base_dir, rel_path):
+    """
+    Strictly resolves `rel_path` beneath `base_dir` via realpath prefix check.
+    Returns (resolved_path, is_traversal_violation).
+    """
+    if _has_path_traversal(rel_path):
+        return None, True
+    decoded = urllib.parse.unquote(rel_path).strip("/")
+    if not decoded:
+        return None, False
+    base_real = os.path.realpath(base_dir)
+    candidate_real = os.path.realpath(os.path.join(base_real, decoded))
+    if candidate_real == base_real or not candidate_real.startswith(base_real + os.sep):
+        return None, True
+    return candidate_real, False
+
+
+def _list_backing_packs():
+    """Returns JSON inventory of bundled demo assets, L1-L2 curriculum tracks, SoundFonts, and local BYO packs."""
+    demos = []
+    if os.path.isdir(AUDIO_BACKING_DEMOS_DIR):
+        for fname in sorted(os.listdir(AUDIO_BACKING_DEMOS_DIR)):
+            if fname.startswith(".") or fname.endswith(".tmp"):
+                continue
+            fpath = os.path.join(AUDIO_BACKING_DEMOS_DIR, fname)
+            if os.path.isfile(fpath) and fname.lower().endswith(DEMO_AUDIO_EXTS):
+                demos.append({
+                    "filename": fname,
+                    "url": f"/audio_backing/demos/{fname}",
+                    "mimeType": _guess_media_mime(fname),
+                    "sizeBytes": os.path.getsize(fpath),
+                })
+
+    l1_l2 = []
+    curriculum_tracks = []
+    for batch_name in CURRICULUM_BACKING_BATCHES:
+        batch_dir = os.path.join(AUDIO_BACKING_DIR, batch_name)
+        if not os.path.isdir(batch_dir):
+            continue
+        for fname in sorted(os.listdir(batch_dir)):
+            if fname.startswith(".") or fname.endswith(".tmp"):
+                continue
+            fpath = os.path.join(batch_dir, fname)
+            if os.path.isfile(fpath) and fname.lower().endswith(DEMO_AUDIO_EXTS):
+                entry = {
+                    "filename": fname,
+                    "url": f"/audio_backing/{batch_name}/{fname}",
+                    "mimeType": _guess_media_mime(fname),
+                    "sizeBytes": os.path.getsize(fpath),
+                }
+                if batch_name == "l1_l2":
+                    l1_l2.append(dict(entry))
+                curriculum_tracks.append({
+                    "batch": batch_name,
+                    **entry,
+                })
+
+    soundfonts = []
+    if os.path.isdir(SOUNDFONTS_DIR):
+        for fname in sorted(os.listdir(SOUNDFONTS_DIR)):
+            if fname.startswith("."):
+                continue
+            fpath = os.path.join(SOUNDFONTS_DIR, fname)
+            if os.path.isfile(fpath) and fname.lower().endswith(SOUNDFONT_EXTS):
+                soundfonts.append({
+                    "filename": fname,
+                    "url": f"/assets/soundfonts/{fname}",
+                    "mimeType": _guess_media_mime(fname),
+                    "sizeBytes": os.path.getsize(fpath),
+                })
+
+    packs = []
+    if os.path.isdir(AUDIO_PACKS_DIR):
+        for pack_id in sorted(os.listdir(AUDIO_PACKS_DIR)):
+            if pack_id.startswith("."):
+                continue
+            pack_dir = os.path.join(AUDIO_PACKS_DIR, pack_id)
+            if not os.path.isdir(pack_dir):
+                continue
+            manifest_data = None
+            for mname in ("pack.json", "manifest.json"):
+                mpath = os.path.join(pack_dir, mname)
+                if os.path.isfile(mpath):
+                    try:
+                        with open(mpath, "r", encoding="utf-8") as mf:
+                            parsed_manifest = json.load(mf)
+                        if isinstance(parsed_manifest, dict):
+                            manifest_data = parsed_manifest
+                            break
+                    except Exception:
+                        pass
+            files = []
+            total_bytes = 0
+            for root, dirs, fnames in os.walk(pack_dir):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                for fname in sorted(fnames):
+                    if fname.startswith(".") or fname.endswith(".tmp"):
+                        continue
+                    fpath = os.path.join(root, fname)
+                    if not os.path.isfile(fpath):
+                        continue
+                    rel_file = os.path.relpath(fpath, pack_dir).replace(os.sep, "/")
+                    fsize = os.path.getsize(fpath)
+                    total_bytes += fsize
+                    files.append({
+                        "filename": rel_file,
+                        "url": f"/audio_packs/{pack_id}/{rel_file}",
+                        "mimeType": _guess_media_mime(fname),
+                        "sizeBytes": fsize,
+                    })
+            pack_entry = {
+                "id": pack_id,
+                "title": manifest_data.get("title") if (manifest_data and manifest_data.get("title")) else pack_id,
+                "source": manifest_data.get("source") if (manifest_data and manifest_data.get("source")) else "local",
+                "fileCount": len(files),
+                "totalBytes": total_bytes,
+                "files": files,
+            }
+            if manifest_data is not None:
+                pack_entry["manifest"] = manifest_data
+            packs.append(pack_entry)
+
+    return {
+        "demos": demos,
+        "total_demos": len(demos),
+        "l1_l2": l1_l2,
+        "total_l1_l2": len(l1_l2),
+        "curriculum_tracks": curriculum_tracks,
+        "total_curriculum_tracks": len(curriculum_tracks),
+        "soundfonts": soundfonts,
+        "packs": packs,
+        "total_packs": len(packs),
+        "packs_dir": AUDIO_PACKS_DIR,
+    }
 
 
 class ServerFingeringEngine:
@@ -733,28 +1318,93 @@ class MidiParser:
 
 
 class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        **EXPLICIT_MIME_TYPES,
+    }
+
     def __init__(self, *args, **kwargs):
+        self._cache_control_override = None
         super().__init__(*args, directory=BASE_DIR, **kwargs)
 
     def end_headers(self):
         # Enable CORS and caching headers for local development
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Range")
+        self.send_header("Access-Control-Expose-Headers", "Accept-Ranges, Content-Range, Content-Length")
+        cache_ctl = getattr(self, "_cache_control_override", None) or "no-cache, no-store, must-revalidate"
+        self._cache_control_override = None
+        self.send_header("Cache-Control", cache_ctl)
         super().end_headers()
 
     def do_OPTIONS(self):
         self.send_response(200)
         self.end_headers()
 
-    def _serve_file_with_range(self, file_path, content_type="audio/wav"):
-        if not os.path.isfile(file_path):
-            self.send_response(404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"error": "File not found"}).encode("utf-8"))
+    def do_HEAD(self):
+        parsed = urllib.parse.urlparse(self.path)
+        decoded_req_path = urllib.parse.unquote(parsed.path)
+        if (
+            "\x00" in decoded_req_path
+            or "\\" in decoded_req_path
+            or "/../" in decoded_req_path
+            or decoded_req_path.endswith("/..")
+            or decoded_req_path == ".."
+        ):
+            self._send_json_error(403, "Forbidden", head_only=True)
             return
+        range_prefixes = (
+            "/audio_dataset/ukulele/samples/",
+            "/audio_dataset/guitar/samples/",
+            "/audio_dataset/vocal/samples/",
+            "/audio_dataset/samples/",
+            "/session_recordings/",
+            "/audio_backing/",
+            "/assets/soundfonts/",
+            "/js/vendor/",
+            "/audio_packs/",
+        )
+        if parsed.path.startswith(range_prefixes) or parsed.path in (
+            "/api/backing/packs",
+            "/api/feedback",
+            "/api/feedback/export",
+        ):
+            self.do_GET()
+            return
+        super().do_HEAD()
+
+    def _stream_file_slice(self, file_path, start, length):
+        remaining = length
+        try:
+            with open(file_path, "rb") as f:
+                if start > 0:
+                    f.seek(start)
+                while remaining > 0:
+                    chunk = f.read(min(STREAM_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _send_json_error(self, status_code, message, head_only=False):
+        payload = json.dumps({"error": message}).encode("utf-8")
+        self.send_response(status_code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(payload)
+
+    def _serve_file_with_range(self, file_path, content_type=None, cache_control=None, head_only=False):
+        if not file_path or not os.path.isfile(file_path):
+            self._send_json_error(404, "File not found", head_only=head_only)
+            return
+
+        if not content_type:
+            content_type = _guess_media_mime(file_path)
 
         file_size = os.path.getsize(file_path)
         range_header = self.headers.get("Range")
@@ -764,50 +1414,85 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 start_str, sep, end_str = range_spec.partition("-")
                 if not sep:
                     raise ValueError("Invalid Range header")
-                if start_str == "" and end_str != "":
+                start_str = start_str.strip()
+                end_str = end_str.strip()
+                if start_str == "" and end_str == "":
+                    raise ValueError("Empty Range header")
+                if start_str == "":
                     suffix = int(end_str)
                     if suffix <= 0:
                         raise ValueError("Invalid suffix range")
                     start = max(0, file_size - suffix)
                     end = file_size - 1
                 else:
-                    start = int(start_str) if start_str else 0
-                    end = int(end_str) if end_str else (file_size - 1)
+                    start = int(start_str)
+                    end = int(end_str) if end_str != "" else (file_size - 1)
                 end = min(end, file_size - 1)
                 if file_size <= 0 or start < 0 or start >= file_size or start > end:
                     self.send_response(416)
+                    self.send_header("Accept-Ranges", "bytes")
                     self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
                 length = end - start + 1
-                with open(file_path, "rb") as f:
-                    f.seek(start)
-                    chunk = f.read(length)
+                if cache_control:
+                    self._cache_control_override = cache_control
                 self.send_response(206)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
-                self.send_header("Content-Length", str(len(chunk)))
+                self.send_header("Content-Length", str(length))
                 self.end_headers()
-                self.wfile.write(chunk)
+                if not head_only:
+                    self._stream_file_slice(file_path, start, length)
                 return
             except ValueError:
                 self.send_response(416)
+                self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
 
-        with open(file_path, "rb") as f:
-            data = f.read()
+        if cache_control:
+            self._cache_control_override = cache_control
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Accept-Ranges", "bytes")
-        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Length", str(file_size))
         self.end_headers()
-        self.wfile.write(data)
+        if not head_only:
+            self._stream_file_slice(file_path, 0, file_size)
+
+    def _serve_guarded_dir_with_range(self, base_dir, rel_path, cache_control=None, head_only=False):
+        resolved, is_traversal = _safe_resolve_under(base_dir, rel_path)
+        if is_traversal:
+            self._send_json_error(403, "Forbidden", head_only=head_only)
+            return
+        if not resolved or not os.path.isfile(resolved):
+            self._send_json_error(404, "File not found", head_only=head_only)
+            return
+        self._serve_file_with_range(
+            resolved,
+            content_type=_guess_media_mime(resolved),
+            cache_control=cache_control,
+            head_only=head_only,
+        )
 
     def do_GET(self):
+        head_only = (self.command == "HEAD")
         parsed = urllib.parse.urlparse(self.path)
+        decoded_req_path = urllib.parse.unquote(parsed.path)
+        if (
+            "\x00" in decoded_req_path
+            or "\\" in decoded_req_path
+            or "/../" in decoded_req_path
+            or decoded_req_path.endswith("/..")
+            or decoded_req_path == ".."
+        ):
+            self._send_json_error(403, "Forbidden", head_only=head_only)
+            return
         if parsed.path == "/api/songs":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1112,18 +1797,79 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(json.dumps({"error": "No calibrated guitar profile available"}).encode("utf-8"))
             return
 
+        elif parsed.path.startswith("/audio_dataset/ukulele/samples/"):
+            rel = parsed.path[len("/audio_dataset/ukulele/samples/"):]
+            self._serve_guarded_dir_with_range(UKULELE_SAMPLES_DIR, rel, head_only=head_only)
+            return
+
         elif parsed.path.startswith("/audio_dataset/guitar/samples/"):
-            rel = urllib.parse.unquote(parsed.path[len("/audio_dataset/guitar/samples/"):])
-            safe_name = os.path.basename(rel)
-            if not safe_name or rel != safe_name or ".." in safe_name or "/" in rel or "\\" in rel:
-                self.send_response(404)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({"error": "Guitar sample not found"}).encode("utf-8"))
-                return
-            wav_path = os.path.join(GUITAR_SAMPLES_DIR, safe_name)
-            mime_type = mimetypes.guess_type(safe_name)[0] or "audio/wav"
-            self._serve_file_with_range(wav_path, mime_type)
+            rel = parsed.path[len("/audio_dataset/guitar/samples/"):]
+            self._serve_guarded_dir_with_range(GUITAR_SAMPLES_DIR, rel, head_only=head_only)
+            return
+
+        elif parsed.path.startswith("/audio_dataset/vocal/samples/"):
+            rel = parsed.path[len("/audio_dataset/vocal/samples/"):]
+            self._serve_guarded_dir_with_range(VOCAL_SAMPLES_DIR, rel, head_only=head_only)
+            return
+
+        elif parsed.path.startswith("/audio_dataset/samples/"):
+            rel = parsed.path[len("/audio_dataset/samples/"):]
+            self._serve_guarded_dir_with_range(SAMPLES_DIR, rel, head_only=head_only)
+            return
+
+        elif parsed.path.startswith("/session_recordings/"):
+            rel = parsed.path[len("/session_recordings/"):]
+            self._serve_guarded_dir_with_range(SESSION_RECORDINGS_DIR, rel, head_only=head_only)
+            return
+
+        elif parsed.path == "/api/backing/packs":
+            payload = json.dumps(_list_backing_packs()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(payload)
+            return
+
+        elif parsed.path.startswith("/audio_backing/"):
+            rel = parsed.path[len("/audio_backing/"):]
+            self._serve_guarded_dir_with_range(
+                AUDIO_BACKING_DIR,
+                rel,
+                cache_control=IMMUTABLE_CACHE_CONTROL,
+                head_only=head_only,
+            )
+            return
+
+        elif parsed.path.startswith("/assets/soundfonts/"):
+            rel = parsed.path[len("/assets/soundfonts/"):]
+            self._serve_guarded_dir_with_range(
+                SOUNDFONTS_DIR,
+                rel,
+                cache_control=IMMUTABLE_CACHE_CONTROL,
+                head_only=head_only,
+            )
+            return
+
+        elif parsed.path.startswith("/js/vendor/"):
+            rel = parsed.path[len("/js/vendor/"):]
+            self._serve_guarded_dir_with_range(
+                JS_VENDOR_DIR,
+                rel,
+                cache_control=IMMUTABLE_CACHE_CONTROL,
+                head_only=head_only,
+            )
+            return
+
+        elif parsed.path.startswith("/audio_packs/"):
+            rel = parsed.path[len("/audio_packs/"):]
+            self._serve_guarded_dir_with_range(
+                AUDIO_PACKS_DIR,
+                rel,
+                cache_control=IMMUTABLE_CACHE_CONTROL,
+                head_only=head_only,
+            )
             return
 
         elif parsed.path == "/api/sessions/recordings":
@@ -1170,7 +1916,59 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(json.dumps({"error": "Session recording metadata not found"}).encode("utf-8"))
             return
 
-        super().do_GET()
+        elif parsed.path == "/api/feedback":
+            qs = urllib.parse.parse_qs(parsed.query)
+            inst_filter = qs.get("instrument", [None])[0]
+            level_filter = qs.get("level", qs.get("levelNumber", [None]))[0]
+            lesson_filter = qs.get("lessonId", [None])[0]
+            part_filter = qs.get("partId", [None])[0]
+            payload = json.dumps(
+                _query_feedback(
+                    instrument=inst_filter,
+                    level=level_filter,
+                    lesson_id=lesson_filter,
+                    part_id=part_filter,
+                ),
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(payload)
+            return
+
+        elif parsed.path == "/api/feedback/export":
+            qs = urllib.parse.parse_qs(parsed.query)
+            inst_filter = qs.get("instrument", [None])[0]
+            level_filter = qs.get("level", qs.get("levelNumber", [None]))[0]
+            lesson_filter = qs.get("lessonId", [None])[0]
+            part_filter = qs.get("partId", [None])[0]
+            payload = json.dumps(
+                _query_feedback(
+                    instrument=inst_filter,
+                    level=level_filter,
+                    lesson_id=lesson_filter,
+                    part_id=part_filter,
+                    include_exported_at=True,
+                ),
+                indent=2,
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="learn_music_feedback.json"')
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if not head_only:
+                self.wfile.write(payload)
+            return
+
+        if head_only:
+            super().do_HEAD()
+        else:
+            super().do_GET()
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
@@ -1865,6 +2663,25 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps({"error": f"Failed to save session metadata: {str(e)}"}).encode("utf-8"))
+            return
+
+        elif parsed.path == "/api/feedback":
+            try:
+                data = json.loads(post_body.decode("utf-8"))
+                result = _save_feedback_entry(data)
+                payload = json.dumps(result, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except Exception as e:
+                err_payload = json.dumps({"ok": False, "error": str(e)}).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(err_payload)))
+                self.end_headers()
+                self.wfile.write(err_payload)
             return
 
         self.send_response(404)

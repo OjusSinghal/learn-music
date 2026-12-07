@@ -487,11 +487,13 @@ export class GuitarTabRenderer {
         };
     }
 
-    _computeLayout(w, h) {
+    _computeLayout(w, h, options = null) {
         const safeW = Math.max(320, w || 960);
         const safeH = Math.max(200, h || 360);
         const topBarHeight = 40;
-        const stageHeight = safeH - topBarHeight;
+        const hasLyrics = Boolean(options && options.hasLyrics);
+        const bottomLyricsPadding = hasLyrics ? 34 : 0;
+        const stageHeight = Math.max(120, safeH - topBarHeight - bottomLyricsPadding);
 
         const chordRailHeight = _clamp(stageHeight * 0.15, 28, 46);
         const maxBoardSpan = Math.max(106, stageHeight - chordRailHeight - 36);
@@ -501,7 +503,8 @@ export class GuitarTabRenderer {
 
         const idealTop = topBarHeight + chordRailHeight + Math.max(8, (stageHeight - chordRailHeight - boardHeight) * 0.44);
         const minTop = topBarHeight + 34;
-        const boardTop = _clamp(idealTop, minTop, Math.max(minTop, safeH - boardHeight - 20));
+        const bottomClearance = hasLyrics ? 34 : 20;
+        const boardTop = _clamp(idealTop, minTop, Math.max(minTop, safeH - boardHeight - bottomClearance));
         const boardBottom = boardTop + boardHeight;
         const boardCenterY = (boardTop + boardBottom) * 0.5;
 
@@ -523,6 +526,7 @@ export class GuitarTabRenderer {
             w: safeW,
             h: safeH,
             topBarHeight,
+            bottomLyricsPadding,
             chordRailHeight,
             boardTop,
             boardBottom,
@@ -1151,7 +1155,8 @@ export class GuitarTabRenderer {
         const h = this.height;
         if (!w || !h || !ctx) return;
 
-        const layout = this._computeLayout(w, h);
+        const hasLyrics = Boolean(song && Array.isArray(song.lyrics) && song.lyrics.length > 0);
+        const layout = this._computeLayout(w, h, { hasLyrics });
         this._lastLayout = layout;
 
         const baseBpm = (song && song.bpm) ? song.bpm : (currentBpm || 100);

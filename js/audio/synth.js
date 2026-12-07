@@ -1,16 +1,25 @@
 /**
  * Web Audio Piano Synthesizer & Metronome
- * Provides realistic piano harmonic synthesis, resonance filtering, precision metronome scheduling,
- * and shared AudioContext coordination with BackingTrackEngine.
+ *
+ * Play-Along ON voice architecture:
+ * - Primary: Routes through shared `AcousticGuideSampler` (vendored SpessaSynth + stereo MIT
+ *   `assets/soundfonts/studio_band.sf3` GM 0 Stereo Acoustic Grand Piano + warm conservatory room
+ *   `ConvolverNode` reverb + body EQ + soft-limiter) directly into `this.masterGain`.
+ * - Fallback (first ~100 ms before SF3 loads or headless `jsc`): Soothing warm felt-piano additive
+ *   voice (soft 12 ms hammer attack, gentle sine/triangle overtones, 2.9 kHz warm low-pass).
+ * - Owns the app's single shared `AudioContext` and `BackingTrackEngine`.
+ * - Strict headphone split: `setMuted(true)` silences ONLY piano guide notes, NEVER `BackingTrackEngine` or metronome.
  */
 
 import { BackingTrackEngine } from "./backing_track.js";
+import { getSharedAcousticGuideSampler } from "./acoustic_guide_sampler.js";
 
 export class PianoSynthesizer {
     constructor(options = {}) {
         this.ctx = options.ctx || null;
         this.masterGain = null;
         this.bodyFilter = null;
+        this.guideSampler = null;
         this.muted = false;
         this.volume = 0.8;
         this.activeVoices = new Map();
@@ -69,23 +78,39 @@ export class PianoSynthesizer {
         if (!this.ctx || this.masterGain) return;
         const now = this.ctx.currentTime || 0;
 
+        // Final output bus (`masterGain -> destination`) receives BOTH stereo SF3 AcousticGuideSampler
+        // AND warm Web Audio fallback voices so mute/volume & AnalyserNode metering capture 100% of audio!
         this.masterGain = this.ctx.createGain();
         this._setParam(this.masterGain.gain, this.muted ? 0 : this.volume, now);
-
-        if (typeof this.ctx.createBiquadFilter === "function") {
-            // Lowpass filter for warm acoustic piano resonance
-            this.bodyFilter = this.ctx.createBiquadFilter();
-            this.bodyFilter.type = "lowpass";
-            this._setParam(this.bodyFilter.frequency, 4500, now);
-            this._setParam(this.bodyFilter.Q, 1.0, now);
-
-            this.masterGain.connect(this.bodyFilter);
-            if (this.ctx.destination) {
-                this.bodyFilter.connect(this.ctx.destination);
-            }
-        } else if (this.ctx.destination) {
+        if (this.ctx.destination) {
             this.masterGain.connect(this.ctx.destination);
         }
+
+        // Warm felt-piano lowpass filter specifically for the built-in Web Audio fallback voices
+        if (typeof this.ctx.createBiquadFilter === "function") {
+            this.bodyFilter = this.ctx.createBiquadFilter();
+            this.bodyFilter.type = "lowpass";
+            this._setParam(this.bodyFilter.frequency, 2900, now);
+            this._setParam(this.bodyFilter.Q, 0.65, now);
+            this.bodyFilter.connect(this.masterGain);
+        } else {
+            this.bodyFilter = null;
+        }
+
+        // Bind shared stereo AcousticGuideSampler (GM 0 Grand Piano -> studio chain -> this.masterGain)
+        this.guideSampler = getSharedAcousticGuideSampler(this.ctx);
+        if (this.guideSampler) {
+            this.guideSampler.registerInstrumentOutput("piano", this.masterGain);
+        }
+    }
+
+    preloadGuideSampler() {
+        if (!this.ctx) return Promise.resolve({ ready: false, mode: "fallback" });
+        if (!this.masterGain) this._setupPianoBus();
+        if (this.guideSampler && typeof this.guideSampler.load === "function") {
+            return this.guideSampler.load().catch(() => ({ ready: false, mode: "fallback" }));
+        }
+        return Promise.resolve({ ready: false, mode: "fallback" });
     }
 
     /**
@@ -103,13 +128,16 @@ export class PianoSynthesizer {
         if (this.backingTrack) {
             this.backingTrack.attachContext(this.ctx);
         }
+        // Kick off non-blocking stereo SF3 load for soothing Play-Along sound
+        this.preloadGuideSampler();
         return this.ctx;
     }
 
     resume() {
         if (this.ctx && this.ctx.state === "suspended" && typeof this.ctx.resume === "function") {
-            this.ctx.resume();
+            return this.ctx.resume();
         }
+        return Promise.resolve();
     }
 
     /**
@@ -136,6 +164,13 @@ export class PianoSynthesizer {
         return 440 * Math.pow(2, (midi - 69) / 12);
     }
 
+    getActiveVoiceCount() {
+        const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
+        this._pruneFinishedVoices(now);
+        const sf3Voices = this.guideSampler ? this.guideSampler.getActiveVoiceCount("piano") : 0;
+        return this.activeVoices.size + sf3Voices;
+    }
+
     _pruneFinishedVoices(now) {
         if (this.activeVoices.size === 0) return;
         for (const [pitch, rec] of this.activeVoices.entries()) {
@@ -147,8 +182,12 @@ export class PianoSynthesizer {
 
     /**
      * Clean 30ms fade-out release of all active piano notes (used on pause, seek, or Play-Along mute).
+     * Guarantees `getActiveVoiceCount() === 0` immediately on return.
      */
     stopAllNotes() {
+        if (this.guideSampler) {
+            this.guideSampler.stopAll("piano");
+        }
         if (this.activeVoices.size === 0) return;
         const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
 
@@ -174,20 +213,35 @@ export class PianoSynthesizer {
         this.activeVoices.clear();
     }
 
+    stopAll() {
+        this.stopAllNotes();
+    }
+
     /**
-     * Synthesize a realistic piano note with multiple harmonic overtones and natural decay
+     * Plays a soothing acoustic grand piano note (stereo SF3 via AcousticGuideSampler when ready,
+     * with warm felt-piano Web Audio fallback during initial load or headless testing).
      */
     playNote(midi, duration = 0.5, velocity = 0.8, startTime = null) {
         if (!this.ctx || this.muted) return;
         if (!this.masterGain) this._setupPianoBus();
 
         const now = this.ctx.currentTime || 0;
-        const t0 = startTime !== null ? startTime : now;
-        this._pruneFinishedVoices(now);
+        const t0 = (typeof startTime === "number" && Number.isFinite(startTime)) ? Math.max(now, startTime) : now;
+        const dur = Math.max(0.16, Number(duration) || 0.5);
+        const vel = Math.max(0.05, Math.min(1.0, Number(velocity) || 0.8));
 
+        // Primary path: Stereo MIT MuseScore_General Grand Piano + warm conservatory room reverb
+        if (this.guideSampler && this.guideSampler.isReady()) {
+            if (this.guideSampler.playGuideNote("piano", midi, dur, vel, t0)) {
+                this.playNoteCount++;
+                return;
+            }
+        }
+
+        // Soothing felt-piano Web Audio fallback (soft attack, gentle sine/triangle overtones, warm stereo width)
+        this._pruneFinishedVoices(now);
         const freq = this.getFrequency(midi);
 
-        // Stop any currently ringing note on same pitch
         if (this.activeVoices.has(midi)) {
             const oldVoice = this.activeVoices.get(midi);
             try {
@@ -199,51 +253,63 @@ export class PianoSynthesizer {
                         ? Math.max(0.0001, oldVoice.gain.gain.value)
                         : 0.1;
                     this._setParam(oldVoice.gain.gain, cur, t0);
-                    this._expRamp(oldVoice.gain.gain, 0.0001, t0 + 0.04);
+                    this._expRamp(oldVoice.gain.gain, 0.0001, t0 + 0.035);
                 }
                 if (Array.isArray(oldVoice.oscillators)) {
                     oldVoice.oscillators.forEach((osc) => {
-                        try { osc.stop(t0 + 0.045); } catch (_) {}
+                        try { osc.stop(t0 + 0.04); } catch (_) {}
                     });
                 }
             } catch (_) {}
             this.activeVoices.delete(midi);
         }
 
+        const fallbackDest = this.bodyFilter || this.masterGain;
         const voiceGain = this.ctx.createGain();
-        voiceGain.connect(this.masterGain);
+        this._setParam(voiceGain.gain, 0.58, t0);
 
-        // Acoustic Piano Harmonics (Fundamental + Overtones with natural acoustic decay)
+        // Subtle player-perspective stereo spread (bass slightly left, treble slightly right)
+        const panVal = Math.max(-0.28, Math.min(0.28, ((midi - 60) / 36) * 0.24));
+        if (Math.abs(panVal) > 0.01 && typeof this.ctx.createStereoPanner === "function") {
+            try {
+                const panner = this.ctx.createStereoPanner();
+                this._setParam(panner.pan, panVal, t0);
+                voiceGain.connect(panner);
+                panner.connect(fallbackDest);
+            } catch (_) {
+                voiceGain.connect(fallbackDest);
+            }
+        } else {
+            voiceGain.connect(fallbackDest);
+        }
+
+        // Warm felt-piano harmonic profile (mellow upper-partial rolloff, soft 12ms attack)
+        const ring = Math.min(2.2, Math.max(0.42, dur * 1.25));
         const harmonics = [
-            { mult: 1, gain: 1.0 * velocity, decay: duration * 1.2 },
-            { mult: 2, gain: 0.5 * velocity, decay: duration * 0.9 },
-            { mult: 3, gain: 0.25 * velocity, decay: duration * 0.7 },
-            { mult: 4, gain: 0.12 * velocity, decay: duration * 0.5 }
+            { mult: 1, type: "sine",     gain: 0.78 * vel, decay: ring * 1.15 },
+            { mult: 2, type: "sine",     gain: 0.30 * vel, decay: ring * 0.75 },
+            { mult: 3, type: "triangle", gain: 0.09 * vel, decay: ring * 0.45 }
         ];
 
         const oscillators = [];
-        let maxEndTime = t0 + 0.3;
+        let maxEndTime = t0 + 0.35;
 
         harmonics.forEach((h) => {
             const osc = this.ctx.createOscillator();
             const hGain = this.ctx.createGain();
 
-            // Subtle piano string inharmonicity (strings are slightly sharp on higher harmonics)
-            const inharmonicity = 1 + (h.mult * h.mult * 0.0004);
+            const inharmonicity = 1 + (h.mult * h.mult * 0.0003);
             this._setParam(osc.frequency, freq * h.mult * inharmonicity, t0);
+            osc.type = h.type;
 
-            // Triangle/sine mix produces acoustic warmth
-            osc.type = h.mult === 1 ? "sine" : (h.mult % 2 === 0 ? "triangle" : "sine");
-
-            const decayEnd = t0 + Math.max(0.2, h.decay);
-            const stopAt = decayEnd + 0.1;
+            const decayEnd = t0 + Math.max(0.22, h.decay);
+            const stopAt = decayEnd + 0.08;
             if (stopAt > maxEndTime) maxEndTime = stopAt;
 
-            // Percussive hammer attack & exponential piano decay
             this._setParam(hGain.gain, 0.0001, t0);
-            this._linRamp(hGain.gain, h.gain, t0 + 0.008); // 8ms hammer attack
-            this._expRamp(hGain.gain, Math.max(0.0001, h.gain * 0.4), t0 + 0.08); // Initial bite
-            this._expRamp(hGain.gain, 0.0001, decayEnd); // Sustained ring
+            this._linRamp(hGain.gain, Math.max(0.0002, h.gain), t0 + 0.012); // Soft 12ms felt-hammer attack
+            this._expRamp(hGain.gain, Math.max(0.0001, h.gain * 0.46), t0 + 0.10);
+            this._expRamp(hGain.gain, 0.0001, decayEnd);
 
             osc.connect(hGain);
             hGain.connect(voiceGain);

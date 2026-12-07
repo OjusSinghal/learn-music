@@ -4,12 +4,19 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.InputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Base64
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.round
 
 /**
  * Persistent On-Device Storage Manager for Songs and Strictly Isolated Acoustic Datasets.
@@ -19,6 +26,9 @@ import java.util.zip.ZipOutputStream
  *   - audio_dataset/ukulele/ (Ukulele G-C-E-A samples, manifest.json, calibrated_profile.json)
  *   - audio_dataset/guitar/ (Steel-string Acoustic Guitar E-A-D-G-B-E samples, manifest.json, calibrated_profile.json)
  *   - audio_dataset/vocal/ (Hindustani Vocal samples, manifest.json, calibrated_profile.json)
+ *   - session_recordings/ (Automatic last-session practice WAV + telemetry JSON)
+ *   - backing_cache/ (On-demand Level 5-9 & local BYO audio packs, strictly isolated from datasets)
+ *   - learning_feedback/ (Per-session user ratings & written feedback log, strictly isolated)
  */
 class AppDataStore(
     private val baseDir: File,
@@ -49,6 +59,13 @@ class AppDataStore(
     val sessionRecordingsDir = File(baseDir, "session_recordings")
     val sessionIndexFile = File(sessionRecordingsDir, "index.json")
 
+    // Dedicated on-demand & BYO audio backing cache (strictly isolated from Piano/Ukulele/Guitar/Vocal datasets)
+    val backingCacheDir = File(baseDir, "backing_cache")
+
+    // Dedicated per-session learning feedback store (strictly isolated from acoustic datasets & backing_cache)
+    val feedbackDir = File(baseDir, "learning_feedback")
+    val feedbackLogFile = File(feedbackDir, "feedback_log.json")
+
     private val lock = Any()
 
     init {
@@ -58,8 +75,14 @@ class AppDataStore(
         guitarSamplesDir.mkdirs()
         vocalSamplesDir.mkdirs()
         sessionRecordingsDir.mkdirs()
+        backingCacheDir.mkdirs()
+        feedbackDir.mkdirs()
         seedBundledSongs()
     }
+
+    fun openBundledAsset(relPath: String): InputStream? = assetReader(relPath)
+
+    fun listBundledAssets(relDir: String): List<String> = assetLister(relDir)
 
     private fun seedBundledSongs() {
         val bundled = assetLister("songs_data")
@@ -483,5 +506,750 @@ class AppDataStore(
             }
         }
         return JSONObject().put("recordings", JSONArray()).put("updated_at", JSONObject.NULL)
+    }
+
+    private fun isSafeBackingPackId(raw: String?): Boolean {
+        if (raw.isNullOrEmpty()) return false
+        if (raw == "." || raw == ".." || raw.startsWith(".")) return false
+        if (raw.contains('/') || raw.contains('\\') || raw.contains('\u0000') || raw.contains("..")) return false
+        return PACK_ID_REGEX.matches(raw)
+    }
+
+    fun getBackingPackDir(packId: String, create: Boolean = false): File? {
+        if (!isSafeBackingPackId(packId)) return null
+        val rootCanon = try {
+            backingCacheDir.canonicalPath
+        } catch (_: Exception) {
+            return null
+        }
+        val dir = File(backingCacheDir, packId)
+        val dirCanon = try {
+            dir.canonicalPath
+        } catch (_: Exception) {
+            return null
+        }
+        if (dirCanon == rootCanon || !dirCanon.startsWith(rootCanon + File.separator)) return null
+        if (create) dir.mkdirs()
+        return dir
+    }
+
+    fun resolveBackingPackFile(relPath: String): File? {
+        if (relPath.isEmpty() || relPath.startsWith("/") || relPath.contains('\\') || relPath.contains('\u0000')) {
+            return null
+        }
+        val cleanRel = relPath.trimEnd('/')
+        val segments = cleanRel.split('/')
+        if (segments.size < 2) return null
+        if (!isSafeBackingPackId(segments[0])) return null
+        for (seg in segments) {
+            if (seg.isEmpty() || seg == "." || seg == ".." || seg.contains("..")) return null
+        }
+        val rootCanon = try {
+            backingCacheDir.canonicalPath
+        } catch (_: Exception) {
+            return null
+        }
+        val candidate = File(backingCacheDir, cleanRel)
+        val candidateCanon = try {
+            candidate.canonicalPath
+        } catch (_: Exception) {
+            return null
+        }
+        if (candidateCanon == rootCanon || !candidateCanon.startsWith(rootCanon + File.separator)) {
+            return null
+        }
+        return if (candidate.exists() && candidate.isFile) candidate else null
+    }
+
+    fun saveBackingPackFile(packId: String, relFilePath: String, bytes: ByteArray): File = synchronized(lock) {
+        val packDir = getBackingPackDir(packId, create = true)
+            ?: throw IllegalArgumentException("Invalid backing pack ID: $packId")
+        if (relFilePath.isEmpty() || relFilePath.startsWith("/") || relFilePath.contains('\\') || relFilePath.contains('\u0000')) {
+            throw IllegalArgumentException("Invalid backing pack file path: $relFilePath")
+        }
+        val segments = relFilePath.trimEnd('/').split('/')
+        for (seg in segments) {
+            if (seg.isEmpty() || seg == "." || seg == ".." || seg.contains("..")) {
+                throw IllegalArgumentException("Invalid backing pack path segment: $seg")
+            }
+        }
+        val packCanon = packDir.canonicalPath
+        val target = File(packDir, segments.joinToString(File.separator))
+        val targetCanon = target.canonicalPath
+        if (targetCanon == packCanon || !targetCanon.startsWith(packCanon + File.separator)) {
+            throw IllegalArgumentException("Path escapes backing pack directory")
+        }
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(target)) {
+            target.writeBytes(bytes)
+            tmp.delete()
+        }
+        target
+    }
+
+    private fun measureBundledAssetSize(relPath: String): Long {
+        val stream = assetReader(relPath) ?: return -1L
+        return stream.use { input ->
+            if (input is FileInputStream) {
+                try {
+                    return@use input.channel.size()
+                } catch (_: Exception) {
+                    // Fall through to streamed count
+                }
+            }
+            val buf = ByteArray(ASSET_MEASURE_BUFFER_BYTES)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n.toLong()
+            }
+            total
+        }
+    }
+
+    private fun collectPackFiles(currentDir: File, out: MutableList<File>) {
+        val children = currentDir.listFiles()?.sortedBy { it.name }.orEmpty()
+        for (child in children) {
+            if (child.name.startsWith(".")) continue
+            if (child.isDirectory) {
+                collectPackFiles(child, out)
+            } else if (child.isFile && !child.name.endsWith(".tmp")) {
+                out.add(child)
+            }
+        }
+    }
+
+    fun listBackingPacks(): JSONObject = synchronized(lock) {
+        val demosArr = JSONArray()
+        for (fname in assetLister("audio_backing/demos").sorted()) {
+            if (fname.startsWith(".") || fname.endsWith(".tmp")) continue
+            val lower = fname.lowercase()
+            if (DEMO_AUDIO_EXTS.none { lower.endsWith(it) }) continue
+            val sizeBytes = measureBundledAssetSize("audio_backing/demos/$fname")
+            if (sizeBytes < 0L) continue
+            demosArr.put(
+                JSONObject()
+                    .put("filename", fname)
+                    .put("url", "/audio_backing/demos/$fname")
+                    .put("mimeType", LocalAppServer.guessMimeType(fname))
+                    .put("sizeBytes", sizeBytes)
+            )
+        }
+
+        val l1L2Arr = JSONArray()
+        val curriculumTracksArr = JSONArray()
+        for (batchName in CURRICULUM_BACKING_BATCHES) {
+            for (fname in assetLister("audio_backing/$batchName").sorted()) {
+                if (fname.startsWith(".") || fname.endsWith(".tmp")) continue
+                val lower = fname.lowercase()
+                if (DEMO_AUDIO_EXTS.none { lower.endsWith(it) }) continue
+                val sizeBytes = measureBundledAssetSize("audio_backing/$batchName/$fname")
+                if (sizeBytes < 0L) continue
+                val url = "/audio_backing/$batchName/$fname"
+                val mime = LocalAppServer.guessMimeType(fname)
+                if (batchName == "l1_l2") {
+                    l1L2Arr.put(
+                        JSONObject()
+                            .put("filename", fname)
+                            .put("url", url)
+                            .put("mimeType", mime)
+                            .put("sizeBytes", sizeBytes)
+                    )
+                }
+                curriculumTracksArr.put(
+                    JSONObject()
+                        .put("batch", batchName)
+                        .put("filename", fname)
+                        .put("url", url)
+                        .put("mimeType", mime)
+                        .put("sizeBytes", sizeBytes)
+                )
+            }
+        }
+
+        val soundfontsArr = JSONArray()
+        for (fname in assetLister("assets/soundfonts").sorted()) {
+            if (fname.startsWith(".")) continue
+            val lower = fname.lowercase()
+            if (SOUNDFONT_EXTS.none { lower.endsWith(it) }) continue
+            val sizeBytes = measureBundledAssetSize("assets/soundfonts/$fname")
+            if (sizeBytes < 0L) continue
+            soundfontsArr.put(
+                JSONObject()
+                    .put("filename", fname)
+                    .put("url", "/assets/soundfonts/$fname")
+                    .put("mimeType", LocalAppServer.guessMimeType(fname))
+                    .put("sizeBytes", sizeBytes)
+            )
+        }
+
+        val packsArr = JSONArray()
+        val packDirs = backingCacheDir.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        for (packDir in packDirs) {
+            val packId = packDir.name
+            var manifestData: JSONObject? = null
+            for (mName in listOf("pack.json", "manifest.json")) {
+                val mFile = File(packDir, mName)
+                if (mFile.exists() && mFile.isFile) {
+                    try {
+                        manifestData = JSONObject(mFile.readText(Charsets.UTF_8))
+                        break
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
+            val packFiles = mutableListOf<File>()
+            collectPackFiles(packDir, packFiles)
+            val filesArr = JSONArray()
+            var totalBytes = 0L
+            for (file in packFiles) {
+                val relFile = file.relativeTo(packDir).invariantSeparatorsPath
+                val fSize = file.length()
+                totalBytes += fSize
+                filesArr.put(
+                    JSONObject()
+                        .put("filename", relFile)
+                        .put("url", "/audio_packs/$packId/$relFile")
+                        .put("mimeType", LocalAppServer.guessMimeType(file.name))
+                        .put("sizeBytes", fSize)
+                )
+            }
+
+            val title = manifestData?.optString("title", "")?.takeIf { it.isNotEmpty() } ?: packId
+            val source = manifestData?.optString("source", "")?.takeIf { it.isNotEmpty() } ?: "local"
+            val packObj = JSONObject()
+                .put("id", packId)
+                .put("title", title)
+                .put("source", source)
+                .put("fileCount", filesArr.length())
+                .put("totalBytes", totalBytes)
+                .put("files", filesArr)
+            if (manifestData != null) {
+                packObj.put("manifest", manifestData)
+            }
+            packsArr.put(packObj)
+        }
+
+        JSONObject()
+            .put("demos", demosArr)
+            .put("total_demos", demosArr.length())
+            .put("l1_l2", l1L2Arr)
+            .put("total_l1_l2", l1L2Arr.length())
+            .put("curriculum_tracks", curriculumTracksArr)
+            .put("total_curriculum_tracks", curriculumTracksArr.length())
+            .put("soundfonts", soundfontsArr)
+            .put("packs", packsArr)
+            .put("total_packs", packsArr.length())
+            .put("packs_dir", backingCacheDir.absolutePath)
+    }
+
+    private data class FeedbackBucketStats(var count: Int = 0, var ratedCount: Int = 0, var sum: Int = 0)
+
+    private fun utcNowIsoMs(): String = ISO_UTC_MS_FORMATTER.format(Instant.now())
+
+    private fun roundTo(value: Double, decimals: Int): Double {
+        var factor = 1.0
+        repeat(decimals) { factor *= 10.0 }
+        return round(value * factor) / factor
+    }
+
+    private fun atomicWriteText(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.${Thread.currentThread().id}.tmp")
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        try {
+            tmp.writeBytes(bytes)
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+        } catch (e: Exception) {
+            try {
+                if (tmp.exists()) tmp.delete()
+            } catch (_: Exception) {
+            }
+            throw e
+        }
+    }
+
+    private fun optNullableString(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        return obj.opt(key) as? String
+    }
+
+    private fun sanitizeFeedbackId(raw: Any?): String? {
+        if (raw !is String) return null
+        val cleaned = raw.trim()
+            .replace(Regex("[^a-zA-Z0-9_-]+"), "_")
+            .trim('_')
+            .take(96)
+        return cleaned.ifEmpty { null }
+    }
+
+    private fun sanitizeShortText(raw: Any?, maxLen: Int): String? {
+        if (raw !is String) return null
+        val cleaned = raw
+            .replace("\u0000", "")
+            .replace("\r\n", " ")
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .trim()
+        if (cleaned.isEmpty()) return null
+        return cleaned.take(maxLen)
+    }
+
+    private fun sanitizeFeedbackTags(raw: Any?): JSONArray {
+        val out = JSONArray()
+        if (raw !is JSONArray) return out
+        val seen = LinkedHashSet<String>()
+        for (i in 0 until raw.length()) {
+            val item = raw.opt(i)
+            if (item !is String) continue
+            val cleaned = item
+                .replace("\u0000", "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(FEEDBACK_MAX_TAG_CHARS)
+            if (cleaned.isEmpty() || !seen.add(cleaned)) continue
+            out.put(cleaned)
+            if (out.length() >= FEEDBACK_MAX_TAGS) break
+        }
+        return out
+    }
+
+    private fun sanitizeLevelNumber(raw: Any?): Int? {
+        return when (raw) {
+            null, JSONObject.NULL, is Boolean -> null
+            is Int -> if (raw in 0..99) raw else null
+            is Long -> if (raw in 0L..99L) raw.toInt() else null
+            is String -> {
+                val s = raw.trim()
+                if (s.isNotEmpty() && s.all { it.isDigit() }) {
+                    val v = s.toIntOrNull()
+                    if (v != null && v in 0..99) v else null
+                } else {
+                    null
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun sanitizeSessionMetrics(raw: Any?): JSONObject {
+        val clean = JSONObject()
+        if (raw !is JSONObject) return clean
+
+        fun optFiniteDouble(obj: JSONObject, key: String): Double? {
+            if (!obj.has(key) || obj.isNull(key)) return null
+            val v = obj.opt(key)
+            if (v is Boolean || v !is Number) return null
+            val d = v.toDouble()
+            return if (d.isFinite()) d else null
+        }
+
+        optFiniteDouble(raw, "accuracy")?.let { clean.put("accuracy", roundTo(it, 2)) }
+        optFiniteDouble(raw, "tempoMultiplier")?.let { clean.put("tempoMultiplier", roundTo(it, 3)) }
+
+        if (raw.has("stars") && !raw.isNull("stars")) {
+            val sv = raw.opt("stars")
+            if (sv is Int) {
+                clean.put("stars", sv)
+            } else if (sv is Long) {
+                clean.put("stars", sv.toInt())
+            }
+        }
+
+        if (raw.has("practiceMode") && !raw.isNull("practiceMode")) {
+            sanitizeShortText(raw.opt("practiceMode"), 32)?.let { clean.put("practiceMode", it) }
+        }
+
+        for (bkey in listOf("playAlongEnabled", "backingEnabled", "vocalEnabled", "completed")) {
+            if (raw.has(bkey) && !raw.isNull(bkey)) {
+                val bv = raw.opt(bkey)
+                if (bv is Boolean) clean.put(bkey, bv)
+            }
+        }
+
+        val keys = raw.keys()
+        while (keys.hasNext() && clean.length() < 24) {
+            val k = keys.next()
+            if (clean.has(k)) continue
+            val safeK = k.trim().replace(Regex("[^a-zA-Z0-9_.-]+"), "_").take(48)
+            if (safeK.isEmpty() || clean.has(safeK)) continue
+            if (raw.isNull(k)) {
+                clean.put(safeK, JSONObject.NULL)
+                continue
+            }
+            when (val v = raw.opt(k)) {
+                is Boolean -> clean.put(safeK, v)
+                is Int -> clean.put(safeK, v)
+                is Long -> clean.put(safeK, v)
+                is Number -> {
+                    val d = v.toDouble()
+                    if (d.isFinite()) clean.put(safeK, roundTo(d, 4))
+                }
+                is String -> clean.put(safeK, v.replace("\u0000", "").trim().take(128))
+            }
+        }
+        return clean
+    }
+
+    private fun readFeedbackLog(): MutableList<JSONObject> {
+        val entries = mutableListOf<JSONObject>()
+        if (!feedbackLogFile.exists() || !feedbackLogFile.isFile) return entries
+        try {
+            val root = JSONObject(feedbackLogFile.readText(Charsets.UTF_8))
+            val arr = root.optJSONArray("entries") ?: return entries
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i)
+                if (obj != null) entries.add(obj)
+            }
+        } catch (_: Exception) {
+            // Fall back to empty log if unreadable or corrupt
+        }
+        return entries
+    }
+
+    private fun computeFeedbackSummary(entries: List<JSONObject>): JSONObject {
+        var ratedSum = 0
+        var ratedCount = 0
+        val instStats = LinkedHashMap<String, FeedbackBucketStats>()
+        val levelStats = LinkedHashMap<String, FeedbackBucketStats>()
+        val tagCounts = HashMap<String, Int>()
+
+        for (entry in entries) {
+            val validRating: Int? = if (entry.has("rating") && !entry.isNull("rating")) {
+                when (val r = entry.opt("rating")) {
+                    is Int -> if (r in 1..5) r else null
+                    is Long -> if (r in 1L..5L) r.toInt() else null
+                    else -> null
+                }
+            } else {
+                null
+            }
+            if (validRating != null) {
+                ratedSum += validRating
+                ratedCount += 1
+            }
+
+            val inst = optNullableString(entry, "instrument")?.ifEmpty { "piano" } ?: "piano"
+            val iBucket = instStats.getOrPut(inst) { FeedbackBucketStats() }
+            iBucket.count += 1
+            if (validRating != null) {
+                iBucket.ratedCount += 1
+                iBucket.sum += validRating
+            }
+
+            if (entry.has("levelNumber") && !entry.isNull("levelNumber")) {
+                val lvlInt = when (val lv = entry.opt("levelNumber")) {
+                    is Int -> lv
+                    is Long -> lv.toInt()
+                    else -> null
+                }
+                if (lvlInt != null) {
+                    val lBucket = levelStats.getOrPut(lvlInt.toString()) { FeedbackBucketStats() }
+                    lBucket.count += 1
+                    if (validRating != null) {
+                        lBucket.ratedCount += 1
+                        lBucket.sum += validRating
+                    }
+                }
+            }
+
+            val tagsArr = entry.optJSONArray("tags")
+            if (tagsArr != null) {
+                for (i in 0 until tagsArr.length()) {
+                    val t = (tagsArr.opt(i) as? String)?.trim()
+                    if (!t.isNullOrEmpty()) {
+                        tagCounts[t] = (tagCounts[t] ?: 0) + 1
+                    }
+                }
+            }
+        }
+
+        val byInstrument = JSONObject()
+        val orderedInsts = CANONICAL_INSTRUMENTS + instStats.keys.filter { it !in CANONICAL_INSTRUMENTS }.sorted()
+        for (inst in orderedInsts) {
+            val st = instStats[inst] ?: continue
+            val avg: Any = if (st.ratedCount > 0) roundTo(st.sum.toDouble() / st.ratedCount, 2) else JSONObject.NULL
+            byInstrument.put(
+                inst,
+                JSONObject()
+                    .put("count", st.count)
+                    .put("ratedCount", st.ratedCount)
+                    .put("avgRating", avg)
+            )
+        }
+
+        val byLevel = JSONObject()
+        for (lkey in levelStats.keys.sortedBy { it.toIntOrNull() ?: 9999 }) {
+            val st = levelStats[lkey] ?: continue
+            val avg: Any = if (st.ratedCount > 0) roundTo(st.sum.toDouble() / st.ratedCount, 2) else JSONObject.NULL
+            byLevel.put(
+                lkey,
+                JSONObject()
+                    .put("count", st.count)
+                    .put("ratedCount", st.ratedCount)
+                    .put("avgRating", avg)
+            )
+        }
+
+        val topTags = JSONObject()
+        val sortedTags = tagCounts.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key }
+        )
+        for ((tag, cnt) in sortedTags) {
+            topTags.put(tag, cnt)
+        }
+
+        val avgAll: Any = if (ratedCount > 0) roundTo(ratedSum.toDouble() / ratedCount, 2) else JSONObject.NULL
+        return JSONObject()
+            .put("averageRating", avgAll)
+            .put("ratedCount", ratedCount)
+            .put("byInstrument", byInstrument)
+            .put("byLevel", byLevel)
+            .put("topTags", topTags)
+    }
+
+    private fun filterFeedbackEntries(
+        entries: List<JSONObject>,
+        instrumentFilter: String? = null,
+        levelFilter: String? = null,
+        lessonIdFilter: String? = null,
+        partIdFilter: String? = null
+    ): List<JSONObject> {
+        val ordered = entries.sortedByDescending { optNullableString(it, "timestamp") ?: "" }
+
+        val instQ = instrumentFilter?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val lessonQ = lessonIdFilter?.trim()?.takeIf { it.isNotEmpty() }
+        val partQ = partIdFilter?.trim()?.takeIf { it.isNotEmpty() }
+
+        val levelTrimmed = levelFilter?.trim()
+        val levelInt: Int? = if (!levelTrimmed.isNullOrEmpty()) {
+            levelTrimmed.toIntOrNull() ?: return emptyList()
+        } else {
+            null
+        }
+
+        return ordered.filter { entry ->
+            if (instQ != null) {
+                val einst = (optNullableString(entry, "instrument") ?: "").trim().lowercase()
+                if (einst != instQ) return@filter false
+            }
+            if (levelInt != null) {
+                if (!entry.has("levelNumber") || entry.isNull("levelNumber")) return@filter false
+                val elvl = when (val rawLvl = entry.opt("levelNumber")) {
+                    is Int -> rawLvl
+                    is Long -> rawLvl.toInt()
+                    else -> null
+                }
+                if (elvl != levelInt) return@filter false
+            }
+            if (lessonQ != null) {
+                val elesson = (optNullableString(entry, "lessonId") ?: "").trim()
+                if (elesson != lessonQ) return@filter false
+            }
+            if (partQ != null) {
+                val epart = (optNullableString(entry, "partId") ?: "").trim()
+                if (epart != partQ) return@filter false
+            }
+            true
+        }
+    }
+
+    fun saveFeedback(payload: JSONObject): JSONObject = synchronized(lock) {
+        val rating: Int? = if (payload.has("rating") && !payload.isNull("rating")) {
+            val raw = payload.opt("rating")
+            val parsed = when (raw) {
+                is Int -> raw
+                is Long -> if (raw in 1L..5L) raw.toInt() else throw IllegalArgumentException("rating must be an integer between 1 and 5")
+                else -> throw IllegalArgumentException("rating must be an integer between 1 and 5")
+            }
+            if (parsed !in 1..5) {
+                throw IllegalArgumentException("rating must be an integer between 1 and 5")
+            }
+            parsed
+        } else {
+            null
+        }
+
+        val comment: String = if (!payload.has("comment") || payload.isNull("comment")) {
+            ""
+        } else {
+            val rawComment = payload.opt("comment")
+            if (rawComment !is String) {
+                throw IllegalArgumentException("comment must be a string")
+            }
+            rawComment
+                .replace("\u0000", "")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+                .trim()
+                .take(FEEDBACK_MAX_COMMENT_CHARS)
+        }
+
+        if (rating == null && comment.isEmpty()) {
+            throw IllegalArgumentException("Provide a rating (1-5) or a non-empty written comment")
+        }
+
+        val nowIso = utcNowIsoMs()
+        val clientId = sanitizeFeedbackId(payload.opt("id"))
+        val entryId = clientId ?: "fb_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(8)}"
+
+        val instrument = normalizeInstrument(optNullableString(payload, "instrument"))
+        val levelNum = if (payload.has("levelNumber")) {
+            sanitizeLevelNumber(payload.opt("levelNumber"))
+        } else {
+            sanitizeLevelNumber(payload.opt("level"))
+        }
+        val lessonId = sanitizeShortText(payload.opt("lessonId"), 128)
+        val lessonTitle = sanitizeShortText(payload.opt("lessonTitle"), 200)
+        val partId = sanitizeShortText(payload.opt("partId"), 128)
+        val partType = sanitizeShortText(payload.opt("partType"), 64)
+        val isInstrumental = (payload.opt("isInstrumental") as? Boolean) ?: false
+        val tags = sanitizeFeedbackTags(payload.opt("tags"))
+        val metrics = sanitizeSessionMetrics(payload.opt("sessionMetrics"))
+
+        val optPartTitle = sanitizeShortText(payload.opt("partTitle"), 200)
+        val optSongId = sanitizeShortText(payload.opt("songId"), 128)
+        val optSource = sanitizeShortText(payload.opt("source"), 64)
+
+        val entries = readFeedbackLog()
+        val existingIdx = entries.indexOfFirst { optNullableString(it, "id") == entryId }
+        val createdTs = if (existingIdx >= 0) {
+            optNullableString(entries[existingIdx], "timestamp")?.takeIf { it.isNotEmpty() } ?: nowIso
+        } else {
+            nowIso
+        }
+
+        val entry = JSONObject()
+            .put("id", entryId)
+            .put("timestamp", createdTs)
+            .put("updatedAt", nowIso)
+            .put("instrument", instrument)
+            .put("levelNumber", levelNum ?: JSONObject.NULL)
+            .put("lessonId", lessonId ?: JSONObject.NULL)
+            .put("lessonTitle", lessonTitle ?: JSONObject.NULL)
+            .put("partId", partId ?: JSONObject.NULL)
+            .put("partType", partType ?: JSONObject.NULL)
+            .put("isInstrumental", isInstrumental)
+            .put("rating", rating ?: JSONObject.NULL)
+            .put("tags", tags)
+            .put("comment", comment)
+            .put("sessionMetrics", metrics)
+
+        if (optPartTitle != null) entry.put("partTitle", optPartTitle)
+        if (optSongId != null) entry.put("songId", optSongId)
+        if (optSource != null) entry.put("source", optSource)
+
+        if (existingIdx >= 0) {
+            entries[existingIdx] = entry
+        } else {
+            entries.add(0, entry)
+        }
+
+        val sorted = entries.sortedByDescending { optNullableString(it, "timestamp") ?: "" }
+        val arrOut = JSONArray()
+        sorted.forEach { arrOut.put(it) }
+        val updatedLog = JSONObject()
+            .put("version", FEEDBACK_SCHEMA_VERSION)
+            .put("updatedAt", nowIso)
+            .put("entries", arrOut)
+
+        atomicWriteText(feedbackLogFile, updatedLog.toString(2))
+
+        JSONObject()
+            .put("ok", true)
+            .put("entry", entry)
+            .put("totalCount", sorted.size)
+    }
+
+    fun listFeedback(
+        instrumentFilter: String? = null,
+        levelFilter: String? = null,
+        lessonIdFilter: String? = null,
+        partIdFilter: String? = null
+    ): JSONObject = queryFeedback(
+        instrumentFilter = instrumentFilter,
+        levelFilter = levelFilter,
+        lessonIdFilter = lessonIdFilter,
+        partIdFilter = partIdFilter,
+        includeExportedAt = false
+    )
+
+    fun exportFeedback(
+        instrumentFilter: String? = null,
+        levelFilter: String? = null,
+        lessonIdFilter: String? = null,
+        partIdFilter: String? = null
+    ): JSONObject = queryFeedback(
+        instrumentFilter = instrumentFilter,
+        levelFilter = levelFilter,
+        lessonIdFilter = lessonIdFilter,
+        partIdFilter = partIdFilter,
+        includeExportedAt = true
+    )
+
+    private fun queryFeedback(
+        instrumentFilter: String?,
+        levelFilter: String?,
+        lessonIdFilter: String?,
+        partIdFilter: String?,
+        includeExportedAt: Boolean
+    ): JSONObject = synchronized(lock) {
+        val allEntries = readFeedbackLog()
+        val filtered = filterFeedbackEntries(
+            allEntries,
+            instrumentFilter = instrumentFilter,
+            levelFilter = levelFilter,
+            lessonIdFilter = lessonIdFilter,
+            partIdFilter = partIdFilter
+        )
+        val summary = computeFeedbackSummary(filtered)
+        val arr = JSONArray()
+        filtered.forEach { arr.put(it) }
+
+        val resp = JSONObject()
+            .put("ok", true)
+            .put("version", FEEDBACK_SCHEMA_VERSION)
+            .put("count", filtered.size)
+            .put("totalCount", allEntries.size)
+            .put("summary", summary)
+            .put("entries", arr)
+        if (includeExportedAt) {
+            resp.put("exportedAt", utcNowIsoMs())
+        }
+        resp
+    }
+
+    companion object {
+        private const val ASSET_MEASURE_BUFFER_BYTES = 64 * 1024
+        private const val FEEDBACK_SCHEMA_VERSION = 1
+        private const val FEEDBACK_MAX_COMMENT_CHARS = 4000
+        private const val FEEDBACK_MAX_TAGS = 12
+        private const val FEEDBACK_MAX_TAG_CHARS = 48
+        private val ISO_UTC_MS_FORMATTER: DateTimeFormatter =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC)
+        private val CANONICAL_INSTRUMENTS = listOf("piano", "ukulele", "guitar", "vocal")
+        private val CURRICULUM_BACKING_BATCHES = listOf("l1_l2", "l3_l4", "l5_l6", "l7_l8", "l9")
+        private val PACK_ID_REGEX = Regex("^[a-zA-Z0-9._-]+$")
+        private val DEMO_AUDIO_EXTS = listOf(".m4a", ".mp3", ".opus", ".ogg", ".webm", ".aac", ".wav")
+        private val SOUNDFONT_EXTS = listOf(".sf3", ".sf2")
     }
 }

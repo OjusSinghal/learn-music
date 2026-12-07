@@ -56,6 +56,7 @@ import {
     VOCAL_ACHIEVEMENT_DEFINITIONS,
     VOCAL_STORAGE_KEY
 } from "./gamification/progress.js";
+import { SessionFeedbackManager } from "./gamification/feedback.js";
 import {
     PIANO_CURRICULUM,
     getPartById,
@@ -88,6 +89,13 @@ import {
     getNextVocalPart,
     getAllVocalCurriculumParts
 } from "./vocal/curriculum.js";
+import {
+    getDemoSongsForInstrument,
+    getDemoLessonById,
+    getDemoPartById,
+    getNextDemoPart,
+    isDemoPartId
+} from "./curriculum/demo_songs.js";
 
 const ACTIVE_INSTRUMENT_STORAGE_KEY = "yousician_active_instrument";
 const VOCAL_SETTINGS_STORAGE_KEY = "yousician_vocal_settings_v1";
@@ -299,6 +307,12 @@ export class PianoApp {
         this.songsFilter = "all"; // "all" | "completed" | "in_progress"
         this.songsSearchQuery = "";
 
+        // Real-Song Demo audio route, vocal toggle, loading indicator & karaoke lyrics state
+        this._activeOutputRouteType = "speaker";
+        this._userVocalStemEnabled = true;
+        this._lastLyricKey = null;
+        this._isAudioLoading = false;
+
         // Isolated per-instrument Gamification & Progress Managers
         this.pianoProgress = new ProgressManager({
             curriculum: PIANO_CURRICULUM
@@ -325,6 +339,23 @@ export class PianoApp {
             instrument: "vocal"
         });
         this.progress = this.pianoProgress;
+
+        // Optional Per-Session Feedback Manager (POST /api/feedback + localStorage fallback)
+        this._sessionFeedbackModalOpen = false;
+        this._lastCompletedSummary = null;
+        this._resultsFeedbackState = { rating: null, tags: new Set(), entryId: null };
+        this._modalFeedbackState = { rating: null, tags: new Set(), entryId: null };
+        this.feedbackManager = new SessionFeedbackManager({
+            onChange: () => {
+                if (this.currentView === "learn") {
+                    this.renderLearnView();
+                }
+                if (this._sessionFeedbackModalOpen) {
+                    this._renderRecentFeedbackList();
+                }
+                this._updateFeedbackDockButtonUI();
+            }
+        });
 
         // Initialize selected levels per instrument from Continue Learning
         for (const [instKey, progMgr] of [
@@ -409,11 +440,16 @@ export class PianoApp {
             onHandChange: (hands) => this.updateHandToggleUI(hands),
             onSongComplete: (summary) => this.handleSongComplete(summary),
             onPlayStateChange: (isPlaying, currentTime) => this._handleSessionPlayState(isPlaying, currentTime),
+            onLoadingStateChange: (isLoading, label) => this.updatePlayLoadingUI(isLoading, label),
             onEvaluatorEvent: (evt) => this.sessionRecorder.recordEvaluatorEvent(evt),
+            onLyricChange: (lyricState) => this.updateStudioLyricsUI(lyricState),
+            onBackingStateChange: (backingState) => this.updateSpeakerSafePillUI(backingState),
             onSeek: (timeSec, opts) => {
                 if (typeof this.closeChordHelpPopover === "function") {
                     this.closeChordHelpPopover();
                 }
+                this._lastLyricKey = null;
+                this._syncLyricsForTime(timeSec);
                 if (opts && opts.isRestart) {
                     this._prepareSessionRecorder();
                 } else {
@@ -602,12 +638,21 @@ export class PianoApp {
             studioCurriculumBar: document.getElementById("studioCurriculumBar"),
             btnBackToLearn: document.getElementById("btnBackToLearn"),
             studioContextLabel: document.getElementById("studioContextLabel"),
+            studioDemoPartSwitcher: document.getElementById("studioDemoPartSwitcher"),
             btnStudioNextPart: document.getElementById("btnStudioNextPart"),
             btnStudioFreeMode: document.getElementById("btnStudioFreeMode"),
             studioSongSelectWrap: document.getElementById("studioSongSelectWrap"),
             studioStrumPatternPill: document.getElementById("studioStrumPatternPill"),
             studioStrumPatternName: document.getElementById("studioStrumPatternName"),
             studioStrumPatternNotation: document.getElementById("studioStrumPatternNotation"),
+            studioSpeakerSafePill: document.getElementById("studioSpeakerSafePill"),
+            studioSpeakerSafeText: document.getElementById("studioSpeakerSafeText"),
+            btnStudioVocalToggle: document.getElementById("btnStudioVocalToggle"),
+            studioVocalToggleBadge: document.getElementById("studioVocalToggleBadge"),
+            studioLyricsBar: document.getElementById("studioLyricsBar"),
+            studioLyricsCurrent: document.getElementById("studioLyricsCurrent"),
+            studioLyricsTranslation: document.getElementById("studioLyricsTranslation"),
+            studioLyricsNext: document.getElementById("studioLyricsNext"),
 
             // Header Gamification Pill
             headerGamificationPill: document.getElementById("headerGamificationPill"),
@@ -698,6 +743,7 @@ export class PianoApp {
             audioSyncDot: document.getElementById("audioSyncDot"),
             audioSyncBadge: document.getElementById("audioSyncBadge"),
             audioSyncModal: document.getElementById("audioSyncModal"),
+            btnOpenFeedback: document.getElementById("btnOpenFeedback"),
             btnPlayAlongToggle: document.getElementById("btnPlayAlongToggle"),
             playAlongBadge: document.getElementById("playAlongBadge"),
             btnBackingToggle: document.getElementById("btnBackingToggle"),
@@ -727,9 +773,28 @@ export class PianoApp {
             compRankXpText: document.getElementById("compRankXpText"),
             compRankBarFill: document.getElementById("compRankBarFill"),
             compRecordingNote: document.getElementById("compRecordingNote"),
+            resultsFeedbackCard: document.getElementById("resultsFeedbackCard"),
+            resultsFeedbackStatus: document.getElementById("resultsFeedbackStatus"),
+            resultsFeedbackStars: document.getElementById("resultsFeedbackStars"),
+            resultsFeedbackTags: document.getElementById("resultsFeedbackTags"),
+            resultsFeedbackComment: document.getElementById("resultsFeedbackComment"),
+            btnSaveResultsFeedback: document.getElementById("btnSaveResultsFeedback"),
             btnCompBack: document.getElementById("btnCompBack"),
             btnCompReplay: document.getElementById("btnCompReplay"),
             btnCompNextPart: document.getElementById("btnCompNextPart"),
+
+            // Anytime Mid-Session Feedback Modal Elements
+            sessionFeedbackModal: document.getElementById("sessionFeedbackModal"),
+            btnCloseSessionFeedback: document.getElementById("btnCloseSessionFeedback"),
+            feedbackModalContext: document.getElementById("feedbackModalContext"),
+            modalFeedbackStars: document.getElementById("modalFeedbackStars"),
+            modalFeedbackTags: document.getElementById("modalFeedbackTags"),
+            modalFeedbackComment: document.getElementById("modalFeedbackComment"),
+            modalFeedbackStatus: document.getElementById("modalFeedbackStatus"),
+            btnSaveModalFeedback: document.getElementById("btnSaveModalFeedback"),
+            feedbackRecentSummary: document.getElementById("feedbackRecentSummary"),
+            feedbackRecentList: document.getElementById("feedbackRecentList"),
+            btnExportFeedbackJson: document.getElementById("btnExportFeedbackJson"),
 
             // Import Modal & Tuner Elements
             btnOpenImport: document.getElementById("btnOpenImport"),
@@ -839,6 +904,7 @@ export class PianoApp {
         this.bindChordHelpEvents();
         this.bindFingerLegendEvents();
         this.bindNavigationAndCatalogEvents();
+        this.bindSessionFeedbackEvents();
         this.bindKeyboardShortcuts();
         this.bindImportModalEvents();
 
@@ -859,7 +925,11 @@ export class PianoApp {
         this.switchView("home");
         this.refreshAllGamificationUI();
         this._updateAudioSyncDockUI();
+        this._updateFeedbackDockButtonUI();
         this._checkInitialAudioRoute();
+
+        // Hydrate server-persisted session feedback asynchronously (non-blocking)
+        this.feedbackManager?.loadFeedback().catch(() => {});
 
         // Fetch server-persisted songs from songs_data/ and deduplicate cleanly
         await this.loadServerSongs();
@@ -938,8 +1008,9 @@ export class PianoApp {
         if (this.mic && this.pianoSynth.ctx && typeof this.mic.setAudioContext === "function") {
             this.mic.setAudioContext(this.pianoSynth.ctx);
         }
-        if (this.game && this.game.isPlaying) {
+        if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
             this.game.pause();
+            this.updatePlayLoadingUI(false);
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
         }
         if (this.guitarTuner && this.guitarTuner.isOpen) {
@@ -953,6 +1024,7 @@ export class PianoApp {
         }
         this.closeChordHelpPopover();
         this.closeFingerLegendPopover();
+        this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         this.closeModal();
         this.clearToasts();
@@ -968,8 +1040,9 @@ export class PianoApp {
         if (this.mic && this.pianoSynth.ctx && typeof this.mic.setAudioContext === "function") {
             this.mic.setAudioContext(this.pianoSynth.ctx);
         }
-        if (this.game && this.game.isPlaying) {
+        if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
             this.game.pause();
+            this.updatePlayLoadingUI(false);
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
         }
         if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
@@ -983,6 +1056,7 @@ export class PianoApp {
         }
         this.closeChordHelpPopover();
         this.closeFingerLegendPopover();
+        this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         this.closeModal();
         this.clearToasts();
@@ -995,8 +1069,9 @@ export class PianoApp {
         if (this.mic && this.pianoSynth.ctx && typeof this.mic.setAudioContext === "function") {
             this.mic.setAudioContext(this.pianoSynth.ctx);
         }
-        if (this.game && this.game.isPlaying) {
+        if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
             this.game.pause();
+            this.updatePlayLoadingUI(false);
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
         }
         if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
@@ -1010,6 +1085,7 @@ export class PianoApp {
         }
         this.closeChordHelpPopover();
         this.closeFingerLegendPopover();
+        this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         this.closeModal();
         this.clearToasts();
@@ -1156,6 +1232,30 @@ export class PianoApp {
         const change = this.latencyStore.handleRouteChange(routeInputForStore);
         const activeProfile = change?.profile || this.latencyStore.getActiveProfile();
 
+        // Derive normalized output route type ("bluetooth" | "headphones" | "speaker") for Speaker-Safe vocal ducking
+        let normalizedRouteType = "speaker";
+        const androidOutType = String(androidRoute?.outputType || "").toLowerCase();
+        if (change?.isBluetooth || androidRoute?.isBluetoothOutput || androidOutType.includes("bluetooth")) {
+            normalizedRouteType = "bluetooth";
+        } else if (androidOutType.includes("headphone") || androidOutType.includes("headset") || androidOutType.includes("usb")) {
+            normalizedRouteType = "headphones";
+        } else if (Array.isArray(routeInputForStore)) {
+            const hasHeadphoneOutput = routeInputForStore.some((d) => {
+                const lbl = String(d?.label || "").toLowerCase();
+                return /headphone|headset|earbud|airpod|buds|earphone|usb audio/.test(lbl);
+            });
+            if (hasHeadphoneOutput) {
+                normalizedRouteType = "headphones";
+            }
+        }
+        this._activeOutputRouteType = normalizedRouteType;
+        if (this.game && typeof this.game.setOutputRouteType === "function") {
+            this.game.setOutputRouteType(normalizedRouteType);
+        }
+        if (typeof this.updateSpeakerSafePillUI === "function") {
+            this.updateSpeakerSafePillUI();
+        }
+
         if (this.game && typeof this.game.setLatencyCalibration === "function" && activeProfile) {
             this.game.setLatencyCalibration(activeProfile);
         }
@@ -1222,6 +1322,10 @@ export class PianoApp {
             this.trainer.close();
             return true;
         }
+        if (this._sessionFeedbackModalOpen) {
+            this.closeSessionFeedbackModal();
+            return true;
+        }
         if (this.dom.completionModal && this.dom.completionModal.style.display !== "none") {
             this.closeCompletionModal();
             return true;
@@ -1240,6 +1344,7 @@ export class PianoApp {
     handleAppPause() {
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.closeSessionFeedbackModal();
         if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
             this.ukuleleTuner.close();
         }
@@ -1249,8 +1354,9 @@ export class PianoApp {
         if (this.audioSyncModal && typeof this.audioSyncModal.handleAppPause === "function") {
             this.audioSyncModal.handleAppPause();
         }
-        if (this.game && this.game.isPlaying) {
+        if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
             this.game.pause();
+            this.updatePlayLoadingUI(false);
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
         }
         if (this.trainer && this.trainer.isRecording) {
@@ -1314,6 +1420,9 @@ export class PianoApp {
 
     getActivePartById(partId) {
         const idStr = String(partId || "");
+        if (isDemoPartId(idStr)) {
+            return getDemoPartById(idStr);
+        }
         if (idStr.startsWith("voc_") || (!idStr.startsWith("uku_") && !idStr.startsWith("gtr_") && this.activeInstrument === "vocal")) {
             return getVocalPartById(partId);
         }
@@ -1328,6 +1437,9 @@ export class PianoApp {
 
     getActiveNextPart(partId) {
         const idStr = String(partId || "");
+        if (isDemoPartId(idStr)) {
+            return getNextDemoPart(idStr);
+        }
         if (idStr.startsWith("voc_") || (!idStr.startsWith("uku_") && !idStr.startsWith("gtr_") && this.activeInstrument === "vocal")) {
             return getNextVocalPart(partId);
         }
@@ -1831,8 +1943,9 @@ export class PianoApp {
         // Pause playback & clear transient overlays cleanly
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
-        if (this.game && this.game.isPlaying) {
+        if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
             this.game.pause();
+            this.updatePlayLoadingUI(false);
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
         }
         if (this.sessionRecorder) {
@@ -1845,6 +1958,7 @@ export class PianoApp {
             this.guitarTuner.close();
         }
         this.closeCompletionModal();
+        this.closeSessionFeedbackModal();
         if (!initial) {
             this.clearToasts();
         }
@@ -2002,6 +2116,14 @@ export class PianoApp {
             }
 
             this.refreshAllGamificationUI();
+            this._updateFeedbackDockButtonUI();
+            if (typeof this.updateStudioLyricsUI === "function") {
+                this._lastLyricKey = null;
+                this._syncLyricsForTime(this.game?.currentTime || 0);
+            }
+            if (typeof this.updateSpeakerSafePillUI === "function") {
+                this.updateSpeakerSafePillUI();
+            }
             if (this.currentView === "studio") {
                 this.updateStudioCurriculumBar();
                 this._handleStudioResize();
@@ -2143,6 +2265,17 @@ export class PianoApp {
     _resolvePartEntry(partId) {
         if (!partId) return null;
         const idStr = String(partId);
+        if (isDemoPartId(idStr)) {
+            const demoFound = getDemoPartById(idStr);
+            if (!demoFound || !demoFound.part) return null;
+            return {
+                isDemo: true,
+                levelObj: demoFound.level,
+                levelNum: demoFound.lesson?.level || demoFound.part.level || 1,
+                lesson: demoFound.lesson,
+                part: demoFound.part
+            };
+        }
         const isVocal = idStr.startsWith("voc_") || (!idStr.startsWith("uku_") && !idStr.startsWith("gtr_") && this.activeInstrument === "vocal");
         const isGuitar = !isVocal && (idStr.startsWith("gtr_") || (!idStr.startsWith("uku_") && this.activeInstrument === "guitar"));
         const isUku = !isVocal && !isGuitar && (idStr.startsWith("uku_") || this.activeInstrument === "ukulele");
@@ -2177,17 +2310,24 @@ export class PianoApp {
 
     startCurriculumPart(partId) {
         const idStr = String(partId || "");
-        const isVocalPart = idStr.startsWith("voc_");
-        const isGuitarPart = idStr.startsWith("gtr_");
-        const isUkuPart = idStr.startsWith("uku_");
-        if (isVocalPart && this.activeInstrument !== "vocal") {
-            this.setInstrument("vocal", { skipToast: true });
-        } else if (isGuitarPart && this.activeInstrument !== "guitar") {
-            this.setInstrument("guitar", { skipToast: true });
-        } else if (isUkuPart && this.activeInstrument !== "ukulele") {
-            this.setInstrument("ukulele", { skipToast: true });
-        } else if (!isVocalPart && !isGuitarPart && !isUkuPart && this.activeInstrument !== "piano") {
-            this.setInstrument("piano", { skipToast: true });
+        const demoEntry = isDemoPartId(idStr) ? getDemoPartById(idStr) : null;
+        if (demoEntry && demoEntry.instrument) {
+            if (this.activeInstrument !== demoEntry.instrument) {
+                this.setInstrument(demoEntry.instrument, { skipToast: true });
+            }
+        } else {
+            const isVocalPart = idStr.startsWith("voc_");
+            const isGuitarPart = idStr.startsWith("gtr_");
+            const isUkuPart = idStr.startsWith("uku_");
+            if (isVocalPart && this.activeInstrument !== "vocal") {
+                this.setInstrument("vocal", { skipToast: true });
+            } else if (isGuitarPart && this.activeInstrument !== "guitar") {
+                this.setInstrument("guitar", { skipToast: true });
+            } else if (isUkuPart && this.activeInstrument !== "ukulele") {
+                this.setInstrument("ukulele", { skipToast: true });
+            } else if (!isVocalPart && !isGuitarPart && !isUkuPart && this.activeInstrument !== "piano") {
+                this.setInstrument("piano", { skipToast: true });
+            }
         }
 
         const entry = this._resolvePartEntry(partId);
@@ -2198,15 +2338,19 @@ export class PianoApp {
 
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.closeSessionFeedbackModal();
         this.closeCompletionModal();
-        if (this.game.isPlaying) {
+        if (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading) {
             this.game.pause();
+            this.updatePlayLoadingUI(false);
         }
 
         this.activeCurriculumPartId = entry.part.id;
-        this.selectedLevelNumber = entry.levelNum;
-        this.selectedLevelByInstrument[this.activeInstrument] = entry.levelNum;
-        this.getActiveProgress().setLastPlayedPart(entry.part.id);
+        if (!entry.isDemo) {
+            this.selectedLevelNumber = entry.levelNum;
+            this.selectedLevelByInstrument[this.activeInstrument] = entry.levelNum;
+            this.getActiveProgress().setLastPlayedPart(entry.part.id);
+        }
 
         let partSong = entry.part.song;
         if (partSong.instrument === "vocal") {
@@ -2220,20 +2364,34 @@ export class PianoApp {
         }
 
         const targetHands = entry.part.targetHands || { left: true, right: true };
-        this.game.setTempoMultiplier(1.0);
+        const rawDefaultMult = Number(entry.part.defaultTempoMultiplier ?? partSong.defaultTempoMultiplier ?? 1.0);
+        const defaultMult = Number.isFinite(rawDefaultMult) && rawDefaultMult > 0
+            ? Math.max(0.5, Math.min(1.5, rawDefaultMult))
+            : 1.0;
+
+        this.game.setTempoMultiplier(defaultMult);
         this.game.loadSong(partSong, { activeHands: targetHands });
+        if (this.game && typeof this.game.setOutputRouteType === "function") {
+            this.game.setOutputRouteType(this._activeOutputRouteType || "speaker");
+        }
         this._prepareSessionRecorder();
         this.updateHandToggleUI(this.game.getActiveHands());
 
         if (this.dom.tempoSlider) {
-            this.dom.tempoSlider.value = Math.round(partSong.bpm || 100);
+            this.dom.tempoSlider.value = Math.round(this.game.getCurrentBpm() || (partSong.bpm || 100));
         }
         if (this.dom.presetPills) {
             this.dom.presetPills.forEach((p) => {
-                p.classList.toggle("active", p.dataset.mult === "1.0");
+                const pMult = parseFloat(p.dataset.mult);
+                p.classList.toggle("active", Math.abs(pMult - defaultMult) < 0.01);
             });
         }
         this.updateTempoUI();
+        this._lastLyricKey = null;
+        this._syncLyricsForTime(this.game.currentTime);
+        this.updateSpeakerSafePillUI();
+        this._updateFeedbackDockButtonUI();
+        this.updatePlayLoadingUI(false);
         if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
 
         this.refreshHeaderGamification();
@@ -2245,9 +2403,11 @@ export class PianoApp {
         this.clearToasts();
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.closeSessionFeedbackModal();
         this.closeCompletionModal();
-        if (this.game.isPlaying) {
+        if (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading) {
             this.game.pause();
+            this.updatePlayLoadingUI(false);
         }
 
         this.activeCurriculumPartId = null;
@@ -2284,22 +2444,79 @@ export class PianoApp {
         }
 
         if (!inCurriculumMode) {
+            if (this.dom.studioDemoPartSwitcher) {
+                this.dom.studioDemoPartSwitcher.style.display = "none";
+            }
             if (typeof this.updateStudioStrumPatternIndicator === "function") {
                 this.updateStudioStrumPatternIndicator();
             }
             return;
         }
 
+        if (entry.isDemo) {
+            const lessonTitle = entry.lesson?.title || "Demo";
+            const isInstrumental = Boolean(
+                entry.lesson?.isInstrumental
+                || (!entry.part?.song?.backingConfig?.vocalStemUrl
+                    && (!Array.isArray(entry.part?.song?.lyrics) || entry.part.song.lyrics.length === 0))
+            );
+            const demoTypeTag = isInstrumental ? "Instrumental" : "Lyrical";
+            if (this.dom.studioContextLabel) {
+                this.dom.studioContextLabel.textContent = `Demo · ${lessonTitle} · Lv ${entry.levelNum}`;
+                this.dom.studioContextLabel.title = `${lessonTitle} (${demoTypeTag} · ${entry.lesson?.sourceBadge || "Famous Song Demo"}) — ${entry.part.title}`;
+            }
+            if (this.dom.studioDemoPartSwitcher) {
+                const demoParts = Array.isArray(entry.lesson?.parts) ? entry.lesson.parts : [];
+                this.dom.studioDemoPartSwitcher.innerHTML = demoParts.map((p) => {
+                    const isActive = p.id === entry.part.id;
+                    const shortTxt = p.shortLabel || `${p.partNumber}. ${p.partType === "solo" ? "Solo" : (p.partType === "chords" ? "Chords" : "Combined")}`;
+                    return `<button type="button" class="btn-studio-demo-part${isActive ? " active" : ""}" data-practice-demo-part="${escapeHtml(p.id)}" aria-pressed="${isActive ? "true" : "false"}" title="${escapeHtml(p.title)}">${escapeHtml(shortTxt)}</button>`;
+                }).join("");
+                this.dom.studioDemoPartSwitcher.style.display = "inline-flex";
+            }
+            const nextDemoEntry = getNextDemoPart(entry.part.id);
+            if (this.dom.btnStudioNextPart) {
+                this.dom.btnStudioNextPart.disabled = !nextDemoEntry;
+                this.dom.btnStudioNextPart.title = nextDemoEntry
+                    ? `Next: ${nextDemoEntry.part.title}`
+                    : "Final part of this Demo Song reached";
+            }
+            if (typeof this.updateStudioStrumPatternIndicator === "function") {
+                this.updateStudioStrumPatternIndicator();
+            }
+            return;
+        }
+
+        const isRealSongLesson = Boolean(entry.lesson?.isRealSong);
         const totalPartsInLesson = entry.lesson?.parts?.length || 3;
         const lessonOrder = entry.lesson?.order || 1;
         const cleanPartTitle = String(entry.part.title || "")
             .replace(/\s*\(Level\s+\d+[^)]*\)\s*$/i, "")
             .trim();
-        if (this.dom.studioContextLabel) {
-            this.dom.studioContextLabel.textContent = cleanPartTitle
-                ? `Lv ${entry.levelNum} · Lesson ${lessonOrder} · Part ${entry.part.partNumber}/${totalPartsInLesson} — ${cleanPartTitle}`
-                : `Lv ${entry.levelNum} · Lesson ${lessonOrder} · Part ${entry.part.partNumber}/${totalPartsInLesson}`;
-            this.dom.studioContextLabel.title = `${entry.lesson?.title || ""} — ${entry.part.title}`;
+
+        if (isRealSongLesson && this.dom.studioDemoPartSwitcher) {
+            const lessonParts = Array.isArray(entry.lesson?.parts) ? entry.lesson.parts : [];
+            if (this.dom.studioContextLabel) {
+                const songTitle = entry.lesson?.title || cleanPartTitle || `Lesson ${lessonOrder}`;
+                this.dom.studioContextLabel.textContent = `Lv ${entry.levelNum}.${lessonOrder} · ${songTitle}`;
+                this.dom.studioContextLabel.title = `Level ${entry.levelNum} · ${songTitle} — ${entry.part.title}`;
+            }
+            this.dom.studioDemoPartSwitcher.innerHTML = lessonParts.map((p) => {
+                const isActive = p.id === entry.part.id;
+                const shortTxt = p.shortLabel || `${p.partNumber}. ${p.partType === "solo" ? "Solo" : (p.partType === "chords" ? "Chords" : "Combined")}`;
+                return `<button type="button" class="btn-studio-demo-part${isActive ? " active" : ""}" data-practice-demo-part="${escapeHtml(p.id)}" aria-pressed="${isActive ? "true" : "false"}" title="${escapeHtml(p.title)}">${escapeHtml(shortTxt)}</button>`;
+            }).join("");
+            this.dom.studioDemoPartSwitcher.style.display = "inline-flex";
+        } else {
+            if (this.dom.studioDemoPartSwitcher) {
+                this.dom.studioDemoPartSwitcher.style.display = "none";
+            }
+            if (this.dom.studioContextLabel) {
+                this.dom.studioContextLabel.textContent = cleanPartTitle
+                    ? `Lv ${entry.levelNum} · Lesson ${lessonOrder} · Part ${entry.part.partNumber}/${totalPartsInLesson} — ${cleanPartTitle}`
+                    : `Lv ${entry.levelNum} · Lesson ${lessonOrder} · Part ${entry.part.partNumber}/${totalPartsInLesson}`;
+                this.dom.studioContextLabel.title = `${entry.lesson?.title || ""} — ${entry.part.title}`;
+            }
         }
 
         const partIdStr = String(entry.part.id || "");
@@ -2470,15 +2687,21 @@ export class PianoApp {
 
         const lvProg = activeProgress.getLevelProgress(activeLevelObj.level);
         if (this.dom.selectedLevelNumberBadge) {
-            this.dom.selectedLevelNumberBadge.textContent = lvProg.completed
-                ? `Level ${activeLevelObj.level} · Complete ✓`
-                : `Level ${activeLevelObj.level}`;
+            const isRealSongLevel = !isVocal && activeLevelObj.level <= 2;
+            const lvSuffix = lvProg.completed
+                ? " · Complete ✓"
+                : (isRealSongLevel ? " · Real-Song Curriculum" : "");
+            this.dom.selectedLevelNumberBadge.textContent = `Level ${activeLevelObj.level}${lvSuffix}`;
         }
         if (this.dom.selectedLevelTitle) {
             this.dom.selectedLevelTitle.textContent = activeLevelObj.title || `Level ${activeLevelObj.level}`;
         }
         if (this.dom.selectedLevelSubtitle) {
-            this.dom.selectedLevelSubtitle.textContent = activeLevelObj.subtitle || "";
+            const baseSub = activeLevelObj.subtitle || "";
+            const nextBatchNote = (!isVocal && activeLevelObj.level >= 3)
+                ? " · Levels 1–2 feature the new Real-Song Curriculum; Levels 3–9 upgrade in 2-level batches guided by your session feedback."
+                : "";
+            this.dom.selectedLevelSubtitle.textContent = `${baseSub}${nextBatchNote}`;
         }
         if (this.dom.selectedLevelTags) {
             const tags = Array.isArray(activeLevelObj.focusTags) ? activeLevelObj.focusTags : [];
@@ -2565,6 +2788,10 @@ export class PianoApp {
                 const accDisplay = pProg.bestAccuracy > 0
                     ? `${Math.round(pProg.bestAccuracy)}%`
                     : (pProg.completed ? "Done" : "—");
+                const latestPartFb = this.feedbackManager?.getLatestForPart(part.id);
+                const partRatingHtml = (latestPartFb && latestPartFb.rating)
+                    ? `<span class="part-rating-badge" title="Your saved session rating: ${latestPartFb.rating}/5">★ ${latestPartFb.rating}/5</span>`
+                    : "";
 
                 let patternChipHtml = "";
                 if (isFretted) {
@@ -2602,6 +2829,7 @@ export class PianoApp {
                             </div>
                         </div>
                         <div class="part-row-right">
+                            ${partRatingHtml}
                             ${renderStarsInlineHtml(pProg.stars)}
                             <span class="accuracy-tag${pProg.bestAccuracy >= 90 ? " high" : ""}">${accDisplay}</span>
                             <button
@@ -2612,6 +2840,47 @@ export class PianoApp {
                     </div>
                 `;
             }).join("");
+
+            const lessonPartIds = (lesson.parts || []).map((p) => p.id);
+            const latestLessonFb = this.feedbackManager?.getLatestForLesson(lesson.id, lessonPartIds);
+            const lessonRatingHtml = (latestLessonFb && latestLessonFb.rating)
+                ? `<span class="lesson-rating-pill" title="Your saved rating (${latestLessonFb.rating}/5)${latestLessonFb.comment ? `: ${escapeHtml(latestLessonFb.comment.slice(0, 80))}` : ""}">★ ${latestLessonFb.rating}/5</span>`
+                : "";
+
+            let realSongBadgesHtml = "";
+            if (!isVocal && lesson.isRealSong) {
+                const sampleSong = lesson.parts?.[0]?.song || {};
+                const isInst = Boolean(
+                    lesson.isInstrumental
+                    || (!sampleSong.backingConfig?.vocalStemUrl
+                        && (!Array.isArray(sampleSong.lyrics) || sampleSong.lyrics.length === 0))
+                );
+                const typeBadgeClass = isInst ? "badge-instrumental" : "badge-lyrical";
+                const langLabel = isInst
+                    ? "Instrumental"
+                    : (lesson.languageCode && lesson.languageCode !== "EN"
+                        ? `Lyrical · ${lesson.language || lesson.languageCode} + EN Sub`
+                        : `Lyrical · ${lesson.language || "English"}`);
+                const bpmVal = Math.round(sampleSong.bpm || 80);
+                const keySig = sampleSong.keySignature || "C";
+                const ts = Array.isArray(sampleSong.timeSignature) && sampleSong.timeSignature.length === 2
+                    ? `${sampleSong.timeSignature[0]}/${sampleSong.timeSignature[1]}`
+                    : `${sampleSong.beatsPerMeasure || 4}/4`;
+                const chordPill = lesson.chordSummary
+                    ? `<span class="demo-badge badge-chords">${escapeHtml(lesson.chordSummary)}</span>`
+                    : "";
+                const bleedPill = lesson.bleedBadge
+                    ? `<span class="demo-badge badge-bleed">${escapeHtml(lesson.bleedBadge)}</span>`
+                    : "";
+                realSongBadgesHtml = `
+                    <div class="lesson-realsong-badges">
+                        <span class="demo-badge ${typeBadgeClass}">${escapeHtml(langLabel)}</span>
+                        ${chordPill}
+                        <span class="demo-badge">Key ${escapeHtml(keySig)} · ${bpmVal} BPM · ${escapeHtml(ts)}</span>
+                        ${bleedPill}
+                    </div>
+                `;
+            }
 
             return `
                 <article class="lesson-card${lProg.completed ? " lesson-complete" : ""}${isCollapsed ? " collapsed" : ""}" data-lesson-card="${escapeHtml(lesson.id)}">
@@ -2624,9 +2893,11 @@ export class PianoApp {
                                     <span class="part-type-pill ${focusClass}">${escapeHtml(focusLabel)}</span>
                                 </div>
                                 <p class="lesson-desc">${escapeHtml(lesson.description || "")}</p>
+                                ${realSongBadgesHtml}
                             </div>
                         </div>
                         <div class="lesson-header-right">
+                            ${lessonRatingHtml}
                             <span class="lesson-status-pill${lProg.completed ? " complete" : ""}">${statusText}</span>
                             <span class="lesson-chevron" aria-hidden="true">▾</span>
                         </div>
@@ -2813,11 +3084,19 @@ export class PianoApp {
     }
 
     _handleSessionPlayState(isPlaying, currentTime) {
-        if (isPlaying && typeof this.closeChordHelpPopover === "function") {
-            this.closeChordHelpPopover();
-        }
-        if (isPlaying && typeof this.closeFingerLegendPopover === "function") {
-            this.closeFingerLegendPopover();
+        if (isPlaying) {
+            if (this._isAudioLoading) {
+                this.updatePlayLoadingUI(false);
+            }
+            if (this.dom?.playIcon) this.dom.playIcon.textContent = "⏸";
+            if (typeof this.closeChordHelpPopover === "function") {
+                this.closeChordHelpPopover();
+            }
+            if (typeof this.closeFingerLegendPopover === "function") {
+                this.closeFingerLegendPopover();
+            }
+        } else if (!this._isAudioLoading) {
+            if (this.dom?.playIcon) this.dom.playIcon.textContent = "▶";
         }
         if (!this.sessionRecorder) return;
         if (isPlaying) {
@@ -2906,10 +3185,16 @@ export class PianoApp {
             const entry = this._resolvePartEntry(this.activeCurriculumPartId);
             result = this.progress.recordPartCompletion(this.activeCurriculumPartId, summary);
             if (entry) {
-                const lessonOrd = entry.lesson?.order || 1;
-                eyebrowText = `Level ${entry.levelNum} · Lesson ${lessonOrd} · Part ${entry.part.partNumber} Complete`;
-                titleText = entry.part.title;
-                nextPartEntry = this.getActiveNextPart(entry.part.id);
+                if (entry.isDemo) {
+                    eyebrowText = `Real-Song Demo · ${entry.lesson?.title || ""} · Part ${entry.part.partNumber}/3 Complete`;
+                    titleText = entry.part.title;
+                    nextPartEntry = getNextDemoPart(entry.part.id);
+                } else {
+                    const lessonOrd = entry.lesson?.order || 1;
+                    eyebrowText = `Level ${entry.levelNum} · Lesson ${lessonOrd} · Part ${entry.part.partNumber} Complete`;
+                    titleText = entry.part.title;
+                    nextPartEntry = this.getActiveNextPart(entry.part.id);
+                }
             }
         } else {
             const songId = this.currentRawSongId || summary.song?.id || "custom_piece";
@@ -3005,6 +3290,13 @@ export class PianoApp {
             }
         }
 
+        this._lastCompletedSummary = {
+            summary,
+            result,
+            context: this._buildFeedbackContext(summary, result, true)
+        };
+        this._resetResultsFeedbackForm();
+
         this.clearToasts();
         this.dom.completionModal.style.display = "flex";
     }
@@ -3013,6 +3305,409 @@ export class PianoApp {
         if (this.dom && this.dom.completionModal) {
             this.dom.completionModal.style.display = "none";
         }
+    }
+
+    /* ======================================================================
+       Optional Per-Session Feedback UI (Results Card + Mid-Session Modal)
+       ====================================================================== */
+
+    _buildFeedbackContext(completedSummary = null, completionResult = null, isCompleted = false) {
+        const instrument = this.activeInstrument || "piano";
+        const song = completedSummary?.song || this.game?.song || null;
+        const entry = this.activeCurriculumPartId
+            ? this._resolvePartEntry(this.activeCurriculumPartId)
+            : null;
+
+        const backingState = (this.game && typeof this.game.getBackingAudioState === "function")
+            ? this.game.getBackingAudioState()
+            : null;
+        const hasVocalStem = Boolean(song?.backingConfig?.vocalStemUrl);
+        const hasLyrics = Array.isArray(song?.lyrics) && song.lyrics.length > 0;
+        const isInstrumental = entry?.lesson?.isInstrumental !== undefined
+            ? Boolean(entry.lesson.isInstrumental)
+            : (!hasVocalStem && !hasLyrics);
+
+        const sessionMetrics = {
+            tempoMultiplier: Math.round((this.game?.tempoMultiplier ?? 1.0) * 100) / 100,
+            practiceMode: this.game?.mode || "flow",
+            playAlongEnabled: Boolean(this.game?.referenceAudioEnabled),
+            backingEnabled: Boolean(this.game?.backingAudioEnabled),
+            vocalEnabled: Boolean(backingState?.vocalStemEnabled ?? this._userVocalStemEnabled),
+            completed: Boolean(isCompleted)
+        };
+        if (completedSummary && typeof completedSummary.accuracy === "number") {
+            sessionMetrics.accuracy = Math.round(completedSummary.accuracy * 10) / 10;
+        }
+        if (completionResult && typeof completionResult.earnedStars === "number") {
+            sessionMetrics.stars = completionResult.earnedStars;
+        }
+
+        if (entry && entry.part) {
+            return {
+                instrument,
+                levelNumber: entry.levelNum || entry.part.level || null,
+                lessonId: entry.lesson?.id || entry.part.lessonId || null,
+                lessonTitle: entry.lesson?.title || song?.title || "",
+                partId: entry.part.id,
+                partTitle: entry.part.title || "",
+                partType: entry.part.partType || "",
+                songId: song?.id || entry.part.song?.id || null,
+                isInstrumental,
+                sessionMetrics
+            };
+        }
+
+        return {
+            instrument,
+            levelNumber: null,
+            lessonId: null,
+            lessonTitle: song?.title || "Free Studio Practice",
+            partId: null,
+            partTitle: song?.title || "",
+            partType: "song",
+            songId: this.currentRawSongId || song?.id || null,
+            isInstrumental,
+            sessionMetrics
+        };
+    }
+
+    _formatFeedbackContextLabel(ctx) {
+        if (!ctx) return "Studio Practice";
+        const instLabel = ctx.instrument === "ukulele"
+            ? "Ukulele"
+            : (ctx.instrument === "guitar"
+                ? "Acoustic Guitar"
+                : (ctx.instrument === "vocal" ? "Hindustani Vocal" : "Piano"));
+        const bits = [instLabel];
+        if (ctx.levelNumber) bits.push(`Level ${ctx.levelNumber}`);
+        if (ctx.lessonTitle) bits.push(ctx.lessonTitle);
+        if (ctx.partTitle && ctx.partTitle !== ctx.lessonTitle) {
+            bits.push(ctx.partTitle);
+        } else if (ctx.partType && ctx.partType !== "song") {
+            bits.push(ctx.partType.charAt(0).toUpperCase() + ctx.partType.slice(1));
+        }
+        return bits.join(" · ");
+    }
+
+    _renderStarGroup(containerEl, selectedRating) {
+        if (!containerEl) return;
+        const val = Number(selectedRating) || 0;
+        const buttons = containerEl.querySelectorAll("[data-feedback-star]");
+        buttons.forEach((btn) => {
+            const starNum = Number(btn.dataset.feedbackStar) || 0;
+            const active = starNum > 0 && starNum <= val;
+            btn.classList.toggle("is-active", active);
+            btn.setAttribute("aria-checked", starNum === val ? "true" : "false");
+        });
+    }
+
+    _renderTagGroup(containerEl, selectedTagsSet) {
+        if (!containerEl) return;
+        const buttons = containerEl.querySelectorAll("[data-feedback-tag]");
+        buttons.forEach((btn) => {
+            const tag = btn.dataset.feedbackTag || "";
+            const selected = Boolean(selectedTagsSet && selectedTagsSet.has(tag));
+            btn.classList.toggle("is-selected", selected);
+            btn.setAttribute("aria-pressed", selected ? "true" : "false");
+        });
+    }
+
+    _resetResultsFeedbackForm() {
+        this._resultsFeedbackState = { rating: null, tags: new Set(), entryId: null };
+        this._renderStarGroup(this.dom?.resultsFeedbackStars, null);
+        this._renderTagGroup(this.dom?.resultsFeedbackTags, this._resultsFeedbackState.tags);
+        if (this.dom?.resultsFeedbackComment) {
+            this.dom.resultsFeedbackComment.value = "";
+        }
+        if (this.dom?.resultsFeedbackStatus) {
+            this.dom.resultsFeedbackStatus.textContent = "";
+            this.dom.resultsFeedbackStatus.classList.remove("is-saved", "is-hint");
+        }
+        if (this.dom?.btnSaveResultsFeedback) {
+            this.dom.btnSaveResultsFeedback.textContent = "Save Feedback";
+            this.dom.btnSaveResultsFeedback.classList.remove("is-saved");
+            this.dom.btnSaveResultsFeedback.disabled = false;
+        }
+    }
+
+    _markFeedbackDirty(surface) {
+        const isResults = surface === "results";
+        const state = isResults ? this._resultsFeedbackState : this._modalFeedbackState;
+        const statusEl = isResults ? this.dom?.resultsFeedbackStatus : this.dom?.modalFeedbackStatus;
+        const btnEl = isResults ? this.dom?.btnSaveResultsFeedback : this.dom?.btnSaveModalFeedback;
+        if (statusEl) {
+            statusEl.textContent = "";
+            statusEl.classList.remove("is-saved", "is-hint");
+        }
+        if (btnEl) {
+            btnEl.classList.remove("is-saved");
+            btnEl.textContent = state?.entryId ? "Update Feedback" : "Save Feedback";
+        }
+    }
+
+    async _submitFeedbackSurface(surface) {
+        if (!this.feedbackManager) return;
+        const isResults = surface === "results";
+        const state = isResults ? this._resultsFeedbackState : this._modalFeedbackState;
+        const commentEl = isResults ? this.dom?.resultsFeedbackComment : this.dom?.modalFeedbackComment;
+        const statusEl = isResults ? this.dom?.resultsFeedbackStatus : this.dom?.modalFeedbackStatus;
+        const btnEl = isResults ? this.dom?.btnSaveResultsFeedback : this.dom?.btnSaveModalFeedback;
+
+        const comment = (commentEl?.value || "").trim();
+        const rating = state?.rating || null;
+        if (!rating && !comment) {
+            if (statusEl) {
+                statusEl.textContent = "Pick a star (1–5) or write a note";
+                statusEl.classList.remove("is-saved");
+                statusEl.classList.add("is-hint");
+            }
+            return;
+        }
+
+        const baseCtx = (isResults && this._lastCompletedSummary?.context)
+            ? this._lastCompletedSummary.context
+            : this._buildFeedbackContext(null, null, false);
+
+        if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.textContent = "Saving...";
+        }
+
+        const res = await this.feedbackManager.submitFeedback({
+            ...baseCtx,
+            id: state.entryId || undefined,
+            source: isResults ? "completion_modal" : "mid_session_modal",
+            rating,
+            tags: Array.from(state.tags || []),
+            comment
+        });
+
+        if (btnEl) {
+            btnEl.disabled = false;
+        }
+
+        if (!res || !res.ok) {
+            if (statusEl) {
+                statusEl.textContent = res?.error || "Could not save feedback";
+                statusEl.classList.remove("is-saved");
+                statusEl.classList.add("is-hint");
+            }
+            if (btnEl) btnEl.textContent = "Save Feedback";
+            return;
+        }
+
+        state.entryId = res.entry?.id || state.entryId;
+        if (statusEl) {
+            statusEl.textContent = res.savedRemote ? "Saved ✓" : "Saved locally ✓";
+            statusEl.classList.remove("is-hint");
+            statusEl.classList.add("is-saved");
+        }
+        if (btnEl) {
+            btnEl.textContent = "Saved ✓";
+            btnEl.classList.add("is-saved");
+        }
+        if (this._sessionFeedbackModalOpen) {
+            this._renderRecentFeedbackList();
+        }
+        this._updateFeedbackDockButtonUI();
+    }
+
+    _updateFeedbackDockButtonUI() {
+        const btn = this.dom?.btnOpenFeedback;
+        if (!btn || !this.feedbackManager) return;
+        const latest = this.activeCurriculumPartId
+            ? this.feedbackManager.getLatestForPart(this.activeCurriculumPartId)
+            : null;
+        btn.classList.toggle("has-rated", Boolean(latest && latest.rating));
+        btn.title = (latest && latest.rating)
+            ? `Saved rating: ${latest.rating}/5 — click to add or update session feedback`
+            : "Rate this lesson or share optional session feedback";
+    }
+
+    openSessionFeedbackModal() {
+        if (!this.dom?.sessionFeedbackModal) return;
+        if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
+            this.game.pause();
+            this.updatePlayLoadingUI(false);
+            if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+        }
+        if (this.ukuleleTuner && this.ukuleleTuner.isOpen) this.ukuleleTuner.close();
+        if (this.guitarTuner && this.guitarTuner.isOpen) this.guitarTuner.close();
+        if (this.audioSyncModal && this.audioSyncModal.isOpen) this.audioSyncModal.close();
+        if (this.trainer && this.trainer.isOpen) this.trainer.close();
+        this.closeChordHelpPopover();
+        this.closeFingerLegendPopover();
+        this.closeModal();
+
+        const ctx = this._buildFeedbackContext(null, null, false);
+        this._modalFeedbackState = { rating: null, tags: new Set(), entryId: null };
+        this._renderStarGroup(this.dom.modalFeedbackStars, null);
+        this._renderTagGroup(this.dom.modalFeedbackTags, this._modalFeedbackState.tags);
+        if (this.dom.modalFeedbackComment) {
+            this.dom.modalFeedbackComment.value = "";
+        }
+        if (this.dom.modalFeedbackStatus) {
+            this.dom.modalFeedbackStatus.textContent = "";
+            this.dom.modalFeedbackStatus.classList.remove("is-saved", "is-hint");
+        }
+        if (this.dom.btnSaveModalFeedback) {
+            this.dom.btnSaveModalFeedback.textContent = "Save Feedback";
+            this.dom.btnSaveModalFeedback.classList.remove("is-saved");
+            this.dom.btnSaveModalFeedback.disabled = false;
+        }
+        if (this.dom.feedbackModalContext) {
+            this.dom.feedbackModalContext.textContent = this._formatFeedbackContextLabel(ctx);
+        }
+        if (this.dom.btnExportFeedbackJson && this.feedbackManager) {
+            this.dom.btnExportFeedbackJson.href = this.feedbackManager.getExportUrl();
+        }
+
+        this._sessionFeedbackModalOpen = true;
+        this.dom.sessionFeedbackModal.style.display = "flex";
+        this._renderRecentFeedbackList();
+        this.feedbackManager?.loadFeedback().then(() => {
+            if (this._sessionFeedbackModalOpen) {
+                this._renderRecentFeedbackList();
+            }
+        }).catch(() => {});
+    }
+
+    closeSessionFeedbackModal() {
+        this._sessionFeedbackModalOpen = false;
+        if (this.dom && this.dom.sessionFeedbackModal) {
+            this.dom.sessionFeedbackModal.style.display = "none";
+        }
+    }
+
+    _renderRecentFeedbackList() {
+        const listEl = this.dom?.feedbackRecentList;
+        const summaryEl = this.dom?.feedbackRecentSummary;
+        if (!listEl || !this.feedbackManager) return;
+
+        const entries = this.feedbackManager.getEntries({ limit: 8 });
+        const summary = this.feedbackManager.getSummary();
+
+        if (summaryEl) {
+            if (summary.totalCount === 0) {
+                summaryEl.textContent = "No entries yet";
+            } else {
+                const avgText = summary.averageRating !== null
+                    ? ` · Avg ★ ${summary.averageRating}/5`
+                    : "";
+                summaryEl.textContent = `${summary.totalCount} ${summary.totalCount === 1 ? "entry" : "entries"}${avgText}`;
+            }
+        }
+
+        if (entries.length === 0) {
+            listEl.innerHTML = `<div class="feedback-recent-empty">Your saved ratings and notes appear here and export cleanly as JSON.</div>`;
+            return;
+        }
+
+        listEl.innerHTML = entries.map((item) => {
+            const title = item.lessonTitle || item.partTitle || "Practice Session";
+            const inst = item.instrument ? item.instrument.charAt(0).toUpperCase() + item.instrument.slice(1) : "Piano";
+            const lvTag = item.levelNumber ? `Lv ${item.levelNumber}` : "Studio";
+            const partTag = item.partType ? ` · ${item.partType}` : "";
+            const starsHtml = item.rating
+                ? `<span class="feedback-recent-item-stars" aria-label="${item.rating} of 5 stars">${"★".repeat(item.rating)} ${item.rating}/5</span>`
+                : `<span class="feedback-recent-item-stars">Note</span>`;
+            const tagsHtml = Array.isArray(item.tags) && item.tags.length > 0
+                ? item.tags.map((t) => `<span class="feedback-recent-tag">${escapeHtml(t)}</span>`).join("")
+                : "";
+            const commentHtml = item.comment
+                ? `<p class="feedback-recent-item-comment">${escapeHtml(item.comment)}</p>`
+                : "";
+            const dateStr = item.timestamp ? String(item.timestamp).slice(0, 10) : "";
+            return `
+                <div class="feedback-recent-item">
+                    <div class="feedback-recent-item-top">
+                        <span class="feedback-recent-item-title">${escapeHtml(title)}</span>
+                        ${starsHtml}
+                    </div>
+                    <div class="feedback-recent-item-meta">
+                        <span>${escapeHtml(inst)} · ${escapeHtml(lvTag)}${escapeHtml(partTag)}</span>
+                        ${dateStr ? `<span>· ${escapeHtml(dateStr)}</span>` : ""}
+                        ${tagsHtml}
+                    </div>
+                    ${commentHtml}
+                </div>
+            `;
+        }).join("");
+    }
+
+    bindSessionFeedbackEvents() {
+        const wireStarGroup = (containerEl, surface) => {
+            if (!containerEl) return;
+            const getState = () => (surface === "results" ? this._resultsFeedbackState : this._modalFeedbackState);
+            const setStar = (starNum) => {
+                const st = getState();
+                st.rating = Math.max(1, Math.min(5, starNum));
+                this._renderStarGroup(containerEl, st.rating);
+                this._markFeedbackDirty(surface);
+            };
+            containerEl.addEventListener("click", (e) => {
+                const btn = e.target.closest("[data-feedback-star]");
+                if (!btn) return;
+                setStar(Number(btn.dataset.feedbackStar) || 1);
+            });
+            containerEl.addEventListener("keydown", (e) => {
+                const st = getState();
+                const cur = st.rating || 0;
+                if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const next = Math.min(5, cur + 1);
+                    setStar(next);
+                    containerEl.querySelector(`[data-feedback-star="${next}"]`)?.focus();
+                } else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                    e.preventDefault();
+                    const prev = Math.max(1, cur > 1 ? cur - 1 : 1);
+                    setStar(prev);
+                    containerEl.querySelector(`[data-feedback-star="${prev}"]`)?.focus();
+                } else if (/^[1-5]$/.test(e.key)) {
+                    e.preventDefault();
+                    const n = Number(e.key);
+                    setStar(n);
+                    containerEl.querySelector(`[data-feedback-star="${n}"]`)?.focus();
+                }
+            });
+        };
+
+        const wireTagGroup = (containerEl, surface) => {
+            if (!containerEl) return;
+            containerEl.addEventListener("click", (e) => {
+                const btn = e.target.closest("[data-feedback-tag]");
+                if (!btn) return;
+                const tag = btn.dataset.feedbackTag;
+                if (!tag) return;
+                const st = surface === "results" ? this._resultsFeedbackState : this._modalFeedbackState;
+                if (st.tags.has(tag)) {
+                    st.tags.delete(tag);
+                } else {
+                    st.tags.add(tag);
+                }
+                this._renderTagGroup(containerEl, st.tags);
+                this._markFeedbackDirty(surface);
+            });
+        };
+
+        // Surface A: Inline Results / Completion Modal Feedback
+        wireStarGroup(this.dom.resultsFeedbackStars, "results");
+        wireTagGroup(this.dom.resultsFeedbackTags, "results");
+        this.dom.resultsFeedbackComment?.addEventListener("input", () => this._markFeedbackDirty("results"));
+        this.dom.btnSaveResultsFeedback?.addEventListener("click", () => this._submitFeedbackSurface("results"));
+
+        // Surface B: Anytime Mid-Session Feedback Button & Modal
+        this.dom.btnOpenFeedback?.addEventListener("click", () => this.openSessionFeedbackModal());
+        this.dom.btnCloseSessionFeedback?.addEventListener("click", () => this.closeSessionFeedbackModal());
+        this.dom.sessionFeedbackModal?.addEventListener("click", (e) => {
+            if (e.target === this.dom.sessionFeedbackModal) {
+                this.closeSessionFeedbackModal();
+            }
+        });
+        wireStarGroup(this.dom.modalFeedbackStars, "modal");
+        wireTagGroup(this.dom.modalFeedbackTags, "modal");
+        this.dom.modalFeedbackComment?.addEventListener("input", () => this._markFeedbackDirty("modal"));
+        this.dom.btnSaveModalFeedback?.addEventListener("click", () => this._submitFeedbackSurface("modal"));
     }
 
     bindNavigationAndCatalogEvents() {
@@ -3115,7 +3810,20 @@ export class PianoApp {
             this.trainer.open();
         });
 
-        // Learn View Event Delegation (Level Tabs + Lesson Collapse + Part Checkmarks + Part Practice)
+        // Studio Real-Song Part Switcher & Vocal Toggle
+        this.dom.studioDemoPartSwitcher?.addEventListener("click", (e) => {
+            const demoBtn = e.target.closest("[data-practice-demo-part]");
+            if (!demoBtn) return;
+            const partId = demoBtn.dataset.practiceDemoPart;
+            if (partId && partId !== this.activeCurriculumPartId) {
+                this.startCurriculumPart(partId);
+            }
+        });
+
+        this.dom.btnStudioVocalToggle?.addEventListener("click", () => {
+            this.toggleDemoVocalStem();
+        });
+
         this.dom.levelTabsRail?.addEventListener("click", (e) => {
             const tabBtn = e.target.closest("[data-level-num]");
             if (!tabBtn) return;
@@ -3219,7 +3927,9 @@ export class PianoApp {
             this.updateTimelineUI(this.game.currentTime, this.game.songDuration);
             this.synth.init();
             this.game.play();
-            if (this.dom.playIcon) this.dom.playIcon.textContent = "⏸";
+            if (!this._isAudioLoading && !this.game.isLoadingPlayback && this.dom.playIcon) {
+                this.dom.playIcon.textContent = this.game.isPlaying ? "⏸" : "▶";
+            }
         });
         this.dom.btnCompNextPart?.addEventListener("click", () => {
             const nextId = this.dom.btnCompNextPart?.dataset.nextPartId;
@@ -3264,9 +3974,202 @@ export class PianoApp {
             });
         }
         this.updateTempoUI();
+        this._lastLyricKey = null;
+        this._syncLyricsForTime(this.game.currentTime);
+        this.updateSpeakerSafePillUI();
+        this._updateFeedbackDockButtonUI();
+        this.updatePlayLoadingUI(false);
         if (this.dom.playIcon) {
             this.dom.playIcon.textContent = "▶";
         }
+    }
+
+    _syncLyricsForTime(timeSec) {
+        const song = this.game?.song;
+        const lyrics = Array.isArray(song?.lyrics) ? song.lyrics : [];
+        if (this.isVocalMode() || lyrics.length === 0) {
+            this.updateStudioLyricsUI({ activeIndex: -1, current: null, next: null, hasLyrics: false });
+            return;
+        }
+        const t = Number.isFinite(Number(timeSec)) ? Number(timeSec) : 0;
+        let activeIndex = -1;
+        let nextIndex = -1;
+        for (let i = 0; i < lyrics.length; i++) {
+            const line = lyrics[i];
+            const start = Number(line.time ?? line.t ?? 0);
+            const end = Number(line.endTime ?? line.end ?? (start + 4.0));
+            if (t >= start - 0.08 && t <= end) {
+                activeIndex = i;
+                nextIndex = i + 1 < lyrics.length ? i + 1 : -1;
+                break;
+            }
+            if (start > t && nextIndex === -1) {
+                nextIndex = i;
+            }
+        }
+        this.updateStudioLyricsUI({
+            activeIndex,
+            current: activeIndex >= 0 ? lyrics[activeIndex] : null,
+            next: nextIndex >= 0 ? lyrics[nextIndex] : null,
+            hasLyrics: true
+        });
+    }
+
+    updateStudioLyricsUI(lyricState) {
+        const bar = this.dom?.studioLyricsBar;
+        if (!bar) return;
+
+        if (this.isVocalMode() || !lyricState || !lyricState.hasLyrics) {
+            if (this._lastLyricKey !== "HIDDEN") {
+                bar.style.display = "none";
+                bar.classList?.remove("is-singing");
+                if (this.dom.studioLyricsCurrent) this.dom.studioLyricsCurrent.textContent = "";
+                if (this.dom.studioLyricsTranslation) {
+                    this.dom.studioLyricsTranslation.textContent = "";
+                    this.dom.studioLyricsTranslation.style.display = "none";
+                }
+                if (this.dom.studioLyricsNext) {
+                    this.dom.studioLyricsNext.textContent = "";
+                    this.dom.studioLyricsNext.style.display = "none";
+                }
+                this._lastLyricKey = "HIDDEN";
+            }
+            return;
+        }
+
+        const cur = lyricState.current || null;
+        const nxt = lyricState.next || null;
+        const key = `${lyricState.activeIndex}|${cur?.text || ""}|${cur?.translation || ""}|${nxt?.text || ""}`;
+        if (this._lastLyricKey === key) return;
+        this._lastLyricKey = key;
+
+        bar.style.display = "flex";
+        bar.classList?.toggle("is-singing", Boolean(cur));
+
+        if (cur) {
+            if (this.dom.studioLyricsCurrent) {
+                this.dom.studioLyricsCurrent.textContent = cur.text || "";
+            }
+            if (this.dom.studioLyricsTranslation) {
+                const tr = cur.translation ? String(cur.translation).trim() : "";
+                this.dom.studioLyricsTranslation.textContent = tr;
+                this.dom.studioLyricsTranslation.style.display = tr ? "" : "none";
+            }
+            if (this.dom.studioLyricsNext) {
+                this.dom.studioLyricsNext.textContent = nxt?.text ? `Next: ${nxt.text}` : "";
+                this.dom.studioLyricsNext.style.display = nxt?.text ? "" : "none";
+            }
+        } else if (nxt) {
+            if (this.dom.studioLyricsCurrent) {
+                this.dom.studioLyricsCurrent.textContent = `♪ ${nxt.text || ""}`;
+            }
+            if (this.dom.studioLyricsTranslation) {
+                const tr = nxt.translation ? String(nxt.translation).trim() : "";
+                this.dom.studioLyricsTranslation.textContent = tr;
+                this.dom.studioLyricsTranslation.style.display = tr ? "" : "none";
+            }
+            if (this.dom.studioLyricsNext) {
+                this.dom.studioLyricsNext.textContent = "";
+                this.dom.studioLyricsNext.style.display = "none";
+            }
+        } else {
+            if (this.dom.studioLyricsCurrent) {
+                this.dom.studioLyricsCurrent.textContent = "♪ Instrumental Outro";
+            }
+            if (this.dom.studioLyricsTranslation) {
+                this.dom.studioLyricsTranslation.textContent = "";
+                this.dom.studioLyricsTranslation.style.display = "none";
+            }
+            if (this.dom.studioLyricsNext) {
+                this.dom.studioLyricsNext.textContent = "";
+                this.dom.studioLyricsNext.style.display = "none";
+            }
+        }
+    }
+
+    updateSpeakerSafePillUI(backingState = null) {
+        const pill = this.dom?.studioSpeakerSafePill;
+        if (!pill) return;
+
+        const song = this.game?.song;
+        const hasVocalStem = Boolean(song?.backingConfig?.vocalStemUrl);
+        if (this.isVocalMode() || !hasVocalStem) {
+            pill.style.display = "none";
+            pill.classList?.remove("is-speaker-safe", "is-vocal-muted");
+            return;
+        }
+
+        const state = backingState
+            || (this.game && typeof this.game.getBackingAudioState === "function"
+                ? this.game.getBackingAudioState()
+                : null);
+
+        const routeType = state?.outputRouteType || this._activeOutputRouteType || "speaker";
+        const micListening = Boolean(state?.micActive ?? this.mic?.isListening);
+        const vocalEnabled = state?.vocalStemEnabled !== undefined
+            ? Boolean(state.vocalStemEnabled)
+            : Boolean(this._userVocalStemEnabled);
+        const speakerSafeActive = state?.vocalMutedBySpeakerSafe !== undefined
+            ? Boolean(state.vocalMutedBySpeakerSafe)
+            : (routeType === "speaker" && micListening && !state?.vocalUserOverride);
+        const vocalAudible = vocalEnabled && !speakerSafeActive;
+
+        pill.style.display = "inline-flex";
+        pill.classList?.toggle("is-speaker-safe", speakerSafeActive);
+        pill.classList?.toggle("is-vocal-muted", !vocalAudible);
+
+        if (this.dom.studioSpeakerSafeText) {
+            if (speakerSafeActive) {
+                this.dom.studioSpeakerSafeText.textContent = "Speaker-Safe · Vocals auto-muted for mic (use headphones)";
+            } else if (routeType === "bluetooth") {
+                this.dom.studioSpeakerSafeText.textContent = vocalAudible
+                    ? "Bluetooth Headphones · Studio Vocals"
+                    : "Bluetooth Headphones · Band Only";
+            } else if (routeType === "headphones") {
+                this.dom.studioSpeakerSafeText.textContent = vocalAudible
+                    ? "Wired Headphones · Studio Vocals"
+                    : "Wired Headphones · Band Only";
+            } else {
+                this.dom.studioSpeakerSafeText.textContent = vocalAudible
+                    ? "Studio Backing + Vocals · Headphones recommended"
+                    : "Studio Band Only · Vocals muted";
+            }
+        }
+
+        if (this.dom.btnStudioVocalToggle) {
+            this.dom.btnStudioVocalToggle.classList?.toggle("active", vocalAudible);
+            this.dom.btnStudioVocalToggle.setAttribute("aria-pressed", vocalAudible ? "true" : "false");
+            this.dom.btnStudioVocalToggle.title = speakerSafeActive
+                ? "Vocals auto-muted in Speaker Mic mode — click to force vocals ON"
+                : (vocalAudible
+                    ? "Mute singing vocal stem (keep band & synced lyrics running)"
+                    : "Unmute singing vocal stem");
+        }
+        if (this.dom.studioVocalToggleBadge) {
+            this.dom.studioVocalToggleBadge.textContent = vocalAudible ? "ON" : "OFF";
+        }
+    }
+
+    toggleDemoVocalStem() {
+        const state = this.game && typeof this.game.getBackingAudioState === "function"
+            ? this.game.getBackingAudioState()
+            : null;
+        const currentlyAudible = state
+            ? (Boolean(state.vocalStemEnabled) && !Boolean(state.vocalMutedBySpeakerSafe))
+            : Boolean(this._userVocalStemEnabled);
+        const nextEnabled = !currentlyAudible;
+
+        this._userVocalStemEnabled = nextEnabled;
+        if (this.game && typeof this.game.setVocalStemEnabled === "function") {
+            this.game.setVocalStemEnabled(nextEnabled);
+        }
+        this.updateSpeakerSafePillUI();
+        this.showToast(
+            nextEnabled
+                ? "Studio vocals ON."
+                : "Studio vocals OFF — band & synced lyrics remain active.",
+            "info"
+        );
     }
 
     formatTime(seconds) {
@@ -3290,6 +4193,9 @@ export class PianoApp {
         if (span > 0 && this.dom.timelineSlider) {
             const progress = Math.max(0, Math.min(1, (current - startTime) / span));
             this.dom.timelineSlider.value = progress * 100;
+        }
+        if (this.game?.song?.lyrics?.length > 0) {
+            this._syncLyricsForTime(current);
         }
     }
 
@@ -3481,6 +4387,9 @@ export class PianoApp {
         const isListening = status === "listening";
         if (this.game && typeof this.game.setMicActive === "function") {
             this.game.setMicActive(isListening);
+        }
+        if (typeof this.updateSpeakerSafePillUI === "function") {
+            this.updateSpeakerSafePillUI();
         }
         if (!this.dom.btnMicToggle || !this.dom.micStatusText) return;
         if (isListening) {
@@ -4959,6 +5868,7 @@ export class PianoApp {
         // Song dropdown (switching piece exits curriculum part mode into repertoire Studio)
         this.dom.songSelect?.addEventListener("change", (e) => {
             this.game.pause();
+            this.updatePlayLoadingUI(false);
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
             this.activeCurriculumPartId = null;
             this.updateStudioCurriculumBar();
@@ -5157,6 +6067,7 @@ export class PianoApp {
         this.dom.btnOpenTrainer?.addEventListener("click", () => {
             this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
+            this.closeSessionFeedbackModal();
             if (this.audioSyncModal && this.audioSyncModal.isOpen) {
                 this.audioSyncModal.close();
             }
@@ -5383,17 +6294,48 @@ export class PianoApp {
         }
     }
 
+    updatePlayLoadingUI(isLoading, label = "") {
+        const loading = Boolean(isLoading);
+        this._isAudioLoading = loading;
+        const btn = this.dom?.btnPlayPause;
+        if (btn) {
+            btn.classList?.toggle("is-loading", loading);
+            btn.setAttribute("aria-busy", loading ? "true" : "false");
+            btn.title = loading
+                ? (label || "Preparing studio audio...")
+                : "Play / Pause (Space)";
+        }
+        if (this.dom?.playIcon) {
+            if (loading) {
+                this.dom.playIcon.textContent = "⋯";
+            } else {
+                this.dom.playIcon.textContent = this.game?.isPlaying ? "⏸" : "▶";
+            }
+        }
+    }
+
     togglePlayPause() {
         this.closeCompletionModal();
         this.synth.init();
-        if (this.game.isPlaying) {
+        if (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading) {
             this.game.pause();
+            this.updatePlayLoadingUI(false);
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
         } else {
             this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
-            this.game.play();
-            if (this.dom.playIcon) this.dom.playIcon.textContent = "⏸";
+            const playResult = this.game.play();
+            if (!this._isAudioLoading && !this.game.isLoadingPlayback && this.dom.playIcon) {
+                this.dom.playIcon.textContent = this.game.isPlaying ? "⏸" : "▶";
+            }
+            if (playResult && typeof playResult.then === "function") {
+                playResult.catch(() => {
+                    this.updatePlayLoadingUI(false);
+                    if (this.dom.playIcon) {
+                        this.dom.playIcon.textContent = this.game?.isPlaying ? "⏸" : "▶";
+                    }
+                });
+            }
         }
     }
 
@@ -5406,6 +6348,10 @@ export class PianoApp {
                 }
                 if (this._chordHelpState && this._chordHelpState.visible) {
                     this.closeChordHelpPopover();
+                    return;
+                }
+                if (this._sessionFeedbackModalOpen) {
+                    this.closeSessionFeedbackModal();
                     return;
                 }
                 if (this.dom.completionModal && this.dom.completionModal.style.display !== "none") {
@@ -5425,6 +6371,7 @@ export class PianoApp {
             if (this.ukuleleTuner && this.ukuleleTuner.isOpen) return;
             if (this.guitarTuner && this.guitarTuner.isOpen) return;
             if (this.audioSyncModal && this.audioSyncModal.isOpen) return;
+            if (this._sessionFeedbackModalOpen) return;
             if (this.trainer && this.trainer.isOpen) return;
             if (this.dom.importModal && this.dom.importModal.style.display !== "none") return;
             if (this.dom.completionModal && this.dom.completionModal.style.display !== "none") return;

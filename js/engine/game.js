@@ -175,6 +175,73 @@ function _normalizeLatencyCalibration(config, base = null) {
     return next;
 }
 
+function _normalizeOutputRouteType(raw) {
+    if (!raw) return "unknown";
+    if (typeof raw === "object") {
+        if (typeof raw.outputType === "string" && raw.outputType.trim()) {
+            const mapped = _normalizeOutputRouteType(raw.outputType);
+            if (mapped !== "unknown") return mapped;
+        }
+        if (raw.isBluetoothOutput === true) return "bluetooth";
+        if (typeof raw.outputRouteKey === "string" && raw.outputRouteKey.trim()) {
+            const keyMapped = _normalizeOutputRouteType(raw.outputRouteKey);
+            if (keyMapped !== "unknown") return keyMapped;
+        }
+        if (typeof raw.outputName === "string" && raw.outputName.trim()) {
+            return _normalizeOutputRouteType(raw.outputName);
+        }
+        return "unknown";
+    }
+    const s = String(raw).trim().toLowerCase();
+    if (!s || s === "default" || s === "unknown" || s === "speakers_wired") return "unknown";
+    if (s === "speaker" || s === "speakers" || s === "builtin_speaker" || s === "internal_speaker" || s.includes("speaker")) {
+        return "speaker";
+    }
+    if (s.startsWith("bt:") || s.includes("bluetooth") || s.includes("a2dp") || s.includes("sco")) {
+        return "bluetooth";
+    }
+    if (s.includes("usb")) {
+        return "usb";
+    }
+    if (s.includes("headphone") || s.includes("headset") || s.includes("wired") || s.includes("earbud") || s.includes("airpod")) {
+        return "headphones";
+    }
+    return "unknown";
+}
+
+function _normalizeSongLyrics(rawLyrics) {
+    if (!Array.isArray(rawLyrics) || rawLyrics.length === 0) return [];
+    const out = [];
+    for (let i = 0; i < rawLyrics.length; i++) {
+        const item = rawLyrics[i];
+        if (!item || typeof item !== "object") continue;
+        const text = typeof item.text === "string" ? item.text.trim() : "";
+        if (!text) continue;
+        const time = Number.isFinite(Number(item.time))
+            ? Number(item.time)
+            : (Number.isFinite(Number(item.t)) ? Number(item.t) : 0);
+        const endTime = Number.isFinite(Number(item.endTime))
+            ? Number(item.endTime)
+            : (Number.isFinite(Number(item.end)) ? Number(item.end) : time + 3.0);
+        out.push({
+            index: out.length,
+            time,
+            endTime: Math.max(time + 0.1, endTime),
+            text,
+            lang: typeof item.lang === "string" ? item.lang : null,
+            translation: typeof item.translation === "string"
+                ? item.translation
+                : (typeof item.transliteration === "string" ? item.transliteration : null),
+            transliteration: typeof item.transliteration === "string" ? item.transliteration : null,
+            section: typeof item.section === "string" ? item.section : null,
+            words: Array.isArray(item.words) ? item.words : null
+        });
+    }
+    out.sort((a, b) => a.time - b.time);
+    for (let i = 0; i < out.length; i++) out[i].index = i;
+    return out;
+}
+
 function _nowMs() {
     return typeof performance !== "undefined" && typeof performance.now === "function"
         ? performance.now()
@@ -255,6 +322,17 @@ export class GameEngine {
         }
         this.backingTrack.setEnabled(this.backingAudioEnabled);
         this.backingTrack.setVolume(this.backingVolume);
+        this.backingTrack.onRealSongStateChange = () => this._emitBackingStateChange();
+
+        // Real-song Speaker-Safe Mic Guardrail, independent vocal stem toggle, and Synced Lyrics state
+        this.outputRouteType = _normalizeOutputRouteType(options.outputRouteType || null);
+        this.vocalStemEnabled = options.vocalStemEnabled !== undefined ? Boolean(options.vocalStemEnabled) : true;
+        this.vocalSpeakerSafeOverride = false;
+        this._speakerSafeActive = false;
+        this._vocalMutedBySpeakerSafe = false;
+        this._normalizedLyrics = [];
+        this._lastLyricKey = null;
+        this._activeLyricState = { activeIndex: -1, current: null, next: null, hasLyrics: false };
 
         this.mode = options.mode || "flow"; // "flow" | "wait"
         this.isWaiting = false;
@@ -294,6 +372,11 @@ export class GameEngine {
         this.lastFrameTime = _nowMs();
         this._chordPreviewNotes = null;
 
+        // Playback readiness & loading lifecycle state
+        this.isLoadingPlayback = false;
+        this._playRequestToken = 0;
+        this._pendingPlayPromise = null;
+
         // Callback hooks
         this.onTimeUpdate = options.onTimeUpdate || null;
         this.onScoreChange = options.onScoreChange || null;
@@ -301,8 +384,11 @@ export class GameEngine {
         this.onHandChange = options.onHandChange || null;
         this.onSongComplete = options.onSongComplete || null;
         this.onPlayStateChange = options.onPlayStateChange || null;
+        this.onLoadingStateChange = typeof options.onLoadingStateChange === "function" ? options.onLoadingStateChange : null;
         this.onEvaluatorEvent = options.onEvaluatorEvent || null;
         this.onSeek = options.onSeek || null;
+        this.onLyricChange = options.onLyricChange || null;
+        this.onBackingStateChange = options.onBackingStateChange || null;
     }
 
     _isUkuleleMode() {
@@ -463,6 +549,7 @@ export class GameEngine {
      * metronome, and `onSongComplete` lifecycle.
      */
     setInstrumentContext({ instrument, renderer, keyboard, synth } = {}) {
+        this._cancelPendingPlay();
         if (this.isPlaying) {
             this.pause();
         } else {
@@ -473,6 +560,13 @@ export class GameEngine {
                 this.synth.stopAllNotes();
             }
         }
+        // Release single-active-song decoded audio buffers when switching instruments
+        if (this.backingTrack && typeof this.backingTrack.clearRealSongBuffers === "function") {
+            this.backingTrack.clearRealSongBuffers();
+        }
+        this._normalizedLyrics = [];
+        this._lastLyricKey = null;
+        this.vocalSpeakerSafeOverride = false;
 
         if (this.keyboard) {
             if (typeof this.keyboard.clearAll === "function") this.keyboard.clearAll();
@@ -547,6 +641,9 @@ export class GameEngine {
         }
 
         this.updateKeyboardTargetHighlights();
+        this._syncSpeakerSafeGuardrail();
+        this._updateActiveLyrics(true);
+        this._emitBackingStateChange();
         this.renderCurrentFrame();
 
         return {
@@ -570,13 +667,22 @@ export class GameEngine {
     }
 
     setMode(mode) {
+        const wasWaiting = this.isWaiting;
         this.mode = mode;
         this.evaluator.setMode(mode);
         if (this.isWaiting && mode !== "wait") {
             this.isWaiting = false;
         }
         if (mode === "wait" && this.isWaiting && this.backingTrack) {
-            this.backingTrack.stopAll();
+            const isRealSong = !this._isVocalMode()
+                && typeof this.backingTrack.hasRealSongBacking === "function"
+                && this.backingTrack.hasRealSongBacking();
+            if (!isRealSong) {
+                this.backingTrack.stopAll();
+            }
+        }
+        if (wasWaiting !== this.isWaiting) {
+            this._emitBackingStateChange();
         }
         this.updateKeyboardTargetHighlights();
         this.renderCurrentFrame();
@@ -727,6 +833,7 @@ export class GameEngine {
     }
 
     loadSong(song, options = {}) {
+        this._cancelPendingPlay();
         if (this.backingTrack) {
             this.backingTrack.stopAll();
         }
@@ -848,10 +955,30 @@ export class GameEngine {
             const end = n.time + (n.duration || 0.4);
             if (end > maxTime) maxTime = end;
         });
+        if (this.song.backingConfig && Array.isArray(this.song.backingConfig.bandEvents)) {
+            for (let i = 0; i < this.song.backingConfig.bandEvents.length; i++) {
+                const ev = this.song.backingConfig.bandEvents[i];
+                if (ev && Number.isFinite(ev.time)) {
+                    const evEnd = ev.time + (Number.isFinite(ev.duration) ? ev.duration : 0.4);
+                    if (evEnd > maxTime) maxTime = evEnd;
+                }
+            }
+        }
         this.songDuration = maxTime + 2.5;
+
+        // Normalize synced lyrics (non-Vocal real songs) and sync Speaker-Safe guardrail
+        this.vocalSpeakerSafeOverride = false;
+        this._normalizedLyrics = (!this._isVocalMode() && this.song && Array.isArray(this.song.lyrics))
+            ? _normalizeSongLyrics(this.song.lyrics)
+            : [];
+        this._lastLyricKey = null;
+        this._syncSpeakerSafeGuardrail();
 
         this.updateKeyboardTargetHighlights();
         this.renderCurrentFrame();
+
+        this._updateActiveLyrics(true);
+        this._emitBackingStateChange();
 
         if (handsUpdated && this.onHandChange) {
             this.onHandChange(this.getActiveHands());
@@ -870,6 +997,19 @@ export class GameEngine {
         this.tempoMultiplier = Math.max(0.25, Math.min(2.0, mult));
         if (this.song && prevAudioTime !== null && this.getEffectiveAudioVisualOffsetSec() > 0) {
             this._resyncAudioSchedulingCursor(prevAudioTime, { releaseVoices: false });
+        }
+        // Immediately reschedule active real-song stem playback when tempo changes mid-song
+        if (
+            this.song &&
+            this.isPlaying &&
+            !this.isWaiting &&
+            this.backingAudioEnabled &&
+            this.backingTrack &&
+            typeof this.backingTrack.hasRealSongBacking === "function" &&
+            this.backingTrack.hasRealSongBacking()
+        ) {
+            const sched = this._getClampedAudioScheduleTime();
+            this.backingTrack.onTick(sched.backingAudioTime, true, false, this.tempoMultiplier);
         }
     }
 
@@ -903,7 +1043,182 @@ export class GameEngine {
         } else {
             this._micActive = Boolean(active);
         }
+        this._syncSpeakerSafeGuardrail();
+        this._emitBackingStateChange();
         return this._micActive;
+    }
+
+    /**
+     * Updates active output route ("speaker" | "headphones" | "bluetooth" | "usb" | "unknown",
+     * or raw route info object from AudioRouteMonitor / AudioLatencyStore) to drive
+     * the Speaker-Safe Mic Guardrail on real-song lessons.
+     */
+    setOutputRouteType(routeType) {
+        const normalized = _normalizeOutputRouteType(routeType);
+        this.outputRouteType = normalized;
+        if (normalized !== "speaker") {
+            this.vocalSpeakerSafeOverride = false;
+        }
+        this._syncSpeakerSafeGuardrail();
+        this._emitBackingStateChange();
+        return this.outputRouteType;
+    }
+
+    /**
+     * Toggles the real-song vocal stem ON or OFF independently of the band backing track.
+     * Explicitly enabling vocals while Speaker-Safe had auto-ducked them grants a user override
+     * for the current lesson.
+     */
+    setVocalStemEnabled(enabled) {
+        const next = Boolean(enabled);
+        this.vocalStemEnabled = next;
+        if (next && this._speakerSafeActive) {
+            this.vocalSpeakerSafeOverride = true;
+        } else if (!next) {
+            this.vocalSpeakerSafeOverride = false;
+        }
+        this._syncSpeakerSafeGuardrail();
+        this._emitBackingStateChange();
+        return this.getBackingAudioState();
+    }
+
+    _syncSpeakerSafeGuardrail() {
+        const isRealSong = Boolean(
+            this.song &&
+            this.song.backingConfig &&
+            !this._isVocalMode()
+        );
+        const hasVocalStem = Boolean(
+            isRealSong &&
+            typeof this.song.backingConfig.vocalStemUrl === "string" &&
+            this.song.backingConfig.vocalStemUrl.trim().length > 0
+        );
+        const speakerSafeActive = Boolean(
+            isRealSong &&
+            hasVocalStem &&
+            this.outputRouteType === "speaker" &&
+            this._micActive === true
+        );
+        const vocalMutedBySpeakerSafe = Boolean(speakerSafeActive && !this.vocalSpeakerSafeOverride);
+
+        this._speakerSafeActive = speakerSafeActive;
+        this._vocalMutedBySpeakerSafe = vocalMutedBySpeakerSafe;
+
+        if (this.backingTrack) {
+            if (typeof this.backingTrack.setVocalEnabled === "function") {
+                this.backingTrack.setVocalEnabled(this.vocalStemEnabled);
+            }
+            if (typeof this.backingTrack.setSpeakerSafeActive === "function") {
+                this.backingTrack.setSpeakerSafeActive(vocalMutedBySpeakerSafe);
+            }
+        }
+    }
+
+    getBackingAudioState() {
+        const btState = this.backingTrack ? this.backingTrack.getState() : null;
+        const realState = (this.backingTrack && typeof this.backingTrack.getRealSongState === "function")
+            ? this.backingTrack.getRealSongState()
+            : null;
+        const hasRealSongBacking = Boolean(realState && realState.hasRealSongBacking);
+        const vocalMutedByWaitMode = Boolean(hasRealSongBacking && this.isPlaying && this.isWaiting);
+        const vocalEffectivePlaying = Boolean(
+            hasRealSongBacking &&
+            realState.hasVocalStem &&
+            this.backingAudioEnabled &&
+            this.vocalStemEnabled &&
+            !this._vocalMutedBySpeakerSafe &&
+            !vocalMutedByWaitMode
+        );
+        const isSoloPart = Boolean(
+            this.song && (
+                this.song.role === "solo" ||
+                this.song.partRole === "solo" ||
+                String(this.song.id || "").endsWith("_p1")
+            )
+        );
+        return {
+            enabled: this.backingAudioEnabled,
+            volume: this.backingVolume,
+            style: btState ? btState.style : null,
+            currentChord: btState ? btState.currentChord : null,
+            inferredChords: btState ? btState.inferredChords : false,
+            activeVoices: btState ? btState.activeVoices : 0,
+            hasRealSongBacking,
+            mode: realState ? realState.mode : (this._isVocalMode() ? "vocal" : "procedural"),
+            excludeInstrument: realState ? realState.excludeInstrument : null,
+            sf3Ready: realState ? realState.sf3Ready : false,
+            sf3Loading: realState ? realState.sf3Loading : false,
+            usingFallbackSynth: realState ? realState.usingFallbackSynth : false,
+            hasVocalStem: realState ? realState.hasVocalStem : false,
+            hasBandStem: realState ? realState.hasBandStem : false,
+            stemsStatus: realState ? realState.stemsStatus : "idle",
+            vocalReady: realState ? realState.vocalReady : false,
+            bandReady: realState ? realState.bandReady : false,
+            vocalStemEnabled: this.vocalStemEnabled,
+            vocalEffectivePlaying,
+            vocalMutedBySpeakerSafe: this._vocalMutedBySpeakerSafe,
+            vocalMutedByWaitMode,
+            vocalSpeakerSafeOverride: this.vocalSpeakerSafeOverride,
+            speakerSafeActive: this._speakerSafeActive,
+            outputRouteType: this.outputRouteType,
+            micActive: this._micActive === true,
+            isSoloPart,
+            usingStretchPath: realState ? realState.usingStretchPath : false
+        };
+    }
+
+    _emitBackingStateChange() {
+        if (typeof this.onBackingStateChange === "function") {
+            try {
+                this.onBackingStateChange(this.getBackingAudioState());
+            } catch (_) {}
+        }
+    }
+
+    getActiveLyricState() {
+        return { ...this._activeLyricState };
+    }
+
+    _updateActiveLyrics(forceEmit = false) {
+        const lines = this._normalizedLyrics;
+        const hasLyrics = !this._isVocalMode() && Array.isArray(lines) && lines.length > 0;
+        let activeIndex = -1;
+        let current = null;
+        let next = null;
+
+        if (hasLyrics) {
+            const t = this.currentTime;
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i];
+                if (t >= line.time - 0.05 && t < line.endTime) {
+                    activeIndex = i;
+                    current = line;
+                    next = i + 1 < lines.length ? lines[i + 1] : null;
+                    break;
+                }
+            }
+            if (activeIndex === -1) {
+                for (let i = 0; i < lines.length; i++) {
+                    if (lines[i].time >= t - 0.05) {
+                        next = lines[i];
+                        break;
+                    }
+                }
+            }
+        }
+
+        const nextIdx = next ? next.index : -1;
+        const key = `${hasLyrics ? 1 : 0}:${activeIndex}:${nextIdx}`;
+        this._activeLyricState = { activeIndex, current, next, hasLyrics };
+
+        if (forceEmit || key !== this._lastLyricKey) {
+            this._lastLyricKey = key;
+            if (typeof this.onLyricChange === "function") {
+                try {
+                    this.onLyricChange({ activeIndex, current, next, hasLyrics });
+                } catch (_) {}
+            }
+        }
     }
 
     _isMicMissGuardActive() {
@@ -1120,6 +1435,7 @@ export class GameEngine {
         if (this.backingTrack) {
             this.backingTrack.setEnabled(this.backingAudioEnabled);
         }
+        this._emitBackingStateChange();
         return this.backingAudioEnabled;
     }
 
@@ -1132,6 +1448,7 @@ export class GameEngine {
         if (this.backingTrack) {
             this.backingTrack.setVolume(clamped);
         }
+        this._emitBackingStateChange();
         return this.backingVolume;
     }
 
@@ -1259,29 +1576,26 @@ export class GameEngine {
         return null;
     }
 
-    play() {
-        if (this.isPlaying) return;
-
-        // If already parked at song completion, automatically restart from count-in on Play
-        if (this.song && this._songCompletedFired && this.currentTime >= this._getLastActiveNoteEnd() + 0.45) {
-            this.restart();
+    _setLoadingPlayback(isLoading, label = "") {
+        const next = Boolean(isLoading);
+        const changed = this.isLoadingPlayback !== next;
+        this.isLoadingPlayback = next;
+        if (changed && typeof this.onLoadingStateChange === "function") {
+            try {
+                this.onLoadingStateChange(next, next ? (label || "Loading audio...") : "");
+            } catch (_) {}
         }
+    }
 
-        if (this.synth) {
-            if (typeof this.synth.init === "function") this.synth.init();
-            if (typeof this.synth.resume === "function") this.synth.resume();
-            if (this.backingTrack && this.synth.ctx) {
-                this.backingTrack.attachContext(this.synth.ctx);
-            }
+    _cancelPendingPlay() {
+        this._playRequestToken++;
+        this._pendingPlayPromise = null;
+        if (this.isLoadingPlayback) {
+            this._setLoadingPlayback(false, "");
         }
+    }
 
-        // Clear any paused strum-brick hover/pin highlights & chord preview when playback starts
-        this._chordPreviewNotes = null;
-        if (this.renderer) {
-            if (typeof this.renderer.setHoveredBrickId === "function") this.renderer.setHoveredBrickId(null);
-            if (typeof this.renderer.setPinnedBrickId === "function") this.renderer.setPinnedBrickId(null);
-        }
-
+    _enterActiveTransport() {
         this.isPlaying = true;
         this.lastFrameTime = _nowMs();
         if (typeof this.onPlayStateChange === "function") {
@@ -1290,8 +1604,107 @@ export class GameEngine {
         this.gameLoop();
     }
 
+    play(options = {}) {
+        if (this.isPlaying) return Promise.resolve(true);
+        if (this.isLoadingPlayback && this._pendingPlayPromise) {
+            return this._pendingPlayPromise;
+        }
+
+        // If already parked at song completion, automatically restart from count-in on Play
+        if (this.song && this._songCompletedFired && this.currentTime >= this._getLastActiveNoteEnd() + 0.45) {
+            this.restart();
+        }
+
+        if (this.synth) {
+            if (typeof this.synth.init === "function") this.synth.init();
+            if (this.backingTrack && this.synth.ctx) {
+                this.backingTrack.attachContext(this.synth.ctx);
+            }
+            // Non-blocking opportunistic warm-up of stereo SF3 Play-Along guide sampler
+            if (typeof this.synth.preloadGuideSampler === "function") {
+                try { this.synth.preloadGuideSampler(); } catch (_) {}
+            }
+        }
+        this._syncSpeakerSafeGuardrail();
+
+        // Clear any paused strum-brick hover/pin highlights & chord preview when playback starts
+        this._chordPreviewNotes = null;
+        if (this.renderer) {
+            if (typeof this.renderer.setHoveredBrickId === "function") this.renderer.setHoveredBrickId(null);
+            if (typeof this.renderer.setPinnedBrickId === "function") this.renderer.setPinnedBrickId(null);
+        }
+
+        const ctx = (this.synth && this.synth.ctx) || (this.backingTrack && this.backingTrack.ctx) || null;
+        const needsCtxResume = Boolean(ctx && ctx.state === "suspended" && typeof ctx.resume === "function");
+        const needsBackingWait = Boolean(
+            this.backingAudioEnabled &&
+            this.backingTrack &&
+            typeof this.backingTrack.isReadyToPlay === "function" &&
+            !this.backingTrack.isReadyToPlay(this.tempoMultiplier)
+        );
+
+        // Synchronous fast path (procedural songs, Vocal, already-decoded demos, headless jsc tests)
+        if (!needsCtxResume && !needsBackingWait) {
+            if (this.synth && typeof this.synth.resume === "function") {
+                this.synth.resume();
+            }
+            this._enterActiveTransport();
+            return Promise.resolve(true);
+        }
+
+        // Safe async loading path: await AudioContext.resume() + backingTrack.ensureReady() before entering transport
+        const reqToken = ++this._playRequestToken;
+        const timeoutMs = (options && Number.isFinite(Number(options.timeoutMs))) ? Number(options.timeoutMs) : 5000;
+        this._setLoadingPlayback(true, "Loading audio...");
+
+        const playPromise = (async () => {
+            try {
+                if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function") {
+                    const hasTimer = typeof setTimeout === "function" && typeof clearTimeout === "function";
+                    if (hasTimer) {
+                        await new Promise((resolve) => {
+                            let done = false;
+                            const t = setTimeout(() => { if (!done) { done = true; resolve(); } }, Math.min(1500, timeoutMs));
+                            Promise.resolve(ctx.resume()).then(
+                                () => { if (!done) { done = true; clearTimeout(t); resolve(); } },
+                                () => { if (!done) { done = true; clearTimeout(t); resolve(); } }
+                            );
+                        });
+                    } else {
+                        await ctx.resume();
+                    }
+                }
+                if (reqToken !== this._playRequestToken) return false;
+
+                if (
+                    this.backingAudioEnabled &&
+                    this.backingTrack &&
+                    typeof this.backingTrack.ensureReady === "function"
+                ) {
+                    await this.backingTrack.ensureReady(timeoutMs, { tempoMultiplier: this.tempoMultiplier });
+                }
+                if (reqToken !== this._playRequestToken) return false;
+
+                this._pendingPlayPromise = null;
+                this._setLoadingPlayback(false, "");
+                this._enterActiveTransport();
+                return true;
+            } catch (_) {
+                if (reqToken !== this._playRequestToken) return false;
+                this._pendingPlayPromise = null;
+                this._setLoadingPlayback(false, "");
+                this._enterActiveTransport();
+                return true;
+            }
+        })();
+
+        this._pendingPlayPromise = playPromise;
+        return playPromise;
+    }
+
     pause() {
         const wasPlaying = this.isPlaying;
+        this._cancelPendingPlay();
         this.isPlaying = false;
         if (this.animFrameId !== null) {
             _cancelFrame(this.animFrameId);
@@ -1334,6 +1747,7 @@ export class GameEngine {
         }
         this.updateKeyboardTargetHighlights();
         this.renderCurrentFrame();
+        this._emitBackingStateChange();
         if (wasPlaying && typeof this.onPlayStateChange === "function") {
             this.onPlayStateChange(false, this.currentTime);
         }
@@ -1350,9 +1764,13 @@ export class GameEngine {
         }
 
         if (this.backingTrack) {
-            this.backingTrack.stopAll();
-            this.backingTrack._scheduledSubs.clear();
-            this.backingTrack._lastTickTime = null;
+            if (typeof this.backingTrack.onSeek === "function") {
+                this.backingTrack.onSeek(this.currentTime);
+            } else {
+                this.backingTrack.stopAll();
+                this.backingTrack._scheduledSubs.clear();
+                this.backingTrack._lastTickTime = null;
+            }
         }
         if (this.synth && typeof this.synth.stopAllNotes === "function") {
             this.synth.stopAllNotes();
@@ -1384,6 +1802,7 @@ export class GameEngine {
             this.keyboard.clearAll();
         }
         this.updateKeyboardTargetHighlights();
+        this._updateActiveLyrics(false);
         this.renderCurrentFrame();
         if (this.onTimeUpdate) {
             this.onTimeUpdate(this.currentTime, this.songDuration);
@@ -1606,8 +2025,11 @@ export class GameEngine {
             if (this.mode === "wait" && batchResult.chordCompleted) {
                 const wasWaiting = this.isWaiting;
                 this.isWaiting = false;
-                if (wasWaiting && this.onWaitStatusChange) {
-                    this.onWaitStatusChange(false, null);
+                if (wasWaiting) {
+                    if (this.onWaitStatusChange) {
+                        this.onWaitStatusChange(false, null);
+                    }
+                    this._emitBackingStateChange();
                 }
             }
         } else if (this.keyboard) {
@@ -2047,7 +2469,44 @@ export class GameEngine {
             }
         } else {
             this.isWaiting = false;
-            this.currentTime += safeDelta * this.tempoMultiplier;
+            const safeMult = Math.max(0.25, Math.min(2.0, this.tempoMultiplier || 1.0));
+            let nextTime = this.currentTime + safeDelta * safeMult;
+
+            // Audio-Master Flow Clock: gently phase-lock visual playhead to hardware AudioContext stem clock
+            // ONLY when stemPlayer confirms an audio source is actively advancing (`isStemActivelyPlaying()`),
+            // never pinning `currentTime` to 0 if a stem hasn't started yet or stalled!
+            const stemActivelyPlaying = Boolean(
+                this.backingTrack &&
+                (typeof this.backingTrack.isStemActivelyPlaying !== "function" ||
+                    this.backingTrack.isStemActivelyPlaying())
+            );
+            if (
+                this.currentTime >= 0 &&
+                this.backingAudioEnabled &&
+                stemActivelyPlaying &&
+                this.backingTrack &&
+                typeof this.backingTrack.getAudioSongTimeSec === "function"
+            ) {
+                const audioSongTime = this.backingTrack.getAudioSongTimeSec();
+                if (typeof audioSongTime === "number" && Number.isFinite(audioSongTime) && audioSongTime >= 0) {
+                    const avOffsetScore = this.getEffectiveAudioVisualOffsetSec() * safeMult;
+                    const targetVisualTime = Math.max(0, audioSongTime - avOffsetScore);
+                    // Guard against pinning currentTime at 0 on the very first frame
+                    if (targetVisualTime > 1e-4 || this.currentTime > 1e-4) {
+                        const err = targetVisualTime - nextTime;
+                        if (Math.abs(err) <= 0.05) {
+                            nextTime = targetVisualTime;
+                        } else if (Math.abs(err) <= 0.45) {
+                            nextTime = nextTime + err * 0.35;
+                        }
+                        if (nextTime < this.currentTime) {
+                            nextTime = this.currentTime;
+                        }
+                    }
+                }
+            }
+
+            this.currentTime = nextTime;
             // Flow-mode miss clock guard: prevent premature "missed" expiry while mic audio is still in flight
             const evalTimeNoStrum = this.getEvalTimeForSource("mic", 0);
             const missEvalTime = this._isMicMissGuardActive()
@@ -2056,10 +2515,14 @@ export class GameEngine {
             this.evaluator.checkMissedNotes(missEvalTime);
         }
 
-        if (this.isWaiting !== prevWaiting && this.onWaitStatusChange) {
-            this.onWaitStatusChange(this.isWaiting, this.evaluator.currentWaitChord || []);
+        if (this.isWaiting !== prevWaiting) {
+            if (this.onWaitStatusChange) {
+                this.onWaitStatusChange(this.isWaiting, this.evaluator.currentWaitChord || []);
+            }
+            this._emitBackingStateChange();
         }
 
+        this._updateActiveLyrics(false);
         this.processAudioAndEvents();
 
         // Check end-of-song completion once playhead clears the final active note + 0.45s tail (+ mic flight lag)
@@ -2518,6 +2981,21 @@ export class GameEngine {
             ) {
                 // In Vocal Wait mode, stop Tabla immediately while allowing gentle Tanpura tonic sustain
                 this.backingTrack.stopRhythm();
+                this.backingTrack.onTick(
+                    this.currentTime,
+                    this.isPlaying,
+                    true,
+                    this.tempoMultiplier
+                );
+            } else if (
+                !this._isVocalMode() &&
+                this.isPlaying &&
+                this.isWaiting &&
+                this.backingAudioEnabled &&
+                typeof this.backingTrack.hasRealSongBacking === "function" &&
+                this.backingTrack.hasRealSongBacking()
+            ) {
+                // Real-song Wait Mode Smart Split: fade vocal stem out in 30ms & hold warm SF3/pad chord
                 this.backingTrack.onTick(
                     this.currentTime,
                     this.isPlaying,

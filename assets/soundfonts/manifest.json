@@ -1,0 +1,146 @@
+{
+  "name": "Learn Music Stereo Studio Band SF3",
+  "file": "studio_band.sf3",
+  "format": "SF3 v3.1 (Ogg Vorbis compressed SoundFont, Stereo Grand Piano + Acoustic Conservatory Palette)",
+  "license": "MIT",
+  "upstreamSource": "MuseScore_General.sf3 v0.2 (S. Christian Collins 2018-19, Michael Cowgill 2014-17, Frank Wen 2000-08)",
+  "upstreamUrl": "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf3",
+  "upstreamLicenseUrl": "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General_License.md",
+  "sizeBytes": 9305378,
+  "sizeMiB": 8.874,
+  "stereoGrandPiano": true,
+  "stereoSampleCount": 44,
+  "lazyDecodeNote": "SpessaSynth decodes SF3 Ogg Vorbis samples lazily on demand; typical 1-instrument Play-Along or 4-instrument song uses ~14-34 MiB Float32 RAM.",
+  "allSamplesDecodedFloat32MiB": 100.63,
+  "presetCount": 18,
+  "instrumentCount": 27,
+  "sampleCount": 247,
+  "presets": [
+    {
+      "bank": 0,
+      "program": 0,
+      "role": "piano",
+      "label": "Acoustic Grand Piano (Stereo)",
+      "sourceName": "Grand Piano"
+    },
+    {
+      "bank": 0,
+      "program": 1,
+      "role": "bright_piano",
+      "label": "Bright Acoustic Piano (Stereo)",
+      "sourceName": "Bright Grand Piano"
+    },
+    {
+      "bank": 0,
+      "program": 4,
+      "role": "rhodes",
+      "label": "Electric Piano 1 (Rhodes)",
+      "sourceName": "Tine Electric Piano"
+    },
+    {
+      "bank": 0,
+      "program": 16,
+      "role": "organ",
+      "label": "Drawbar Organ (Hammond)",
+      "sourceName": "Drawbar Organ"
+    },
+    {
+      "bank": 0,
+      "program": 24,
+      "role": "nylon_guitar",
+      "label": "Acoustic Guitar (Nylon / Ukulele Guide)",
+      "sourceName": "Nylon String Guitar"
+    },
+    {
+      "bank": 0,
+      "program": 25,
+      "role": "guitar",
+      "label": "Acoustic Guitar (Steel)",
+      "sourceName": "Steel String Guitar"
+    },
+    {
+      "bank": 0,
+      "program": 32,
+      "role": "upright_bass",
+      "label": "Acoustic Bass (Upright)",
+      "sourceName": "Acoustic Bass"
+    },
+    {
+      "bank": 0,
+      "program": 33,
+      "role": "bass",
+      "label": "Electric Bass (Fingered)",
+      "sourceName": "Fingered Bass"
+    },
+    {
+      "bank": 0,
+      "program": 42,
+      "role": "cello",
+      "label": "Cello",
+      "sourceName": "Cello"
+    },
+    {
+      "bank": 0,
+      "program": 46,
+      "role": "harp",
+      "label": "Orchestral Harp",
+      "sourceName": "Harp"
+    },
+    {
+      "bank": 0,
+      "program": 48,
+      "role": "strings",
+      "label": "String Ensemble 1 (Fast)",
+      "sourceName": "Strings Fast"
+    },
+    {
+      "bank": 0,
+      "program": 49,
+      "role": "strings_slow",
+      "label": "String Ensemble 2 (Slow)",
+      "sourceName": "Strings Slow"
+    },
+    {
+      "bank": 0,
+      "program": 61,
+      "role": "brass",
+      "label": "Brass Section",
+      "sourceName": "Brass Section"
+    },
+    {
+      "bank": 0,
+      "program": 73,
+      "role": "flute",
+      "label": "Flute",
+      "sourceName": "Flute"
+    },
+    {
+      "bank": 0,
+      "program": 89,
+      "role": "warm_pad",
+      "label": "Pad 2 (Warm)",
+      "sourceName": "Warm Pad"
+    },
+    {
+      "bank": 8,
+      "program": 24,
+      "role": "ukulele",
+      "label": "Ukulele (Bank 8)",
+      "sourceName": "Ukulele"
+    },
+    {
+      "bank": 128,
+      "program": 0,
+      "role": "drums",
+      "label": "Standard Drum Kit",
+      "sourceName": "Standard"
+    },
+    {
+      "bank": 128,
+      "program": 40,
+      "role": "brush_drums",
+      "label": "Brush Drum Kit",
+      "sourceName": "Brush"
+    }
+  ]
+}

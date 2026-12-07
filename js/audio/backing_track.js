@@ -9,6 +9,9 @@
  * - Instant 30ms click-free release on pause, Wait-mode freeze, seek, restart, or song switch
  */
 
+import { SampledBandEngine } from "./sampled_band_engine.js";
+import { StemTrackPlayer } from "./stem_track_player.js";
+
 const NOTE_TO_PC = {
     C: 0, "B#": 0,
     "C#": 1, Db: 1,
@@ -512,6 +515,21 @@ export class BackingTrackEngine {
         this._lastTanpuraAudioTime = -1e9;
         this._tanpuraStringStep = 0;
 
+        // Real-song Plan D Hybrid backing engines (unused when song.backingConfig is absent or Vocal mode)
+        this._backingConfig = null;
+        this._wasRealSongWaiting = false;
+        this._speakerSafeActive = false;
+        this._vocalUserEnabled = true;
+        this.onRealSongStateChange = typeof options.onRealSongStateChange === "function"
+            ? options.onRealSongStateChange
+            : null;
+        this.sampledBand = new SampledBandEngine({
+            onStateChange: () => this._notifyRealSongStateChange()
+        });
+        this.stemPlayer = new StemTrackPlayer({
+            onStateChange: () => this._notifyRealSongStateChange()
+        });
+
         // Observable telemetry for diagnostics & automated tests
         this.stats = {
             padTriggers: 0,
@@ -716,6 +734,15 @@ export class BackingTrackEngine {
         if (this.ctx.destination) {
             this.masterGain.connect(this.ctx.destination);
         }
+
+        // Route real-song SF3 band & audio stems directly to full-bandwidth masterGain
+        // (bypassing the 2800Hz procedural oscillator warmthFilter while honoring enabled & volume!)
+        if (this.sampledBand) {
+            this.sampledBand.attachContext(this.ctx, this.masterGain);
+        }
+        if (this.stemPlayer) {
+            this.stemPlayer.attachContext(this.ctx, this.masterGain);
+        }
     }
 
     _getBusDestination() {
@@ -799,9 +826,185 @@ export class BackingTrackEngine {
         return this.volume;
     }
 
+    hasRealSongBacking() {
+        return Boolean(
+            this._backingConfig &&
+            this.song &&
+            this.song.instrument !== "vocal" &&
+            !this.isVocalStyle(this.style)
+        );
+    }
+
+    isStemActivelyPlaying() {
+        return Boolean(
+            this.hasRealSongBacking() &&
+            this.stemPlayer &&
+            typeof this.stemPlayer.isActivelyPlaying === "function" &&
+            this.stemPlayer.isActivelyPlaying()
+        );
+    }
+
+    isReadyToPlay(tempoMultiplier = 1.0) {
+        if (!this.enabled || !this.hasRealSongBacking()) return true;
+        const stemReady = !this.stemPlayer ||
+            typeof this.stemPlayer.isReadyToPlay !== "function" ||
+            this.stemPlayer.isReadyToPlay(tempoMultiplier);
+        const mode = this._backingConfig ? (this._backingConfig.mode || "sf3_plus_vocal") : "procedural";
+        const bandReady = mode !== "sf3_plus_vocal" ||
+            !this.sampledBand ||
+            typeof this.sampledBand.isReadyToPlay !== "function" ||
+            this.sampledBand.isReadyToPlay();
+        return Boolean(stemReady && bandReady);
+    }
+
+    /**
+     * Resolves once active real-song `.m4a` stems, `SignalsmithStretch` worklet (when `tempoMultiplier !== 1.0`),
+     * and `SampledBandEngine` SF3 are loaded/warmed OR cleanly timed out. Never rejects.
+     */
+    async ensureReady(timeoutMs = 5000, options = {}) {
+        const budgetMs = Number.isFinite(Number(timeoutMs)) ? Math.max(100, Number(timeoutMs)) : 5000;
+        const ctx = this._ensureContext();
+        if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function") {
+            const hasTimer = typeof setTimeout === "function" && typeof clearTimeout === "function";
+            try {
+                if (hasTimer) {
+                    await new Promise((resolve) => {
+                        let done = false;
+                        const t = setTimeout(() => { if (!done) { done = true; resolve(); } }, Math.min(1500, budgetMs));
+                        Promise.resolve(ctx.resume()).then(
+                            () => { if (!done) { done = true; clearTimeout(t); resolve(); } },
+                            () => { if (!done) { done = true; clearTimeout(t); resolve(); } }
+                        );
+                    });
+                } else {
+                    await ctx.resume();
+                }
+            } catch (_) {}
+        }
+
+        if (!this.enabled || !this.hasRealSongBacking()) {
+            return { ready: true, timedOut: false, stemsReady: true, sf3Ready: true, stretchReady: true };
+        }
+
+        if (this.ctx && this.masterGain) {
+            if (this.sampledBand) this.sampledBand.attachContext(this.ctx, this.masterGain);
+            if (this.stemPlayer) this.stemPlayer.attachContext(this.ctx, this.masterGain);
+        }
+
+        const mode = this._backingConfig ? (this._backingConfig.mode || "sf3_plus_vocal") : "procedural";
+        const stemPromise = (this.stemPlayer && typeof this.stemPlayer.ensureReady === "function")
+            ? this.stemPlayer.ensureReady(budgetMs, options)
+            : Promise.resolve({ ready: true, timedOut: false, stretchReady: true });
+        const bandPromise = (mode === "sf3_plus_vocal" && this.sampledBand && typeof this.sampledBand.ensureReady === "function")
+            ? this.sampledBand.ensureReady(budgetMs)
+            : Promise.resolve({ ready: true, sf3Ready: Boolean(this.sampledBand && this.sampledBand.sf3Ready), timedOut: false });
+
+        const [stemRes, bandRes] = await Promise.all([stemPromise, bandPromise]);
+        return {
+            ready: Boolean(stemRes.ready && bandRes.ready),
+            timedOut: Boolean(stemRes.timedOut || bandRes.timedOut),
+            stemsReady: Boolean(stemRes.ready),
+            sf3Ready: Boolean(bandRes.sf3Ready),
+            stretchReady: Boolean(stemRes.stretchReady)
+        };
+    }
+
+    getAudioSongTimeSec() {
+        if (!this.isStemActivelyPlaying()) return null;
+        return this.stemPlayer.getAudioSongTimeSec();
+    }
+
+    setVocalDuck(mutedOrFactor) {
+        if (!this.stemPlayer) return 0;
+        return this.stemPlayer.setVocalDuck(mutedOrFactor);
+    }
+
+    setVocalEnabled(enabled) {
+        this._vocalUserEnabled = Boolean(enabled);
+        if (this.stemPlayer) {
+            this.stemPlayer.setVocalEnabled(this._vocalUserEnabled);
+        }
+        this._notifyRealSongStateChange();
+        return this._vocalUserEnabled;
+    }
+
+    setSpeakerSafeActive(active) {
+        const next = Boolean(active);
+        this._speakerSafeActive = next;
+        if (this.stemPlayer) {
+            this.stemPlayer.setSpeakerSafeDuck(next);
+            this.stemPlayer.setBandDuck(next ? 0.55 : 1.0);
+        }
+        if (this.sampledBand) {
+            this.sampledBand.setBandDuck(next ? 0.55 : 1.0);
+        }
+        this._notifyRealSongStateChange();
+        return this._speakerSafeActive;
+    }
+
+    clearRealSongBuffers() {
+        this._backingConfig = null;
+        this._wasRealSongWaiting = false;
+        if (this.stemPlayer) {
+            this.stemPlayer.clearBuffers();
+        }
+        if (this.sampledBand) {
+            this.sampledBand.clear();
+        }
+        this._notifyRealSongStateChange();
+    }
+
+    onSeek(scoreTime) {
+        this.stopAll();
+        this._scheduledSubs.clear();
+        this._lastTickTime = null;
+        if (this.sampledBand && typeof this.sampledBand.onSeek === "function") {
+            this.sampledBand.onSeek(scoreTime);
+        }
+    }
+
+    getRealSongState() {
+        const bandState = this.sampledBand ? this.sampledBand.getState() : null;
+        const stemState = this.stemPlayer ? this.stemPlayer.getState() : null;
+        const mode = this.hasRealSongBacking()
+            ? (this._backingConfig.mode || "sf3_plus_vocal")
+            : (this.isVocalStyle(this.style) ? "vocal" : "procedural");
+        return {
+            hasRealSongBacking: this.hasRealSongBacking(),
+            mode,
+            excludeInstrument: this._backingConfig ? (this._backingConfig.excludeInstrument || null) : null,
+            sf3Ready: bandState ? bandState.sf3Ready : false,
+            sf3Loading: bandState ? bandState.sf3Loading : false,
+            usingFallbackSynth: bandState ? bandState.usingFallbackSynth : false,
+            hasVocalStem: stemState ? stemState.hasVocalStem : false,
+            hasBandStem: stemState ? stemState.hasBandStem : false,
+            stemsStatus: stemState ? stemState.status : "idle",
+            vocalReady: stemState ? stemState.vocalReady : false,
+            bandReady: stemState ? stemState.bandReady : false,
+            vocalUserEnabled: this._vocalUserEnabled,
+            vocalWaitDuck: stemState ? stemState.vocalWaitDuck : false,
+            vocalSpeakerSafeDuck: stemState ? stemState.vocalSpeakerSafeDuck : false,
+            vocalEffectiveGain: stemState ? stemState.vocalEffectiveGain : 0,
+            speakerSafeActive: this._speakerSafeActive,
+            usingStretchPath: stemState ? stemState.usingStretchPath : false,
+            stemActivelyPlaying: this.isStemActivelyPlaying(),
+            isReady: this.isReadyToPlay(1.0)
+        };
+    }
+
+    _notifyRealSongStateChange() {
+        if (typeof this.onRealSongStateChange === "function") {
+            try {
+                this.onRealSongStateChange(this.getRealSongState());
+            } catch (_) {}
+        }
+    }
+
     getActiveVoiceCount() {
         this._pruneFinishedNodes();
-        return this._activeNodes.size;
+        const realVoices = (this.sampledBand ? this.sampledBand.getActiveVoiceCount() : 0)
+            + (this.stemPlayer ? this.stemPlayer.getActiveVoiceCount() : 0);
+        return this._activeNodes.size + realVoices;
     }
 
     getState() {
@@ -814,7 +1017,9 @@ export class BackingTrackEngine {
             activeVoices: this.getActiveVoiceCount(),
             vocalLayers: { ...this.vocalLayers },
             tonicSaMidi: this.tonicSaMidi,
-            tanpuraTuning: this.tanpuraTuning
+            tanpuraTuning: this.tanpuraTuning,
+            hasRealSongBacking: this.hasRealSongBacking(),
+            realSong: this.hasRealSongBacking() ? this.getRealSongState() : null
         };
     }
 
@@ -829,6 +1034,7 @@ export class BackingTrackEngine {
 
         if (!song) {
             this.song = null;
+            this.clearRealSongBuffers();
             return;
         }
 
@@ -930,6 +1136,41 @@ export class BackingTrackEngine {
                 ]);
             }
         }
+
+        // Delegate real-song hybrid backingConfig (Piano/Ukulele/Guitar only; Vocal stays 100% isolated!)
+        const isVocalSong = this.song.instrument === "vocal" || this.isVocalStyle(this.style);
+        if (!isVocalSong && this.song.backingConfig && typeof this.song.backingConfig === "object") {
+            this._backingConfig = this.song.backingConfig;
+            this._wasRealSongWaiting = false;
+            if (Array.isArray(this._backingConfig.bandEvents)) {
+                for (let i = 0; i < this._backingConfig.bandEvents.length; i++) {
+                    const ev = this._backingConfig.bandEvents[i];
+                    if (ev && Number.isFinite(ev.time)) {
+                        const evEnd = ev.time + (Number.isFinite(ev.duration) ? ev.duration : 0.4) + 0.35;
+                        if (evEnd > this.songEndScoreTime) this.songEndScoreTime = evEnd;
+                    }
+                }
+            }
+            if (this.sampledBand) {
+                if (this.ctx && this.masterGain) {
+                    this.sampledBand.attachContext(this.ctx, this.masterGain);
+                }
+                this.sampledBand.prepareSong(this.song, this._backingConfig);
+                this.sampledBand.setBandDuck(this._speakerSafeActive ? 0.55 : 1.0);
+            }
+            if (this.stemPlayer) {
+                if (this.ctx && this.masterGain) {
+                    this.stemPlayer.attachContext(this.ctx, this.masterGain);
+                }
+                this.stemPlayer.setVocalEnabled(this._vocalUserEnabled);
+                this.stemPlayer.setSpeakerSafeDuck(this._speakerSafeActive);
+                this.stemPlayer.setBandDuck(this._speakerSafeActive ? 0.55 : 1.0);
+                this.stemPlayer.loadSong(this._backingConfig);
+            }
+            this._notifyRealSongStateChange();
+        } else {
+            this.clearRealSongBuffers();
+        }
     }
 
     _releaseNodeRecord(record, now) {
@@ -983,9 +1224,23 @@ export class BackingTrackEngine {
     stopAll() {
         this._activePadKey = null;
         this._lastTanpuraAudioTime = -1e9;
+        this._wasRealSongWaiting = false;
+
+        const hadRealVoices = (this.sampledBand ? this.sampledBand.getActiveVoiceCount() : 0) > 0
+            || (this.stemPlayer ? this.stemPlayer.getActiveVoiceCount() : 0) > 0;
+        if (this.sampledBand) {
+            this.sampledBand.stopAll();
+        }
+        if (this.stemPlayer) {
+            this.stemPlayer.stopAll();
+        }
+
         if (this._activeNodes.size === 0) {
             this._tanpuraNodes.clear();
             this._rhythmNodes.clear();
+            if (hadRealVoices) {
+                this.stats.stopAllCalls++;
+            }
             return;
         }
 
@@ -1121,6 +1376,11 @@ export class BackingTrackEngine {
             return;
         }
 
+        if (this._backingConfig && this.song && this.song.instrument !== "vocal") {
+            this._onTickRealSong(currentTime, isPlaying, isWaiting, tempoMultiplier);
+            return;
+        }
+
         if (!this.enabled || !isPlaying || isWaiting || !this.song) {
             if (this._activeNodes.size > 0) {
                 this.stopAll();
@@ -1203,6 +1463,144 @@ export class BackingTrackEngine {
             const subSeg = this._resolveSegmentAtMeasure(barIdx, barFrac);
 
             this._scheduleSubdivisionGroove(subSeg, subInBar, t0, subDurAudio);
+        }
+    }
+
+    _stopProceduralOnly() {
+        this._activePadKey = null;
+        if (this._activeNodes.size === 0) return;
+        const now = this.ctx ? (this.ctx.currentTime || 0) : 0;
+        for (const record of this._activeNodes) {
+            this._releaseNodeRecord(record, now);
+        }
+        this._activeNodes.clear();
+        this._tanpuraNodes.clear();
+        this._rhythmNodes.clear();
+    }
+
+    /**
+     * Real-song Plan D Hybrid scheduler (`sf3_plus_vocal` & `two_stem_audio`).
+     * Preserves crisp procedural lead-in count-in during `t < 0`, locks Bar 1 downbeat (`t = 0.000s`)
+     * within the 45 ms lookahead window, and applies Wait Mode Smart Split (30 ms vocal fade + warm chord hold).
+     */
+    _onTickRealSong(currentTime, isPlaying, isWaiting, tempoMultiplier = 1.0) {
+        if (!this.enabled || !isPlaying || !this.song || !this._backingConfig) {
+            if (this.getActiveVoiceCount() > 0) {
+                this.stopAll();
+            }
+            this._lastTickTime = currentTime;
+            return;
+        }
+
+        const ctx = this._ensureContext();
+        if (!ctx) return;
+
+        if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+            try { ctx.resume(); } catch (_) {}
+        }
+
+        this._pruneFinishedNodes();
+        const safeMult = Math.max(0.25, Math.min(2.0, tempoMultiplier || 1.0));
+        const nowAudio = ctx.currentTime || 0;
+
+        const measureIdx = Math.floor((currentTime + 1e-5) / this.measureScoreSec);
+        const mStart = measureIdx * this.measureScoreSec;
+        const fracInMeasure = Math.max(0, Math.min(0.9999, (currentTime - mStart) / this.measureScoreSec));
+        const seg = this._resolveSegmentAtMeasure(measureIdx, fracInMeasure);
+        this._currentChordSymbol = seg.chord.symbol;
+
+        // Wait Mode Smart Split: fade vocal stem out in 30ms, stop active stems, gently sustain warm chord
+        if (isWaiting) {
+            if (!this._wasRealSongWaiting) {
+                this._wasRealSongWaiting = true;
+                this._stopProceduralOnly();
+                if (this.stemPlayer) {
+                    this.stemPlayer.setWaitModeDuck(true);
+                    this.stemPlayer.stopAll();
+                }
+                if (this.sampledBand) {
+                    this.sampledBand.stopAll();
+                }
+            }
+            if (this.sampledBand && seg && seg.chord) {
+                this.sampledBand.holdWaitChord(seg.chord);
+            }
+            this._lastTickTime = currentTime;
+            return;
+        }
+
+        // Unfreezing from Wait Mode -> release held Wait chord & unduck vocal cleanly
+        if (this._wasRealSongWaiting) {
+            this._wasRealSongWaiting = false;
+            if (this.sampledBand) {
+                this.sampledBand.releaseWaitChord();
+            }
+            if (this.stemPlayer) {
+                this.stemPlayer.setWaitModeDuck(false);
+            }
+        }
+
+        if (currentTime > this.songEndScoreTime) {
+            this._lastTickTime = currentTime;
+            return;
+        }
+
+        // Detect backward seek or large scrub jump
+        let prevTick = this._lastTickTime;
+        if (
+            prevTick !== null &&
+            (currentTime < prevTick - 0.025 ||
+                currentTime - prevTick > this.measureScoreSec * 0.9)
+        ) {
+            this.stopAll();
+            this._scheduledSubs.clear();
+            if (this.sampledBand && typeof this.sampledBand.onSeek === "function") {
+                this.sampledBand.onSeek(currentTime);
+            }
+            prevTick = null;
+        }
+        this._lastTickTime = currentTime;
+
+        // 1. Crisp procedural lead-in count-in pulses strictly during pre-roll (t < 0)
+        if (currentTime < 0) {
+            const lookaheadScore = 0.045 * safeMult;
+            const windowStart = prevTick !== null
+                ? Math.max(currentTime - this.measureScoreSec * 0.5, prevTick - 0.005 * safeMult)
+                : (currentTime - 0.025 * safeMult);
+            const windowEnd = Math.min(-1e-4, currentTime + lookaheadScore);
+
+            if (windowEnd >= windowStart - 1e-6) {
+                const firstGlobalSub = Math.ceil((windowStart - 1e-6) / this.subScoreSec);
+                const lastGlobalSub = Math.floor((windowEnd + 1e-6) / this.subScoreSec);
+
+                for (let gSub = firstGlobalSub; gSub <= lastGlobalSub; gSub++) {
+                    if (gSub >= 0 || this._scheduledSubs.has(gSub)) continue;
+                    const subScoreTime = gSub * this.subScoreSec;
+                    if (subScoreTime >= -1e-4) continue;
+                    if (subScoreTime < windowStart - 1e-5 || subScoreTime > windowEnd + 1e-5) continue;
+
+                    const offsetAudioSec = Math.max(0, (subScoreTime - currentTime) / safeMult);
+                    if (offsetAudioSec > 0.065) continue;
+
+                    this._scheduledSubs.add(gSub);
+                    const t0 = nowAudio + offsetAudioSec;
+                    const subDurAudio = this.subScoreSec / safeMult;
+                    const barIdx = Math.floor((subScoreTime + 1e-5) / this.measureScoreSec);
+                    const subInBar = ((gSub % this.subCount) + this.subCount) % this.subCount;
+                    const subSeg = this._resolveSegmentAtMeasure(barIdx, subInBar / this.subCount);
+
+                    this._scheduleSubdivisionGroove(subSeg, subInBar, t0, subDurAudio);
+                }
+            }
+        }
+
+        // 2. Delegate Bar 1 lookahead & active playback to SampledBandEngine (if sf3_plus_vocal) + StemTrackPlayer
+        const mode = this._backingConfig.mode || "sf3_plus_vocal";
+        if (mode === "sf3_plus_vocal" && this.sampledBand) {
+            this.sampledBand.onTick(currentTime, true, false, safeMult);
+        }
+        if (this.stemPlayer) {
+            this.stemPlayer.onTick(currentTime, true, false, safeMult);
         }
     }
 

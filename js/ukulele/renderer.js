@@ -518,11 +518,13 @@ export class UkuleleTabRenderer {
         };
     }
 
-    _computeLayout(w, h) {
+    _computeLayout(w, h, options = null) {
         const safeW = Math.max(320, w || 960);
         const safeH = Math.max(200, h || 360);
         const topBarHeight = 40;
-        const stageHeight = safeH - topBarHeight;
+        const hasLyrics = Boolean(options && options.hasLyrics);
+        const bottomLyricsPadding = hasLyrics ? 34 : 0;
+        const stageHeight = Math.max(120, safeH - topBarHeight - bottomLyricsPadding);
 
         const chordRailHeight = _clamp(stageHeight * 0.17, 34, 52);
         const maxBoardSpan = Math.max(96, stageHeight - chordRailHeight - 44);
@@ -531,7 +533,8 @@ export class UkuleleTabRenderer {
         const boardHeight = stringSpacing * 3 + boardPaddingY * 2;
 
         const idealTop = topBarHeight + chordRailHeight + Math.max(12, (stageHeight - chordRailHeight - boardHeight) * 0.44);
-        const boardTop = _clamp(idealTop, topBarHeight + 42, Math.max(topBarHeight + 42, safeH - boardHeight - 24));
+        const bottomClearance = hasLyrics ? 34 : 24;
+        const boardTop = _clamp(idealTop, topBarHeight + 42, Math.max(topBarHeight + 42, safeH - boardHeight - bottomClearance));
         const boardBottom = boardTop + boardHeight;
         const boardCenterY = (boardTop + boardBottom) * 0.5;
 
@@ -551,6 +554,7 @@ export class UkuleleTabRenderer {
             w: safeW,
             h: safeH,
             topBarHeight,
+            bottomLyricsPadding,
             chordRailHeight,
             boardTop,
             boardBottom,
@@ -1184,7 +1188,8 @@ export class UkuleleTabRenderer {
         const h = this.height;
         if (!w || !h || !ctx) return;
 
-        const layout = this._computeLayout(w, h);
+        const hasLyrics = Boolean(song && Array.isArray(song.lyrics) && song.lyrics.length > 0);
+        const layout = this._computeLayout(w, h, { hasLyrics });
         this._lastLayout = layout;
 
         const baseBpm = (song && song.bpm) ? song.bpm : (currentBpm || 100);

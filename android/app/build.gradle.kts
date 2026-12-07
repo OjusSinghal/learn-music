@@ -22,11 +22,14 @@ val releaseKeyAlias: String? = System.getenv("LEARN_MUSIC_KEY_ALIAS")
     ?: keystoreProps.getProperty("keyAlias")
 val releaseKeyPassword: String? = System.getenv("LEARN_MUSIC_KEY_PASSWORD")
     ?: keystoreProps.getProperty("keyPassword")
-val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+val releaseStoreFile: File? = releaseStorePath
+    ?.takeIf { it.isNotBlank() }
+    ?.let { rootProject.file(it) }
+val hasReleaseSigning = releaseStoreFile != null &&
     !releaseStorePassword.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank() &&
-    File(releaseStorePath).exists()
+    releaseStoreFile.exists()
 
 val syncWebAssets by tasks.registering(Sync::class) {
     description = "Syncs the single-source-of-truth web app assets into APK assets/www"
@@ -47,9 +50,11 @@ val syncWebAssets by tasks.registering(Sync::class) {
         exclude("**/.DS_Store")
     }
     from(File(repoRootDir, "audio_backing")) {
-        // Bundles demo & L1-L2 curriculum backing stems (audio_backing/demos/, audio_backing/l1_l2/);
-        // never copies gitignored audio_packs/ or learning_feedback/feedback_log.json
+        // Bundles active L1-L2 curriculum backing stems (audio_backing/l1_l2/);
+        // excludes retired audio_backing/demos/ and never copies gitignored audio_packs/ or learning_feedback/
         into("audio_backing")
+        exclude("demos/**")
+        exclude("demos")
         exclude("**/.DS_Store")
         exclude("**/*.tmp")
     }
@@ -61,13 +66,10 @@ val syncWebAssets by tasks.registering(Sync::class) {
         into("samples")
         exclude("**/.DS_Store")
     }
-    from(File(repoRootDir, "audio_dataset")) {
-        into("audio_dataset")
-        include("calibrated_profile.json")
-        include("ukulele/calibrated_profile.json")
-        include("guitar/calibrated_profile.json")
-        include("vocal/calibrated_profile.json")
-    }
+}
+
+base {
+    archivesName.set("learn-music")
 }
 
 android {
@@ -82,13 +84,12 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        setProperty("archivesBaseName", "learn-music")
     }
 
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
-                storeFile = File(releaseStorePath!!)
+                storeFile = releaseStoreFile
                 storePassword = releaseStorePassword
                 keyAlias = releaseKeyAlias
                 keyPassword = releaseKeyPassword
@@ -160,7 +161,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.activity:activity-ktx:1.9.1")
-    implementation("androidx.webkit:webkit:1.11.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

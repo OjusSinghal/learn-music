@@ -485,4 +485,272 @@ class AcousticCalibratorTest {
         val emptyDir = tempFolder.newFolder("empty_vocal")
         AcousticCalibrator.calibrateVocal(emptyDir, JSONObject().put("samples", JSONArray()))
     }
+
+    @Test(expected = IllegalStateException::class)
+    fun pianoCalibrationFailsCleanlyWithZeroWavs() {
+        val emptyDir = tempFolder.newFolder("empty_piano")
+        AcousticCalibrator.calibratePiano(emptyDir, JSONObject().put("samples", JSONArray()))
+    }
+
+    @Test
+    fun readWavMonoRejectsNonPcmAndOverflowChunkSizesAndParsesOddChunksAndStereo() {
+        fun writeCustomWav(
+            file: File,
+            audioFormat: Short = 1,
+            channels: Short = 1,
+            sampleRate: Int = 48000,
+            bitsPerSample: Short = 16,
+            extraChunkId: String? = null,
+            extraChunkDeclaredSize: Int = 0,
+            extraChunkActualBytes: ByteArray = ByteArray(0),
+            pcmShorts: ShortArray = shortArrayOf(1000, -1000, 2000, -2000)
+        ) {
+            val dataBytes = pcmShorts.size * 2
+            val baos = ByteArrayOutputStream()
+            val riffHdr = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            riffHdr.put("RIFF".toByteArray(Charsets.US_ASCII))
+            riffHdr.putInt(36 + dataBytes + extraChunkActualBytes.size)
+            riffHdr.put("WAVE".toByteArray(Charsets.US_ASCII))
+            baos.write(riffHdr.array())
+
+            if (extraChunkId != null) {
+                val extraHdr = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+                extraHdr.put(extraChunkId.toByteArray(Charsets.US_ASCII))
+                extraHdr.putInt(extraChunkDeclaredSize)
+                baos.write(extraHdr.array())
+                baos.write(extraChunkActualBytes)
+            }
+
+            val fmtHdr = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+            fmtHdr.put("fmt ".toByteArray(Charsets.US_ASCII))
+            fmtHdr.putInt(16)
+            fmtHdr.putShort(audioFormat)
+            fmtHdr.putShort(channels)
+            fmtHdr.putInt(sampleRate)
+            fmtHdr.putInt(sampleRate * channels * (bitsPerSample / 8))
+            fmtHdr.putShort((channels * (bitsPerSample / 8)).toShort())
+            fmtHdr.putShort(bitsPerSample)
+            baos.write(fmtHdr.array())
+
+            val dataHdr = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+            dataHdr.put("data".toByteArray(Charsets.US_ASCII))
+            dataHdr.putInt(dataBytes)
+            baos.write(dataHdr.array())
+
+            val sampleBuf = ByteBuffer.allocate(dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+            for (s in pcmShorts) sampleBuf.putShort(s)
+            baos.write(sampleBuf.array())
+            file.writeBytes(baos.toByteArray())
+        }
+
+        fun assertReadFailsWithIllegalArgument(file: File, label: String) {
+            var threw = false
+            try {
+                AcousticCalibrator.readWavMono(file)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected IllegalArgumentException for $label", threw)
+        }
+
+        // 1. Non-PCM audioFormat (3 = IEEE Float, 6 = A-Law) must fail cleanly
+        val floatWav = File(tempFolder.root, "ieee_float.wav")
+        writeCustomWav(floatWav, audioFormat = 3)
+        assertReadFailsWithIllegalArgument(floatWav, "IEEE float audioFormat=3")
+
+        val alawWav = File(tempFolder.root, "alaw.wav")
+        writeCustomWav(alawWav, audioFormat = 6)
+        assertReadFailsWithIllegalArgument(alawWav, "A-Law audioFormat=6")
+
+        // 2. Non-16-bit PCM must fail cleanly
+        val bit24Wav = File(tempFolder.root, "pcm24.wav")
+        writeCustomWav(bit24Wav, bitsPerSample = 24)
+        assertReadFailsWithIllegalArgument(bit24Wav, "24-bit PCM")
+
+        // 3. Corrupt / overflow chunkSize (0x7FFFFFFF and 0xFFFFFFFF = -1 signed) must fail safely without OOM/loop
+        val hugeChunkWav = File(tempFolder.root, "huge_chunk.wav")
+        writeCustomWav(hugeChunkWav, extraChunkId = "JUNK", extraChunkDeclaredSize = 0x7FFFFFFF)
+        assertReadFailsWithIllegalArgument(hugeChunkWav, "0x7FFFFFFF chunkSize")
+
+        val negChunkWav = File(tempFolder.root, "unsigned_max_chunk.wav")
+        writeCustomWav(negChunkWav, extraChunkId = "JUNK", extraChunkDeclaredSize = -1)
+        assertReadFailsWithIllegalArgument(negChunkWav, "0xFFFFFFFF unsigned chunkSize")
+
+        val tooSmallWav = File(tempFolder.root, "tiny.wav").apply { writeBytes("RIFF1234".toByteArray()) }
+        assertReadFailsWithIllegalArgument(tooSmallWav, "tiny < 44 byte file")
+
+        // 4. Valid odd-sized chunk (size=5, padded to 6 bytes) + stereo 2-channel stride reads Ch0 accurately
+        val oddStereoWav = File(tempFolder.root, "odd_chunk_stereo.wav")
+        writeCustomWav(
+            oddStereoWav,
+            audioFormat = 1,
+            channels = 2,
+            sampleRate = 44100,
+            bitsPerSample = 16,
+            extraChunkId = "LIST",
+            extraChunkDeclaredSize = 5,
+            extraChunkActualBytes = byteArrayOf(1, 2, 3, 4, 5, 0), // 5 bytes + 1 pad byte
+            pcmShorts = shortArrayOf(16384, -9999, -16384, 8888)
+        )
+        val parsed = AcousticCalibrator.readWavMono(oddStereoWav)
+        assertEquals(44100, parsed.sampleRate)
+        assertEquals(2, parsed.samples.size)
+        assertEquals(0.5, parsed.samples[0], 1e-4)
+        assertEquals(-0.5, parsed.samples[1], 1e-4)
+    }
+
+    @Test
+    fun calibratesPianoUsingTargetNotesManifestSchema() {
+        // Exercises AcousticCalibrator.extractExpectedMidis() targetNotes fallback (real audio_dataset/manifest.json schema)
+        val repoSamples = File(repoRoot(), "audio_dataset/samples")
+        val workDir = tempFolder.newFolder("piano_target_notes")
+
+        val realManifest = JSONObject(File(repoRoot(), "audio_dataset/manifest.json").readText(Charsets.UTF_8))
+        val targetStepIds = setOf("step_01_silence", "step_02_c2", "step_09_c4", "step_14_a4", "step_20_c7")
+        val filteredSamples = JSONArray()
+        val allSamples = realManifest.getJSONArray("samples")
+        for (i in 0 until allSamples.length()) {
+            val s = allSamples.getJSONObject(i)
+            val id = s.getString("id")
+            if (id !in targetStepIds) continue
+            // Confirm this fixture uses targetNotes without expectedMidis
+            assertTrue("Expected real manifest entry $id to omit expectedMidis", !s.has("expectedMidis"))
+            val fname = s.getString("filename")
+            File(repoSamples, fname).copyTo(File(workDir, fname), overwrite = true)
+            filteredSamples.put(s)
+        }
+        assertEquals(5, filteredSamples.length())
+
+        val profile = AcousticCalibrator.calibratePiano(workDir, JSONObject().put("samples", filteredSamples))
+        assertTrue(profile.getBoolean("calibrated"))
+        assertEquals(61, profile.getJSONObject("templates").length())
+        assertEquals(4, profile.getJSONObject("benchmarkSummary").getInt("anchorsCalibrated"))
+    }
+
+    @Test
+    fun estimatesVocalPitchBelow133HzAt96kHzSampleRate() {
+        // At 96 kHz, G2 (MIDI 43 = 98.0 Hz) has period tau = 980 samples and A2 (MIDI 45 = 110.0 Hz) has tau = 873 samples;
+        // both exceed the old hardcoded tauMax=720 cap (which cut off all pitches below 133.3 Hz).
+        val dir96k = tempFolder.newFolder("vocal_96k_low_male")
+        synthesizeVocalWavFile(File(dir96k, "voc_step_01_silence.wav"), 96000, 0.40, null)
+        synthesizeVocalWavFile(File(dir96k, "voc_step_02_range_rest.wav"), 96000, 0.55, 45.0) // A2 = 110 Hz (tau ~873)
+        synthesizeVocalWavFile(File(dir96k, "voc_step_03_range_low.wav"), 96000, 0.55, 43.0)  // G2 = 98 Hz (tau ~980)
+        synthesizeVocalWavFile(File(dir96k, "voc_step_04_range_high.wav"), 96000, 0.55, 62.0) // D4 = 293.7 Hz
+
+        val manifest96k = JSONObject().put(
+            "samples",
+            JSONArray()
+                .put(JSONObject().put("id", "voc_step_01_silence").put("filename", "voc_step_01_silence.wav").put("category", "silence"))
+                .put(JSONObject().put("id", "voc_step_02_range_rest").put("filename", "voc_step_02_range_rest.wav").put("category", "voice_range"))
+                .put(JSONObject().put("id", "voc_step_03_range_low").put("filename", "voc_step_03_range_low.wav").put("category", "voice_range"))
+                .put(JSONObject().put("id", "voc_step_04_range_high").put("filename", "voc_step_04_range_high.wav").put("category", "voice_range"))
+        )
+
+        val profile = AcousticCalibrator.calibrateVocal(dir96k, manifest96k)
+        assertTrue(profile.getBoolean("calibrated"))
+        assertEquals(96000, profile.getJSONObject("dsp").getInt("calibrationSampleRate"))
+
+        val vp = profile.getJSONObject("voiceProfile")
+        assertEquals("male", vp.getString("voiceType"))
+        assertEquals("Expected low pitch near G2 (43) at 96 kHz", 43.0, vp.getDouble("comfortableLowMidi"), 1.5)
+        assertEquals("Expected resting pitch near A2 (45) at 96 kHz", 45.0, vp.getDouble("restingPitchMidi"), 1.5)
+        assertTrue("Expected low Hz < 115 Hz, got ${vp.getDouble("comfortableLowHz")}", vp.getDouble("comfortableLowHz") < 115.0)
+        assertTrue("Expected resting Hz < 125 Hz, got ${vp.getDouble("restingPitchHz")}", vp.getDouble("restingPitchHz") < 125.0)
+    }
+
+    @Test
+    fun generatesUkuleleStringProfilesMeasuredAndPhysicsExtrapolated() {
+        // 1. Measured stringProfiles via steps 29, 30, 31 (using real repo ukulele WAVs)
+        val repoUkuSamples = File(repoRoot(), "audio_dataset/ukulele/samples")
+        val measuredDir = tempFolder.newFolder("uku_string_profiles_measured")
+        val measuredSpecs = listOf(
+            Triple("uku_step_01_silence.wav", "silence", emptyList<Int>()),
+            Triple("uku_step_02_open_g4.wav", "open_strings", listOf(67)),
+            Triple("uku_step_03_open_c4.wav", "open_strings", listOf(60)),
+            Triple("uku_step_04_open_e4.wav", "open_strings", listOf(64)),
+            Triple("uku_step_05_open_a4.wav", "open_strings", listOf(69)),
+            Triple("uku_step_29_e_fret3_g4.wav", "string_positions", listOf(67)),
+            Triple("uku_step_30_g_fret2_a4.wav", "string_positions", listOf(69)),
+            Triple("uku_step_31_c_fret4_e4.wav", "string_positions", listOf(64))
+        )
+        val measuredManifest = JSONArray()
+        for ((fname, cat, midis) in measuredSpecs) {
+            File(repoUkuSamples, fname).copyTo(File(measuredDir, fname), overwrite = true)
+            measuredManifest.put(
+                JSONObject()
+                    .put("id", fname.removeSuffix(".wav"))
+                    .put("filename", fname)
+                    .put("category", cat)
+                    .put("expectedMidis", JSONArray(midis))
+            )
+        }
+
+        val measuredProfile = AcousticCalibrator.calibrateUkulele(measuredDir, JSONObject().put("samples", measuredManifest))
+        assertTrue(measuredProfile.getBoolean("calibrated"))
+        val dsp = measuredProfile.getJSONObject("dsp")
+        assertEquals(122, dsp.getInt("strumWindowMs"))
+        assertEquals(0.44, dsp.getDouble("pluckFlatnessGate"), 1e-6)
+        assertEquals(0.70, dsp.getDouble("windowEdgeRatioGate"), 1e-6)
+
+        // Verify all 30 ukulele templates are unit L2-normalized
+        val templates = measuredProfile.getJSONObject("templates")
+        assertEquals(30, templates.length())
+        for (midi in 55..84) {
+            val arr = templates.getJSONArray(midi.toString())
+            assertEquals(8, arr.length())
+            var normSq = 0.0
+            for (h in 0 until 8) {
+                val w = arr.getDouble(h)
+                normSq += w * w
+            }
+            assertEquals("Expected unit L2 norm for ukulele MIDI $midi", 1.0, sqrt(normSq), 0.02)
+        }
+
+        val spMeasured = measuredProfile.getJSONObject("stringProfiles")
+        assertEquals(3, spMeasured.length())
+        for (midiKey in listOf("67", "69", "64")) {
+            val pair = spMeasured.getJSONObject(midiKey)
+            assertTrue("Expected stringProfile $midiKey to be measured/calibrated", pair.getBoolean("calibrated"))
+            val positions = pair.getJSONArray("positions")
+            assertEquals(2, positions.length())
+            assertEquals("measured", positions.getJSONObject(0).getString("source"))
+            assertEquals("measured", positions.getJSONObject(1).getString("source"))
+        }
+
+        // 2. Physics-extrapolated stringProfiles when steps 29/30/31 are absent but neighbor fret steps exist
+        val extrapDir = tempFolder.newFolder("uku_string_profiles_extrapolated")
+        val extrapSpecs = listOf(
+            Triple("uku_step_01_silence.wav", "silence", null),
+            Triple("uku_step_02_open_g4.wav", "open_strings", 67),
+            Triple("uku_step_04_open_e4.wav", "open_strings", 64),
+            Triple("uku_step_05_open_a4.wav", "open_strings", 69),
+            Triple("uku_step_06_fret_d4.wav", "fretboard_anchors", 62),
+            Triple("uku_step_07_fret_f4.wav", "fretboard_anchors", 65),
+            Triple("uku_step_08_fret_fs4.wav", "fretboard_anchors", 66),
+            Triple("uku_step_09_fret_bb4.wav", "fretboard_anchors", 70)
+        )
+        val extrapManifest = JSONArray()
+        for ((fname, cat, midi) in extrapSpecs) {
+            synthesizeWavFile(File(extrapDir, fname), 48000, 0.85, midi)
+            val exp = if (midi != null) listOf(midi) else emptyList()
+            extrapManifest.put(
+                JSONObject()
+                    .put("id", fname.removeSuffix(".wav"))
+                    .put("filename", fname)
+                    .put("category", cat)
+                    .put("expectedMidis", JSONArray(exp))
+            )
+        }
+        val extrapProfile = AcousticCalibrator.calibrateUkulele(extrapDir, JSONObject().put("samples", extrapManifest))
+        val spExtrap = extrapProfile.getJSONObject("stringProfiles")
+        assertEquals(3, spExtrap.length())
+        for (midiKey in listOf("67", "69", "64")) {
+            val pair = spExtrap.getJSONObject(midiKey)
+            assertTrue("Expected extrapolated stringProfile $midiKey to have calibrated=false", !pair.getBoolean("calibrated"))
+            val positions = pair.getJSONArray("positions")
+            assertEquals(2, positions.length())
+            assertEquals("measured", positions.getJSONObject(0).getString("source"))
+            assertEquals("physics_extrapolated", positions.getJSONObject(1).getString("source"))
+        }
+    }
 }

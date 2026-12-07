@@ -2,6 +2,7 @@ package com.ojussinghal.learnmusic
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -183,6 +184,7 @@ class AudioRouteMonitor(
     fun currentRouteInfo(): AudioRouteInfo {
         val mgr = audioManager ?: return UNKNOWN_ROUTE
         return try {
+            val activeOutputs = queryActiveMediaOutputDevices(mgr)
             val outputs = mgr.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { toSnapshot(it) }
             val inputs = mgr.getDevices(AudioManager.GET_DEVICES_INPUTS).map { toSnapshot(it) }
             val scoActive = isBluetoothScoActive(mgr)
@@ -192,7 +194,8 @@ class AudioRouteMonitor(
                 inputs = inputs,
                 isScoActive = scoActive,
                 activeInputDevice = activeInput,
-                estimatedInputPlusDisplayMs = DEFAULT_ANDROID_INPUT_PLUS_DISPLAY_MS
+                estimatedInputPlusDisplayMs = DEFAULT_ANDROID_INPUT_PLUS_DISPLAY_MS,
+                activeOutputDevices = activeOutputs
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed querying audio routing info: ${e.message}")
@@ -230,6 +233,19 @@ class AudioRouteMonitor(
         isSink = info.isSink,
         isSource = info.isSource
     )
+
+    private fun queryActiveMediaOutputDevices(mgr: AudioManager): List<AudioDeviceSnapshot> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return emptyList()
+        return try {
+            val mediaAttributes = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build()
+            mgr.getAudioDevicesForAttributes(mediaAttributes).map { toSnapshot(it) }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
 
     private fun queryActiveRecordingDevice(mgr: AudioManager): AudioDeviceSnapshot? {
         return try {
@@ -301,14 +317,32 @@ class AudioRouteMonitor(
         )
 
         /**
-         * Safely forces `AudioManager.MODE_NORMAL` and releases Bluetooth SCO / communication
-         * routing so WebView `getUserMedia()` stays on Built-in Mic + 48 kHz A2DP stereo output.
+         * Safely forces `AudioManager.MODE_NORMAL` when in `MODE_IN_COMMUNICATION` and releases
+         * Bluetooth SCO / communication routing so WebView `getUserMedia()` stays on Built-in Mic +
+         * 48 kHz A2DP stereo output without disrupting active telephony calls or ringtones.
          */
+        @SuppressLint("InlinedApi")
         fun ensureA2dpMediaMode(audioManager: AudioManager?): Boolean {
             if (audioManager == null) return false
             var ok = true
+            val currentMode = try {
+                audioManager.mode
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed reading AudioManager mode: ${e.message}")
+                ok = false
+                AudioManager.MODE_NORMAL
+            }
+
+            if (currentMode == AudioManager.MODE_IN_CALL ||
+                currentMode == AudioManager.MODE_RINGTONE ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                    currentMode == AudioManager.MODE_CALL_SCREENING)
+            ) {
+                return ok
+            }
+
             try {
-                if (audioManager.mode != AudioManager.MODE_NORMAL) {
+                if (currentMode == AudioManager.MODE_IN_COMMUNICATION) {
                     audioManager.mode = AudioManager.MODE_NORMAL
                 }
             } catch (e: Exception) {
@@ -325,6 +359,9 @@ class AudioRouteMonitor(
                     Log.w(TAG, "Failed clearing communication device: ${e.message}")
                     ok = false
                 }
+                if (isLegacyBluetoothScoOn(audioManager) && !stopLegacyBluetoothSco(audioManager)) {
+                    ok = false
+                }
             } else {
                 if (!stopLegacyBluetoothSco(audioManager)) {
                     ok = false
@@ -335,7 +372,11 @@ class AudioRouteMonitor(
 
         @Suppress("DEPRECATION")
         private fun isLegacyBluetoothScoOn(audioManager: AudioManager): Boolean =
-            audioManager.isBluetoothScoOn
+            try {
+                audioManager.isBluetoothScoOn
+            } catch (_: Exception) {
+                false
+            }
 
         @Suppress("DEPRECATION")
         private fun stopLegacyBluetoothSco(audioManager: AudioManager): Boolean {
@@ -459,24 +500,39 @@ class AudioRouteMonitor(
         }
 
         /**
-         * Resolves the canonical [AudioRouteInfo] from enumerated output and input device lists.
+         * Resolves the canonical [AudioRouteInfo] from enumerated output and input device lists,
+         * preferring Android 13+ [activeOutputDevices] when available and non-SCO.
          */
         fun resolveRoute(
             outputs: List<AudioDeviceSnapshot>,
             inputs: List<AudioDeviceSnapshot>,
             isScoActive: Boolean = false,
             activeInputDevice: AudioDeviceSnapshot? = null,
-            estimatedInputPlusDisplayMs: Int = DEFAULT_ANDROID_INPUT_PLUS_DISPLAY_MS
+            estimatedInputPlusDisplayMs: Int = DEFAULT_ANDROID_INPUT_PLUS_DISPLAY_MS,
+            activeOutputDevices: List<AudioDeviceSnapshot> = emptyList()
         ): AudioRouteInfo {
-            var bestOutput: AudioDeviceSnapshot? = null
-            var bestOutputPriority = 0
-            for (dev in outputs) {
-                val p = outputPriority(dev.type, isScoActive)
-                if (p > bestOutputPriority) {
-                    bestOutputPriority = p
-                    bestOutput = dev
+            fun pickBestOutput(candidates: List<AudioDeviceSnapshot>): AudioDeviceSnapshot? {
+                var best: AudioDeviceSnapshot? = null
+                var bestPriority = 0
+                for (dev in candidates) {
+                    val p = outputPriority(dev.type, isScoActive)
+                    if (p > bestPriority) {
+                        bestPriority = p
+                        best = dev
+                    }
                 }
+                return best
             }
+
+            val scoOutput = if (isScoActive) {
+                outputs.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+            } else {
+                null
+            }
+            val bestOutput: AudioDeviceSnapshot? =
+                scoOutput
+                    ?: pickBestOutput(activeOutputDevices)
+                    ?: pickBestOutput(outputs)
 
             val outputType = bestOutput?.let { classifyOutputType(it.type) } ?: OUTPUT_UNKNOWN
             val outputName = bestOutput?.productName?.trim().orEmpty()
@@ -525,13 +581,15 @@ class AudioRouteMonitor(
             devices: List<AudioDeviceSnapshot>,
             isScoActive: Boolean = false,
             activeInputDevice: AudioDeviceSnapshot? = null,
-            estimatedInputPlusDisplayMs: Int = DEFAULT_ANDROID_INPUT_PLUS_DISPLAY_MS
+            estimatedInputPlusDisplayMs: Int = DEFAULT_ANDROID_INPUT_PLUS_DISPLAY_MS,
+            activeOutputDevices: List<AudioDeviceSnapshot> = emptyList()
         ): AudioRouteInfo = resolveRoute(
             outputs = devices.filter { it.isSink },
             inputs = devices.filter { it.isSource },
             isScoActive = isScoActive,
             activeInputDevice = activeInputDevice,
-            estimatedInputPlusDisplayMs = estimatedInputPlusDisplayMs
+            estimatedInputPlusDisplayMs = estimatedInputPlusDisplayMs,
+            activeOutputDevices = activeOutputDevices
         )
 
         /**

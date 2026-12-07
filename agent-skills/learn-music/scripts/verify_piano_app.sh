@@ -5458,11 +5458,9 @@ for required_asset in (
     'into("js")',
     'into("assets")',
     'into("audio_backing")',
+    'exclude("demos/**")',
     'into("songs_data")',
     'into("samples")',
-    'into("audio_dataset")',
-    'include("guitar/calibrated_profile.json")',
-    'include("vocal/calibrated_profile.json")',
     'noCompress',
     'dependsOn(syncWebAssets)',
 ):
@@ -5477,8 +5475,8 @@ for gi_entry in ("audio_packs/", "learning_feedback/feedback_log.json", "learnin
 if 'exclude("**/*.tmp")' not in gradle_kts:
     errors.append('Missing exclude("**/*.tmp") in android/app/build.gradle.kts syncWebAssets')
 sync_block = gradle_kts.split("val syncWebAssets")[1].split("android {")[0] if "val syncWebAssets" in gradle_kts else ""
-if 'into("audio_packs")' in sync_block or 'into("learning_feedback")' in sync_block:
-    errors.append("syncWebAssets in android/app/build.gradle.kts must NEVER bundle audio_packs/ or learning_feedback/ into APK")
+if 'into("audio_packs")' in sync_block or 'into("learning_feedback")' in sync_block or 'into("audio_dataset")' in sync_block:
+    errors.append("syncWebAssets in android/app/build.gradle.kts must NEVER bundle audio_packs/, learning_feedback/, or unused audio_dataset/ into APK")
 
 kt_mimes = set(re.findall(r'endsWith\("(\.[a-z0-9]+)"\)', local_srv_kt))
 for req_mime_ext in (".m4a", ".opus", ".webm", ".sf3", ".wasm", ".mjs"):
@@ -5684,7 +5682,7 @@ print(
 )
 PYEOF
 
-if java -version >/dev/null 2>&1 && [[ -x "$APP_DIR/android/gradlew" ]] && ([[ -n "${ANDROID_HOME:-}" ]] || [[ -n "${ANDROID_SDK_ROOT:-}" ]] || [[ -f "$APP_DIR/android/local.properties" ]] || [[ -d "$HOME/Library/Android/sdk" ]]); then
+if java -version >/dev/null 2>&1 && [[ -x "$APP_DIR/android/gradlew" ]] && ([[ -n "${ANDROID_HOME:-}" ]] || [[ -n "${ANDROID_SDK_ROOT:-}" ]] || [[ -f "$APP_DIR/android/local.properties" ]] || [[ -d "$HOME/Library/Android/sdk" ]] || [[ -d "$HOME/Android/Sdk" ]] || [[ -d "/opt/android-sdk" ]]); then
     if [[ "$WITH_APK" -eq 1 ]]; then
         echo "Running Android Gradle unit tests + debug APK build..."
         (cd "$APP_DIR/android" && ./gradlew testDebugUnitTest assembleDebug --no-daemon)

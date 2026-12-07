@@ -1,21 +1,30 @@
 package com.ojussinghal.learnmusic
 
 import android.content.res.AssetManager
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.util.Locale
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 /**
@@ -51,26 +60,92 @@ class LocalAppServer(
     val baseUrl: String
         get() = "http://127.0.0.1:$port"
 
+    private fun bindServerSocket(loopback: InetAddress): ServerSocket {
+        if (preferredPort > 0) {
+            for (attempt in 1..BIND_RETRY_ATTEMPTS) {
+                val candidate = ServerSocket()
+                try {
+                    candidate.reuseAddress = true
+                    candidate.bind(InetSocketAddress(loopback, preferredPort), 128)
+                    return candidate
+                } catch (_: Exception) {
+                    closeQuietly(candidate)
+                    if (attempt < BIND_RETRY_ATTEMPTS) {
+                        try {
+                            Thread.sleep(BIND_RETRY_DELAY_MS)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        return ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(loopback, 0), 128)
+        }
+    }
+
+    private fun closeQuietly(socket: ServerSocket?) {
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun closeQuietly(socket: Socket?) {
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
+    }
+
     fun start(): Int {
         if (running.get()) return port
         val loopback = InetAddress.getByName("127.0.0.1")
-        val socket = try {
-            ServerSocket(preferredPort, 128, loopback)
-        } catch (_: Exception) {
-            ServerSocket(0, 128, loopback)
-        }
+        val socket = bindServerSocket(loopback)
         serverSocket = socket
         port = socket.localPort
         running.set(true)
-        workerPool = Executors.newCachedThreadPool()
+
+        val workerSeq = AtomicInteger(0)
+        val pool = ThreadPoolExecutor(
+            MAX_WORKER_THREADS,
+            MAX_WORKER_THREADS,
+            WORKER_KEEP_ALIVE_SEC,
+            TimeUnit.SECONDS,
+            LinkedBlockingQueue(MAX_QUEUED_CONNECTIONS),
+            ThreadFactory { runnable ->
+                Thread(runnable, "LearnMusicHttpWorker-${workerSeq.incrementAndGet()}").apply {
+                    isDaemon = true
+                }
+            }
+        ).apply {
+            allowCoreThreadTimeOut(true)
+        }
+        workerPool = pool
 
         acceptThread = Thread({
             while (running.get()) {
-                try {
-                    val client = socket.accept()
-                    workerPool?.execute { handleClient(client) }
+                val client = try {
+                    socket.accept()
                 } catch (_: Exception) {
                     if (!running.get()) break
+                    continue
+                }
+                val currentPool = workerPool
+                if (currentPool == null || !running.get()) {
+                    closeQuietly(client)
+                    if (!running.get()) break
+                    continue
+                }
+                try {
+                    currentPool.execute { handleClient(client) }
+                } catch (_: RejectedExecutionException) {
+                    closeQuietly(client)
+                } catch (_: Exception) {
+                    closeQuietly(client)
                 }
             }
         }, "LearnMusicHttpAccept").apply {
@@ -82,10 +157,7 @@ class LocalAppServer(
 
     fun stop() {
         running.set(false)
-        try {
-            serverSocket?.close()
-        } catch (_: Exception) {
-        }
+        closeQuietly(serverSocket)
         serverSocket = null
         workerPool?.shutdownNow()
         workerPool = null
@@ -100,29 +172,61 @@ class LocalAppServer(
                 val input = BufferedInputStream(client.getInputStream())
                 val output = BufferedOutputStream(client.getOutputStream())
 
-                val requestLine = readLine(input) ?: return
+                val requestLine = try {
+                    readLine(input, MAX_REQUEST_LINE_BYTES)
+                } catch (_: LineTooLongException) {
+                    writeJson(output, 414, JSONObject().put("error", "Request line too long"))
+                    return
+                } ?: return
                 val parts = requestLine.trim().split(" ")
-                if (parts.size < 2) return
-                val method = parts[0].uppercase()
+                if (parts.size < 2) {
+                    writeJson(output, 400, JSONObject().put("error", "Malformed request line"))
+                    return
+                }
+                val method = parts[0].uppercase(Locale.ROOT)
                 val rawTarget = parts[1]
 
                 val headers = HashMap<String, String>()
+                var headerCount = 0
+                var conflictingContentLength = false
                 while (true) {
-                    val line = readLine(input) ?: break
+                    val line = try {
+                        readLine(input, MAX_HEADER_LINE_BYTES)
+                    } catch (_: LineTooLongException) {
+                        writeJson(output, 431, JSONObject().put("error", "Header line too long"))
+                        return
+                    } ?: break
                     if (line.isEmpty()) break
+                    headerCount++
+                    if (headerCount > MAX_HEADER_COUNT) {
+                        writeJson(output, 431, JSONObject().put("error", "Too many request headers"))
+                        return
+                    }
                     val sep = line.indexOf(':')
                     if (sep > 0) {
-                        headers[line.substring(0, sep).trim().lowercase()] =
-                            line.substring(sep + 1).trim()
+                        val headerName = line.substring(0, sep).trim().lowercase(Locale.ROOT)
+                        val headerVal = line.substring(sep + 1).trim()
+                        if (headerName == "content-length") {
+                            val existing = headers["content-length"]
+                            if (existing != null && existing != headerVal) {
+                                conflictingContentLength = true
+                            }
+                        }
+                        headers[headerName] = headerVal
                     }
                 }
 
                 val pathOnly = rawTarget.substringBefore('?')
                 val rawQuery = rawTarget.substringAfter('?', "")
-                val decodedPath = try {
-                    URLDecoder.decode(pathOnly, "UTF-8")
-                } catch (_: Exception) {
-                    pathOnly
+                val decodedPath = percentDecodePath(pathOnly)
+                if (decodedPath == null) {
+                    writeJson(
+                        output,
+                        400,
+                        JSONObject().put("error", "Malformed percent-encoding in URL path"),
+                        headOnly = method == "HEAD"
+                    )
+                    return
                 }
                 val queryParams = parseQueryParams(rawQuery)
 
@@ -134,8 +238,7 @@ class LocalAppServer(
                 when (method) {
                     "GET", "HEAD" -> handleGet(decodedPath, queryParams, headers, output, headOnly = method == "HEAD")
                     "POST" -> {
-                        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
-                        val body = readExactBytes(input, contentLength)
+                        val body = readPostBody(input, output, headers, conflictingContentLength) ?: return
                         handlePost(decodedPath, queryParams, body, output)
                     }
                     else -> writeJson(output, 405, JSONObject().put("error", "Method not allowed"))
@@ -279,7 +382,7 @@ class LocalAppServer(
                 val fname = path.removePrefix("/audio_dataset/ukulele/samples/")
                 val wav = dataStore.getSampleWavFile("ukulele", fname)
                 if (wav != null) {
-                    serveFileWithRange(wav, "audio/wav", headers, output, headOnly)
+                    serveFileWithRange(wav, guessMimeType(wav.name), headers, output, headOnly)
                 } else {
                     writeJson(output, 404, JSONObject().put("error", "Ukulele sample not found"), headOnly)
                 }
@@ -289,7 +392,7 @@ class LocalAppServer(
                 val fname = path.removePrefix("/audio_dataset/guitar/samples/")
                 val wav = dataStore.getSampleWavFile("guitar", fname)
                 if (wav != null) {
-                    serveFileWithRange(wav, "audio/wav", headers, output, headOnly)
+                    serveFileWithRange(wav, guessMimeType(wav.name), headers, output, headOnly)
                 } else {
                     writeJson(output, 404, JSONObject().put("error", "Guitar sample not found"), headOnly)
                 }
@@ -299,7 +402,7 @@ class LocalAppServer(
                 val fname = path.removePrefix("/audio_dataset/vocal/samples/")
                 val wav = dataStore.getSampleWavFile("vocal", fname)
                 if (wav != null) {
-                    serveFileWithRange(wav, "audio/wav", headers, output, headOnly)
+                    serveFileWithRange(wav, guessMimeType(wav.name), headers, output, headOnly)
                 } else {
                     writeJson(output, 404, JSONObject().put("error", "Vocal sample not found"), headOnly)
                 }
@@ -309,7 +412,7 @@ class LocalAppServer(
                 val fname = path.removePrefix("/audio_dataset/samples/")
                 val wav = dataStore.getSampleWavFile("piano", fname)
                 if (wav != null) {
-                    serveFileWithRange(wav, "audio/wav", headers, output, headOnly)
+                    serveFileWithRange(wav, guessMimeType(wav.name), headers, output, headOnly)
                 } else {
                     writeJson(output, 404, JSONObject().put("error", "Piano sample not found"), headOnly)
                 }
@@ -333,14 +436,27 @@ class LocalAppServer(
                 writeJson(output, 404, JSONObject().put("error", "Session recording metadata not found"), headOnly)
                 return
             }
+            path == "/session_recordings/index.json" -> {
+                val indexFile = dataStore.sessionIndexFile
+                if (indexFile.exists() && indexFile.isFile) {
+                    serveFileWithRange(indexFile, guessMimeType(indexFile.name), headers, output, headOnly)
+                } else {
+                    writeJson(
+                        output,
+                        200,
+                        JSONObject().put("recordings", JSONArray()).put("updated_at", JSONObject.NULL),
+                        headOnly
+                    )
+                }
+                return
+            }
             path.startsWith("/session_recordings/") -> {
                 val rel = path.removePrefix("/session_recordings/").trim('/')
                 val segs = rel.split("/")
                 if (segs.size == 2 && segs[0] in VALID_INSTRUMENTS) {
-                    val wav = dataStore.getSessionRecordingWavFile(segs[0], segs[1])
-                    if (wav != null) {
-                        val mime = if (segs[1].endsWith(".json")) "application/json; charset=utf-8" else "audio/wav"
-                        serveFileWithRange(wav, mime, headers, output, headOnly)
+                    val file = dataStore.getSessionRecordingWavFile(segs[0], segs[1])
+                    if (file != null) {
+                        serveFileWithRange(file, guessMimeType(file.name), headers, output, headOnly)
                         return
                     }
                 }
@@ -352,7 +468,8 @@ class LocalAppServer(
                 return
             }
             path == "/api/feedback" -> {
-                val levelFilter = queryParams["level"] ?: queryParams["levelNumber"]
+                val levelFilter = queryParams["level"]?.takeIf { it.isNotBlank() }
+                    ?: queryParams["levelNumber"]?.takeIf { it.isNotBlank() }
                 val resp = dataStore.listFeedback(
                     instrumentFilter = queryParams["instrument"],
                     levelFilter = levelFilter,
@@ -363,7 +480,8 @@ class LocalAppServer(
                 return
             }
             path == "/api/feedback/export" -> {
-                val levelFilter = queryParams["level"] ?: queryParams["levelNumber"]
+                val levelFilter = queryParams["level"]?.takeIf { it.isNotBlank() }
+                    ?: queryParams["levelNumber"]?.takeIf { it.isNotBlank() }
                 val payloadObj = dataStore.exportFeedback(
                     instrumentFilter = queryParams["instrument"],
                     levelFilter = levelFilter,
@@ -386,7 +504,7 @@ class LocalAppServer(
             }
             path.startsWith("/audio_packs/") -> {
                 val rel = path.removePrefix("/audio_packs/")
-                if (hasPathTraversal(rel) || rel.contains("..")) {
+                if (hasPathTraversal(rel)) {
                     writeJson(output, 403, JSONObject().put("error", "Forbidden"), headOnly)
                     return
                 }
@@ -444,6 +562,11 @@ class LocalAppServer(
         serveBytesSliceWithRange(bytes, bytes.size, mime, headers, output, headOnly, cacheControl)
     }
 
+    private fun optStringSafe(obj: JSONObject, key: String): String {
+        if (!obj.has(key) || obj.isNull(key)) return ""
+        return obj.opt(key) as? String ?: ""
+    }
+
     private fun handlePost(
         path: String,
         queryParams: Map<String, String>,
@@ -464,14 +587,28 @@ class LocalAppServer(
                 "/api/dataset/sample" -> {
                     val data = JSONObject(body.toString(Charsets.UTF_8))
                     val meta = data.optJSONObject("metadata") ?: JSONObject()
-                    val b64 = data.optString("audioBase64", "")
+                    val b64 = optStringSafe(data, "audioBase64")
                     writeJson(output, 200, dataStore.saveDatasetSample("piano", meta, b64))
                 }
                 "/api/dataset/recalibrate" -> {
                     try {
                         writeJson(output, 200, dataStore.recalibrate("piano"))
                     } catch (e: IllegalStateException) {
-                        writeJson(output, 400, JSONObject().put("success", false).put("error", e.message))
+                        writeJson(
+                            output,
+                            400,
+                            JSONObject()
+                                .put("success", false)
+                                .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Calibration failed")
+                        )
+                    } catch (e: IllegalArgumentException) {
+                        writeJson(
+                            output,
+                            400,
+                            JSONObject()
+                                .put("success", false)
+                                .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Invalid calibration audio")
+                        )
                     }
                 }
                 "/api/dataset/reset" -> {
@@ -480,14 +617,28 @@ class LocalAppServer(
                 "/api/dataset/ukulele/sample" -> {
                     val data = JSONObject(body.toString(Charsets.UTF_8))
                     val meta = data.optJSONObject("metadata") ?: JSONObject()
-                    val b64 = data.optString("audioBase64", "")
+                    val b64 = optStringSafe(data, "audioBase64")
                     writeJson(output, 200, dataStore.saveDatasetSample("ukulele", meta, b64))
                 }
                 "/api/dataset/ukulele/recalibrate" -> {
                     try {
                         writeJson(output, 200, dataStore.recalibrate("ukulele"))
                     } catch (e: IllegalStateException) {
-                        writeJson(output, 400, JSONObject().put("success", false).put("error", e.message))
+                        writeJson(
+                            output,
+                            400,
+                            JSONObject()
+                                .put("success", false)
+                                .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Ukulele calibration failed")
+                        )
+                    } catch (e: IllegalArgumentException) {
+                        writeJson(
+                            output,
+                            400,
+                            JSONObject()
+                                .put("success", false)
+                                .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Invalid ukulele calibration audio")
+                        )
                     }
                 }
                 "/api/dataset/ukulele/reset" -> {
@@ -496,14 +647,28 @@ class LocalAppServer(
                 "/api/dataset/guitar/sample" -> {
                     val data = JSONObject(body.toString(Charsets.UTF_8))
                     val meta = data.optJSONObject("metadata") ?: JSONObject()
-                    val b64 = data.optString("audioBase64", "")
+                    val b64 = optStringSafe(data, "audioBase64")
                     writeJson(output, 200, dataStore.saveDatasetSample("guitar", meta, b64))
                 }
                 "/api/dataset/guitar/recalibrate" -> {
                     try {
                         writeJson(output, 200, dataStore.recalibrate("guitar"))
                     } catch (e: IllegalStateException) {
-                        writeJson(output, 400, JSONObject().put("success", false).put("error", e.message))
+                        writeJson(
+                            output,
+                            400,
+                            JSONObject()
+                                .put("success", false)
+                                .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Guitar calibration failed")
+                        )
+                    } catch (e: IllegalArgumentException) {
+                        writeJson(
+                            output,
+                            400,
+                            JSONObject()
+                                .put("success", false)
+                                .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Invalid guitar calibration audio")
+                        )
                     }
                 }
                 "/api/dataset/guitar/reset" -> {
@@ -512,22 +677,36 @@ class LocalAppServer(
                 "/api/dataset/vocal/sample" -> {
                     val data = JSONObject(body.toString(Charsets.UTF_8))
                     val meta = data.optJSONObject("metadata") ?: JSONObject()
-                    val b64 = data.optString("audioBase64", "")
+                    val b64 = optStringSafe(data, "audioBase64")
                     writeJson(output, 200, dataStore.saveDatasetSample("vocal", meta, b64))
                 }
                 "/api/dataset/vocal/recalibrate" -> {
                     try {
                         writeJson(output, 200, dataStore.recalibrate("vocal"))
                     } catch (e: IllegalStateException) {
-                        writeJson(output, 400, JSONObject().put("success", false).put("error", e.message))
+                        writeJson(
+                            output,
+                            400,
+                            JSONObject()
+                                .put("success", false)
+                                .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Vocal calibration failed")
+                        )
+                    } catch (e: IllegalArgumentException) {
+                        writeJson(
+                            output,
+                            400,
+                            JSONObject()
+                                .put("success", false)
+                                .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Invalid vocal calibration audio")
+                        )
                     }
                 }
                 "/api/dataset/vocal/reset" -> {
                     writeJson(output, 200, dataStore.resetDataset("vocal"))
                 }
                 "/api/sessions/recording/audio" -> {
-                    val inst = queryParams["instrument"] ?: "piano"
-                    val sid = queryParams["sessionId"] ?: "session"
+                    val inst = queryParams["instrument"]?.takeIf { it.isNotBlank() } ?: "piano"
+                    val sid = queryParams["sessionId"]?.takeIf { it.isNotBlank() } ?: "session"
                     writeJson(output, 200, dataStore.saveSessionRecordingAudio(inst, sid, body))
                 }
                 "/api/sessions/recording/meta" -> {
@@ -544,14 +723,28 @@ class LocalAppServer(
                             400,
                             JSONObject()
                                 .put("ok", false)
-                                .put("error", e.message ?: "Invalid feedback payload")
+                                .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Invalid feedback payload")
                         )
                     }
                 }
                 else -> writeJson(output, 404, JSONObject().put("error", "Unknown endpoint: $path"))
             }
+        } catch (e: IllegalArgumentException) {
+            writeJson(
+                output,
+                400,
+                JSONObject()
+                    .put("success", false)
+                    .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Invalid request")
+            )
         } catch (e: Exception) {
-            writeJson(output, 400, JSONObject().put("error", e.message ?: "Bad request"))
+            writeJson(
+                output,
+                400,
+                JSONObject()
+                    .put("success", false)
+                    .put("error", e.message?.takeIf { it.isNotBlank() } ?: "Bad request")
+            )
         }
     }
 
@@ -563,42 +756,48 @@ class LocalAppServer(
         headOnly: Boolean,
         cacheControl: String? = null
     ) {
-        val totalLen = file.length()
-        val rangeResult = parseByteRange(headers["range"], totalLen)
-        if (rangeResult is ByteRangeResult.Unsatisfiable) {
-            writeRangeNotSatisfiable(output, totalLen)
+        val raf = try {
+            RandomAccessFile(file, "r")
+        } catch (_: IOException) {
+            writeJson(output, 404, JSONObject().put("error", "File not found"), headOnly)
             return
         }
-        val extra = LinkedHashMap<String, String>()
-        extra["Accept-Ranges"] = "bytes"
-        if (cacheControl != null) {
-            extra["Cache-Control"] = cacheControl
-        }
-        when (rangeResult) {
-            is ByteRangeResult.Partial -> {
-                val length = rangeResult.end - rangeResult.start + 1L
-                extra["Content-Range"] = "bytes ${rangeResult.start}-${rangeResult.end}/$totalLen"
-                extra["Content-Length"] = length.toString()
-                writeHeaders(output, 206, "Partial Content", mimeType, extra)
-                if (!headOnly && length > 0L) {
-                    RandomAccessFile(file, "r").use { raf ->
-                        raf.seek(rangeResult.start)
-                        streamRandomAccessChunked(raf, length, output)
-                    }
-                }
-                output.flush()
+        raf.use { openRaf ->
+            val totalLen = openRaf.length()
+            val rangeResult = parseByteRange(headers["range"], totalLen)
+            if (rangeResult is ByteRangeResult.Unsatisfiable) {
+                writeRangeNotSatisfiable(output, totalLen)
+                return
             }
-            ByteRangeResult.Full -> {
-                extra["Content-Length"] = totalLen.toString()
-                writeHeaders(output, 200, "OK", mimeType, extra)
-                if (!headOnly && totalLen > 0L) {
-                    RandomAccessFile(file, "r").use { raf ->
-                        streamRandomAccessChunked(raf, totalLen, output)
-                    }
-                }
-                output.flush()
+            val extra = LinkedHashMap<String, String>()
+            extra["Accept-Ranges"] = "bytes"
+            if (cacheControl != null) {
+                extra["Cache-Control"] = cacheControl
             }
-            ByteRangeResult.Unsatisfiable -> Unit
+            when (rangeResult) {
+                is ByteRangeResult.Partial -> {
+                    val length = rangeResult.end - rangeResult.start + 1L
+                    extra["Content-Range"] = "bytes ${rangeResult.start}-${rangeResult.end}/$totalLen"
+                    extra["Content-Length"] = length.toString()
+                    if (!headOnly && length > 0L) {
+                        openRaf.seek(rangeResult.start)
+                    }
+                    writeHeaders(output, 206, "Partial Content", mimeType, extra)
+                    if (!headOnly && length > 0L) {
+                        streamRandomAccessChunked(openRaf, length, output)
+                    }
+                    output.flush()
+                }
+                ByteRangeResult.Full -> {
+                    extra["Content-Length"] = totalLen.toString()
+                    writeHeaders(output, 200, "OK", mimeType, extra)
+                    if (!headOnly && totalLen > 0L) {
+                        streamRandomAccessChunked(openRaf, totalLen, output)
+                    }
+                    output.flush()
+                }
+                ByteRangeResult.Unsatisfiable -> Unit
+            }
         }
     }
 
@@ -691,14 +890,15 @@ class LocalAppServer(
         headOnly: Boolean,
         cacheControl: String? = null
     ) {
-        if (firstStream is FileInputStream) {
+        if (firstStream.javaClass == FileInputStream::class.java) {
+            val fisStream = firstStream as FileInputStream
             val channelSize = try {
-                firstStream.channel.size()
+                fisStream.channel.size()
             } catch (_: Exception) {
                 -1L
             }
             if (channelSize >= 0L) {
-                firstStream.use { fis ->
+                fisStream.use { fis ->
                     val rangeResult = parseByteRange(headers["range"], channelSize)
                     if (rangeResult is ByteRangeResult.Unsatisfiable) {
                         writeRangeNotSatisfiable(output, channelSize)
@@ -714,9 +914,11 @@ class LocalAppServer(
                             val length = rangeResult.end - rangeResult.start + 1L
                             extra["Content-Range"] = "bytes ${rangeResult.start}-${rangeResult.end}/$channelSize"
                             extra["Content-Length"] = length.toString()
-                            writeHeaders(output, 206, "Partial Content", mimeType, extra)
                             if (!headOnly && length > 0L) {
                                 fis.channel.position(rangeResult.start)
+                            }
+                            writeHeaders(output, 206, "Partial Content", mimeType, extra)
+                            if (!headOnly && length > 0L) {
                                 copyStreamChunked(fis, length, output)
                             }
                             output.flush()
@@ -900,7 +1102,7 @@ class LocalAppServer(
     private fun parseByteRange(rangeHeader: String?, totalLen: Long): ByteRangeResult {
         if (rangeHeader == null) return ByteRangeResult.Full
         val trimmed = rangeHeader.trim()
-        if (!trimmed.lowercase().startsWith("bytes=")) return ByteRangeResult.Full
+        if (!trimmed.lowercase(Locale.ROOT).startsWith("bytes=")) return ByteRangeResult.Full
         if (totalLen <= 0L) return ByteRangeResult.Unsatisfiable
 
         val spec = trimmed.substring(6).substringBefore(',').trim()
@@ -970,6 +1172,11 @@ class LocalAppServer(
             403 -> "Forbidden"
             404 -> "Not Found"
             405 -> "Method Not Allowed"
+            411 -> "Length Required"
+            413 -> "Payload Too Large"
+            414 -> "URI Too Long"
+            431 -> "Request Header Fields Too Large"
+            501 -> "Not Implemented"
             else -> "Error"
         }
         writeResponse(
@@ -1029,29 +1236,192 @@ class LocalAppServer(
 
     private fun hasPathTraversal(rawPath: String): Boolean {
         if (rawPath.contains('\u0000') || rawPath.contains('\\')) return true
-        return rawPath.split('/').any { it == ".." }
+        return rawPath.split('/').any { it == ".." || it == "." }
     }
 
     private fun normalizeAssetPath(rawPath: String): String? {
         if (hasPathTraversal(rawPath)) return null
         val trimmed = rawPath.trimStart('/')
         val resolved = if (trimmed.isEmpty()) "index.html" else trimmed
-        if (resolved.contains("..") || resolved.contains('\\') || resolved.contains('\u0000')) return null
+        if (hasPathTraversal(resolved)) return null
         return resolved
     }
 
-    private fun readLine(input: InputStream): String? {
+    private fun percentDecodePath(raw: String): String? {
+        if (!raw.contains('%')) return raw
+        val out = ByteArrayOutputStream(raw.length)
+        var i = 0
+        val len = raw.length
+        while (i < len) {
+            val ch = raw[i]
+            if (ch == '%') {
+                if (i + 2 >= len) return null
+                val hi = hexDigitValue(raw[i + 1])
+                val lo = hexDigitValue(raw[i + 2])
+                if (hi < 0 || lo < 0) return null
+                out.write((hi shl 4) or lo)
+                i += 3
+            } else {
+                val start = i
+                while (i < len && raw[i] != '%') i++
+                out.write(raw.substring(start, i).toByteArray(Charsets.UTF_8))
+            }
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+
+    private fun hexDigitValue(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
+
+    private class LineTooLongException : Exception()
+
+    private sealed class ChunkedReadResult {
+        class Ok(val bytes: ByteArray) : ChunkedReadResult()
+        object TooLarge : ChunkedReadResult()
+        class Invalid(val reason: String) : ChunkedReadResult()
+    }
+
+    private fun readPostBody(
+        input: InputStream,
+        output: BufferedOutputStream,
+        headers: Map<String, String>,
+        conflictingContentLength: Boolean
+    ): ByteArray? {
+        if (conflictingContentLength) {
+            writeJson(output, 400, JSONObject().put("error", "Conflicting Content-Length headers"))
+            return null
+        }
+
+        val expectHeader = headers["expect"]?.trim()?.lowercase(Locale.ROOT)
+        val transferEncoding = headers["transfer-encoding"]?.trim()?.lowercase(Locale.ROOT)
+
+        if (!transferEncoding.isNullOrEmpty()) {
+            if (transferEncoding != "chunked") {
+                writeJson(output, 501, JSONObject().put("error", "Unsupported Transfer-Encoding"))
+                return null
+            }
+            if (expectHeader == "100-continue") {
+                output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                output.flush()
+            }
+            return when (val chunked = readChunkedBody(input, MAX_BODY_BYTES)) {
+                is ChunkedReadResult.Ok -> chunked.bytes
+                ChunkedReadResult.TooLarge -> {
+                    writeJson(output, 413, JSONObject().put("error", "Payload too large"))
+                    null
+                }
+                is ChunkedReadResult.Invalid -> {
+                    writeJson(output, 400, JSONObject().put("error", chunked.reason))
+                    null
+                }
+            }
+        }
+
+        val rawContentLength = headers["content-length"]?.trim()
+        val contentLength: Long = if (rawContentLength == null) {
+            0L
+        } else {
+            val parsed = rawContentLength.toLongOrNull()
+            if (parsed == null || parsed < 0L) {
+                writeJson(output, 400, JSONObject().put("error", "Invalid Content-Length"))
+                return null
+            }
+            if (parsed > MAX_BODY_BYTES.toLong()) {
+                writeJson(output, 413, JSONObject().put("error", "Payload too large"))
+                return null
+            }
+            parsed
+        }
+
+        if (expectHeader == "100-continue") {
+            output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.US_ASCII))
+            output.flush()
+        }
+
+        if (contentLength == 0L) return ByteArray(0)
+
+        val expectedLen = contentLength.toInt()
+        val body = readExactBytes(input, expectedLen)
+        if (body.size < expectedLen) {
+            writeJson(output, 400, JSONObject().put("error", "Truncated request body"))
+            return null
+        }
+        return body
+    }
+
+    private fun readChunkedBody(input: InputStream, maxBytes: Int): ChunkedReadResult {
+        val baos = ByteArrayOutputStream()
+        var total = 0L
+        while (true) {
+            val sizeLine = try {
+                readLine(input, MAX_HEADER_LINE_BYTES)
+            } catch (_: LineTooLongException) {
+                return ChunkedReadResult.Invalid("Chunk size line too long")
+            } ?: return ChunkedReadResult.Invalid("Unexpected EOF in chunked body")
+
+            val hexPart = sizeLine.substringBefore(';').trim()
+            if (hexPart.isEmpty()) return ChunkedReadResult.Invalid("Missing chunk size")
+            val chunkSize = hexPart.toLongOrNull(16)
+                ?: return ChunkedReadResult.Invalid("Invalid chunk size")
+            if (chunkSize < 0L) return ChunkedReadResult.Invalid("Negative chunk size")
+            if (chunkSize == 0L) {
+                var trailerCount = 0
+                while (true) {
+                    val trailer = try {
+                        readLine(input, MAX_HEADER_LINE_BYTES)
+                    } catch (_: LineTooLongException) {
+                        return ChunkedReadResult.Invalid("Chunk trailer line too long")
+                    } ?: break
+                    if (trailer.isEmpty()) break
+                    trailerCount++
+                    if (trailerCount > MAX_HEADER_COUNT) {
+                        return ChunkedReadResult.Invalid("Too many trailer headers")
+                    }
+                }
+                return ChunkedReadResult.Ok(baos.toByteArray())
+            }
+            if (chunkSize > maxBytes.toLong() || total + chunkSize > maxBytes.toLong()) {
+                return ChunkedReadResult.TooLarge
+            }
+            val chunkBytes = readExactBytes(input, chunkSize.toInt())
+            if (chunkBytes.size < chunkSize.toInt()) {
+                return ChunkedReadResult.Invalid("Truncated chunk data")
+            }
+            baos.write(chunkBytes)
+            total += chunkSize
+            val crlf = try {
+                readLine(input, 2)
+            } catch (_: LineTooLongException) {
+                return ChunkedReadResult.Invalid("Invalid chunk terminator")
+            } ?: return ChunkedReadResult.Invalid("Missing chunk terminator")
+            if (crlf.isNotEmpty()) {
+                return ChunkedReadResult.Invalid("Invalid chunk terminator")
+            }
+        }
+    }
+
+    private fun readLine(input: InputStream, maxLineBytes: Int = MAX_HEADER_LINE_BYTES): String? {
         val baos = ByteArrayOutputStream()
         var prev = -1
         while (true) {
             val b = input.read()
             if (b == -1) {
-                return if (baos.size() == 0) null else baos.toString("UTF-8")
+                if (baos.size() == 0) return null
+                if (baos.size() > maxLineBytes) throw LineTooLongException()
+                return baos.toString(Charsets.UTF_8.name())
             }
             if (b == '\n'.code) {
                 val bytes = baos.toByteArray()
                 val len = if (prev == '\r'.code && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
+                if (len > maxLineBytes) throw LineTooLongException()
                 return String(bytes, 0, len, Charsets.UTF_8)
+            }
+            if (baos.size() > maxLineBytes) {
+                throw LineTooLongException()
             }
             baos.write(b)
             prev = b
@@ -1089,6 +1459,14 @@ class LocalAppServer(
 
     companion object {
         private const val MAX_BODY_BYTES = 50 * 1024 * 1024 // 50 MB
+        private const val MAX_REQUEST_LINE_BYTES = 8 * 1024
+        private const val MAX_HEADER_LINE_BYTES = 8 * 1024
+        private const val MAX_HEADER_COUNT = 100
+        private const val BIND_RETRY_ATTEMPTS = 3
+        private const val BIND_RETRY_DELAY_MS = 50L
+        private const val MAX_WORKER_THREADS = 32
+        private const val MAX_QUEUED_CONNECTIONS = 128
+        private const val WORKER_KEEP_ALIVE_SEC = 30L
         const val STREAM_CHUNK_BYTES = 64 * 1024 // 64 KB chunked streaming
         const val IMMUTABLE_CACHE_CONTROL = "public, max-age=86400"
         private val VALID_INSTRUMENTS = setOf("piano", "ukulele", "guitar", "vocal")
@@ -1111,46 +1489,77 @@ class LocalAppServer(
         }
 
         /**
+         * Creates an O(1) size reader backed by Android [AssetManager.openFd] for uncompressed
+         * bundled APK assets. Returns `null` when an asset is compressed, has unknown length, or
+         * is absent so callers can fall back cleanly.
+         */
+        fun assetManagerSizeReader(
+            assetManager: AssetManager,
+            assetRoot: String = "www"
+        ): (String) -> Long? = { relPath ->
+            val normalizedRoot = assetRoot.trimEnd('/')
+            val normalizedRelPath = relPath.trimStart('/')
+            if (normalizedRelPath.isEmpty()) {
+                null
+            } else {
+                val fullPath = if (normalizedRoot.isEmpty()) {
+                    normalizedRelPath
+                } else {
+                    "$normalizedRoot/$normalizedRelPath"
+                }
+                try {
+                    assetManager.openFd(fullPath).use { afd ->
+                        val len = afd.length
+                        if (len >= 0L) len else null
+                    }
+                } catch (_: IOException) {
+                    null
+                }
+            }
+        }
+
+        /**
          * Creates a streaming opener backed by Android [AssetManager]: uses zero-copy
          * [AssetManager.openFd] for uncompressed `noCompress` media assets (`.m4a`, `.sf3`, `.wasm`,
-         * etc.), falling back to streamed [AssetManager.open] + [skipExact] for compressed assets.
+         * etc.), falling back to streamed [AssetManager.open] + [skipExact] for compressed assets
+         * or descriptors with unknown length (`afd.length < 0`).
          */
         fun assetManagerStreamOpener(
             assetManager: AssetManager,
             rootPrefix: String = "www"
         ): (String) -> StaticAssetStream? = { relPath ->
-            val fullPath = "$rootPrefix/$relPath"
-            val afd = try {
-                assetManager.openFd(fullPath)
-            } catch (_: Exception) {
-                null
+            val normalizedRoot = rootPrefix.trimEnd('/')
+            val normalizedRelPath = relPath.trimStart('/')
+            val fullPath = if (normalizedRoot.isEmpty()) {
+                normalizedRelPath
+            } else {
+                "$normalizedRoot/$normalizedRelPath"
             }
-            if (afd != null) {
-                val len = afd.length
-                afd.close()
-                if (len >= 0L) {
-                    StaticAssetStream(totalLength = len) { offset ->
-                        var fd: android.content.res.AssetFileDescriptor? = null
-                        try {
-                            fd = assetManager.openFd(fullPath)
-                            val stream = fd.createInputStream()
-                            fd = null // Ownership transferred to AutoCloseInputStream
-                            if (offset > 0L && !skipExact(stream, offset)) {
-                                stream.close()
-                                null
-                            } else {
-                                stream
-                            }
-                        } catch (_: Exception) {
-                            try {
-                                fd?.close()
-                            } catch (_: Exception) {
-                            }
+            val afdLen = try {
+                assetManager.openFd(fullPath).use { afd -> afd.length }
+            } catch (_: Exception) {
+                -1L
+            }
+            if (afdLen >= 0L) {
+                StaticAssetStream(totalLength = afdLen) { offset ->
+                    var fd: android.content.res.AssetFileDescriptor? = null
+                    try {
+                        fd = assetManager.openFd(fullPath)
+                        val stream = fd.createInputStream()
+                        fd = null // Ownership transferred to AutoCloseInputStream
+                        if (offset > 0L && !skipExact(stream, offset)) {
+                            stream.close()
                             null
+                        } else {
+                            stream
                         }
+                    } catch (_: Exception) {
+                        try {
+                            fd?.close()
+                        } catch (_: Exception) {
+                        }
+                        null
                     }
-                } else {
-                    null
                 }
             } else {
                 val probe = try {
@@ -1161,7 +1570,10 @@ class LocalAppServer(
                 if (probe == null) {
                     null
                 } else {
-                    probe.close()
+                    try {
+                        probe.close()
+                    } catch (_: Exception) {
+                    }
                     StaticAssetStream(totalLength = null) { offset ->
                         try {
                             val stream = assetManager.open(fullPath)
@@ -1180,7 +1592,7 @@ class LocalAppServer(
         }
 
         fun guessMimeType(path: String): String {
-            val lower = path.lowercase()
+            val lower = path.lowercase(Locale.ROOT)
             return when {
                 lower.endsWith(".html") || lower.endsWith(".htm") -> "text/html; charset=utf-8"
                 lower.endsWith(".js") || lower.endsWith(".mjs") -> "application/javascript; charset=utf-8"

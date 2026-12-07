@@ -349,4 +349,221 @@ class LocalAppServerRangeAndMediaTest {
             assertEquals("Expected 403 Forbidden for traversal path $attack", 403, status)
         }
     }
+
+    @Test
+    fun recognizesPackManifestJsonAlongsideLegacyManifestNames() {
+        // 1. Canonical pack_manifest.json written by tools/import_byo_song.py
+        val canonicalManifest = JSONObject()
+            .put("title", "BYO Imported Song")
+            .put("source", "import_byo_song")
+            .put("bpm", 104)
+            .toString(2)
+        dataStore.saveBackingPackFile("byo_imported", "pack_manifest.json", canonicalManifest.toByteArray(Charsets.UTF_8))
+        dataStore.saveBackingPackFile("byo_imported", "band.m4a", deterministicBytes(4096, seed = 11))
+
+        // 2. Fallback manifest.json
+        val fallbackManifest = JSONObject()
+            .put("title", "Legacy Manifest Song")
+            .put("source", "manifest_fallback")
+            .toString(2)
+        dataStore.saveBackingPackFile("byo_manifest", "manifest.json", fallbackManifest.toByteArray(Charsets.UTF_8))
+        dataStore.saveBackingPackFile("byo_manifest", "vocal.m4a", deterministicBytes(2048, seed = 19))
+
+        // 3. Precedence: pack_manifest.json wins over pack.json when both exist
+        dataStore.saveBackingPackFile(
+            "byo_precedence",
+            "pack.json",
+            JSONObject().put("title", "Older Pack Json").put("source", "legacy").toString().toByteArray(Charsets.UTF_8)
+        )
+        dataStore.saveBackingPackFile(
+            "byo_precedence",
+            "pack_manifest.json",
+            JSONObject().put("title", "Preferred Pack Manifest").put("source", "canonical").toString().toByteArray(Charsets.UTF_8)
+        )
+        dataStore.saveBackingPackFile("byo_precedence", "lead.m4a", deterministicBytes(1024, seed = 29))
+
+        val res = httpRequest("GET", "/api/backing/packs")
+        assertEquals(200, res.status)
+        val json = JSONObject(res.body.decodeToString())
+        assertEquals(4, json.getInt("total_packs"))
+
+        val byId = HashMap<String, JSONObject>()
+        val packs = json.getJSONArray("packs")
+        for (i in 0 until packs.length()) {
+            val p = packs.getJSONObject(i)
+            byId[p.getString("id")] = p
+        }
+
+        val imported = byId["byo_imported"]
+        assertNotNull(imported)
+        assertEquals("BYO Imported Song", imported!!.getString("title"))
+        assertEquals("import_byo_song", imported.getString("source"))
+        assertEquals(104, imported.getJSONObject("manifest").getInt("bpm"))
+
+        val fallback = byId["byo_manifest"]
+        assertNotNull(fallback)
+        assertEquals("Legacy Manifest Song", fallback!!.getString("title"))
+        assertEquals("manifest_fallback", fallback.getString("source"))
+        assertNotNull(fallback.optJSONObject("manifest"))
+
+        val prec = byId["byo_precedence"]
+        assertNotNull(prec)
+        assertEquals("Preferred Pack Manifest", prec!!.getString("title"))
+        assertEquals("canonical", prec.getString("source"))
+
+        // Existing pack.json pack still intact
+        assertEquals("Acoustic Campfire BYO", byId["byo_campfire"]!!.getString("title"))
+    }
+
+    @Test
+    fun usesO1StaticAssetSizeReaderAndHandlesAbsentDemosDirectoryGracefully() {
+        val isolatedBaseDir = tempFolder.newFolder("o1_size_reader_store")
+        val sizeReaderCalls = mutableListOf<String>()
+        val streamFallbackCalls = mutableListOf<String>()
+        val fallbackCompressedBytes = deterministicBytes(12_345, seed = 77)
+
+        val store = AppDataStore(
+            baseDir = isolatedBaseDir,
+            assetReader = { rel ->
+                streamFallbackCalls.add(rel)
+                if (rel == "audio_backing/l1_l2/frere_jacques_vocal.m4a") {
+                    ByteArrayInputStream(fallbackCompressedBytes)
+                } else {
+                    null
+                }
+            },
+            assetLister = { relDir ->
+                when (relDir) {
+                    // Simulate trimmed APK (User A2): audio_backing/demos/ does not exist
+                    "audio_backing/demos" -> throw java.io.IOException("Directory audio_backing/demos not packaged")
+                    "audio_backing/l1_l2" -> listOf("auld_lang_syne_band.m4a", "frere_jacques_vocal.m4a")
+                    "assets/soundfonts" -> listOf("studio_band.sf3")
+                    else -> emptyList()
+                }
+            },
+            staticAssetSizeReader = { rel ->
+                sizeReaderCalls.add(rel)
+                when (rel) {
+                    "audio_backing/l1_l2/auld_lang_syne_band.m4a" -> 449_999L
+                    "assets/soundfonts/studio_band.sf3" -> 9_305_378L
+                    // Returning null simulates a compressed asset -> cleanly falls back to assetReader
+                    else -> null
+                }
+            }
+        )
+
+        val first = store.listBackingPacks()
+        assertEquals(0, first.getInt("total_demos"))
+        assertEquals(0, first.getJSONArray("demos").length())
+        assertEquals(2, first.getInt("total_l1_l2"))
+        assertEquals(2, first.getInt("total_curriculum_tracks"))
+
+        val l1l2 = first.getJSONArray("l1_l2")
+        assertEquals("auld_lang_syne_band.m4a", l1l2.getJSONObject(0).getString("filename"))
+        assertEquals(449_999L, l1l2.getJSONObject(0).getLong("sizeBytes"))
+        assertEquals("frere_jacques_vocal.m4a", l1l2.getJSONObject(1).getString("filename"))
+        assertEquals(fallbackCompressedBytes.size.toLong(), l1l2.getJSONObject(1).getLong("sizeBytes"))
+
+        val soundfonts = first.getJSONArray("soundfonts")
+        assertEquals(1, soundfonts.length())
+        assertEquals(9_305_378L, soundfonts.getJSONObject(0).getLong("sizeBytes"))
+
+        // O(1) path avoided opening streams for openFd-sized assets
+        assertEquals(listOf("audio_backing/l1_l2/frere_jacques_vocal.m4a"), streamFallbackCalls)
+        assertTrue(sizeReaderCalls.contains("audio_backing/l1_l2/auld_lang_syne_band.m4a"))
+        assertTrue(sizeReaderCalls.contains("assets/soundfonts/studio_band.sf3"))
+
+        // Second call must hit the in-memory size cache with 0 extra I/O calls
+        val sizeCallsBefore = sizeReaderCalls.size
+        val streamCallsBefore = streamFallbackCalls.size
+        val second = store.listBackingPacks()
+        assertEquals(2, second.getInt("total_l1_l2"))
+        assertEquals(sizeCallsBefore, sizeReaderCalls.size)
+        assertEquals(streamCallsBefore, streamFallbackCalls.size)
+    }
+
+    @Test
+    fun handlesRangeEdgeCasesClampSuffixZeroByteNonBytesUnitAndSkipExact() {
+        // 1. Clamp end >= totalLen to totalLen - 1 across both static and cached assets
+        val clampedStatic = httpRequest("GET", "/audio_backing/demos/demo_uku_never_again_vocal.m4a", "bytes=159500-9999999")
+        assertEquals(206, clampedStatic.status)
+        assertEquals("bytes", clampedStatic.acceptRanges)
+        assertEquals("bytes 159500-${demoM4aBytes.size - 1}/${demoM4aBytes.size}", clampedStatic.contentRange)
+        assertEquals(500L, clampedStatic.contentLength)
+        assertArrayEquals(demoM4aBytes.copyOfRange(159500, demoM4aBytes.size), clampedStatic.body)
+
+        val clampedPack = httpRequest("GET", "/audio_packs/byo_campfire/vocal.m4a", "bytes=154500-9999999")
+        assertEquals(206, clampedPack.status)
+        assertEquals("bytes", clampedPack.acceptRanges)
+        assertEquals("bytes 154500-${packAudioBytes.size - 1}/${packAudioBytes.size}", clampedPack.contentRange)
+        assertEquals(500L, clampedPack.contentLength)
+        assertArrayEquals(packAudioBytes.copyOfRange(154500, packAudioBytes.size), clampedPack.body)
+
+        // 2. Suffix length > totalLen clamps start to 0 and serves the entire asset as 206
+        val hugeSuffixStatic = httpRequest("GET", "/assets/soundfonts/studio_band.sf3", "bytes=-9999999")
+        assertEquals(206, hugeSuffixStatic.status)
+        assertEquals("bytes", hugeSuffixStatic.acceptRanges)
+        assertEquals("bytes 0-${soundfontSf3Bytes.size - 1}/${soundfontSf3Bytes.size}", hugeSuffixStatic.contentRange)
+        assertEquals(soundfontSf3Bytes.size.toLong(), hugeSuffixStatic.contentLength)
+        assertArrayEquals(soundfontSf3Bytes, hugeSuffixStatic.body)
+
+        val hugeSuffixPack = httpRequest("GET", "/audio_packs/byo_campfire/vocal.m4a", "bytes=-9999999")
+        assertEquals(206, hugeSuffixPack.status)
+        assertEquals("bytes", hugeSuffixPack.acceptRanges)
+        assertEquals("bytes 0-${packAudioBytes.size - 1}/${packAudioBytes.size}", hugeSuffixPack.contentRange)
+        assertArrayEquals(packAudioBytes, hugeSuffixPack.body)
+
+        // 3. Empty 0-byte file: Range -> 416 with Content-Range: bytes */0; Full GET -> 200 with 0 bytes
+        dataStore.saveBackingPackFile("byo_campfire", "empty.m4a", ByteArray(0))
+        File(staticRootDir, "audio_backing/l1_l2").apply { mkdirs() }
+        File(staticRootDir, "audio_backing/l1_l2/empty.m4a").writeBytes(ByteArray(0))
+
+        val emptyPackRange = httpRequest("GET", "/audio_packs/byo_campfire/empty.m4a", "bytes=0-0")
+        assertEquals(416, emptyPackRange.status)
+        assertEquals("bytes", emptyPackRange.acceptRanges)
+        assertEquals("bytes */0", emptyPackRange.contentRange)
+
+        val emptyPackFull = httpRequest("GET", "/audio_packs/byo_campfire/empty.m4a")
+        assertEquals(200, emptyPackFull.status)
+        assertEquals("bytes", emptyPackFull.acceptRanges)
+        assertEquals(0L, emptyPackFull.contentLength)
+        assertEquals(0, emptyPackFull.body.size)
+
+        val emptyStaticRange = httpRequest("GET", "/audio_backing/l1_l2/empty.m4a", "bytes=0-0")
+        assertEquals(416, emptyStaticRange.status)
+        assertEquals("bytes", emptyStaticRange.acceptRanges)
+        assertEquals("bytes */0", emptyStaticRange.contentRange)
+
+        // 4. Non-"bytes=" Range unit is ignored -> 200 full payload with Accept-Ranges: bytes
+        val nonBytesUnit = httpRequest("GET", "/js/vendor/signalsmith_stretch/stretch.wasm", "items=0-15")
+        assertEquals(200, nonBytesUnit.status)
+        assertEquals("bytes", nonBytesUnit.acceptRanges)
+        assertNull(nonBytesUnit.contentRange)
+        assertArrayEquals(wasmBytes, nonBytesUnit.body)
+
+        // 5. Multi-range header serves first span cleanly as 206
+        val multiRange = httpRequest("GET", "/audio_packs/byo_campfire/vocal.m4a", "bytes=10-25, 100-120")
+        assertEquals(206, multiRange.status)
+        assertEquals("bytes", multiRange.acceptRanges)
+        assertEquals("bytes 10-25/${packAudioBytes.size}", multiRange.contentRange)
+        assertEquals(16L, multiRange.contentLength)
+        assertArrayEquals(packAudioBytes.copyOfRange(10, 26), multiRange.body)
+
+        // 6. LocalAppServer.skipExact handles streams whose skip() returns 0 and detects early EOF
+        val payload = deterministicBytes(256, seed = 5)
+        val zeroSkipStream = object : InputStream() {
+            private var idx = 0
+            override fun read(): Int = if (idx < payload.size) payload[idx++].toInt() and 0xFF else -1
+            override fun skip(n: Long): Long = 0L
+        }
+        assertTrue(LocalAppServer.skipExact(zeroSkipStream, 100L))
+        assertEquals(payload[100].toInt() and 0xFF, zeroSkipStream.read())
+
+        val shortStream = object : InputStream() {
+            private var idx = 0
+            override fun read(): Int = if (idx < 10) idx++ else -1
+            override fun skip(n: Long): Long = 0L
+        }
+        assertTrue(!LocalAppServer.skipExact(shortStream, 50L))
+    }
 }

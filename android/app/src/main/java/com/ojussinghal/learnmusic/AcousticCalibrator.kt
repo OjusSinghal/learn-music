@@ -77,6 +77,41 @@ object AcousticCalibrator {
     private const val LN2 = 0.6931471805599453
     private const val LN10 = 2.302585092994046
 
+    private val UKU_STRING_PROFILE_STEP_IDS = setOf(
+        "uku_step_02_open_g4",
+        "uku_step_04_open_e4",
+        "uku_step_05_open_a4",
+        "uku_step_06_fret_d4",
+        "uku_step_07_fret_f4",
+        "uku_step_08_fret_fs4",
+        "uku_step_09_fret_bb4",
+        "uku_step_29_e_fret3_g4",
+        "uku_step_30_g_fret2_a4",
+        "uku_step_31_c_fret4_e4"
+    )
+    private val GTR_POST_PROCESS_STEP_IDS = setOf(
+        "gtr_step_03_open_a2",
+        "gtr_step_04_open_d3",
+        "gtr_step_05_open_g3",
+        "gtr_step_06_open_b3",
+        "gtr_step_07_open_e4",
+        "gtr_step_08_fret_g2",
+        "gtr_step_09_fret_c3",
+        "gtr_step_10_fret_e3",
+        "gtr_step_11_fret_f3",
+        "gtr_step_12_fret_a3",
+        "gtr_step_13_fret_c4",
+        "gtr_step_14_fret_d4",
+        "gtr_step_19_dyn_soft",
+        "gtr_step_20_dyn_hard",
+        "gtr_step_21_noise_mute_slide",
+        "gtr_step_32_e2_fret5_a2",
+        "gtr_step_33_a2_fret5_d3",
+        "gtr_step_34_d3_fret5_g3",
+        "gtr_step_35_g3_fret4_b3",
+        "gtr_step_36_b3_fret5_e4"
+    )
+
     private val NOTE_NAMES = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
     private val HINDUSTANI_SCALE_NAMES = arrayOf(
         "Safed 1", "Kali 1", "Safed 2", "Kali 2", "Safed 3", "Safed 4",
@@ -173,30 +208,44 @@ object AcousticCalibrator {
             throw IllegalArgumentException("Invalid RIFF/WAVE header in ${file.name}")
         }
 
-        var pos = 12
+        var pos = 12L
+        var audioFormat = -1
         var channels = 1
         var sampleRate = 48000
         var bitsPerSample = 16
         var dataOffset = -1
         var dataSize = 0
+        val totalBytes = bytes.size.toLong()
 
-        while (pos + 8 <= bytes.size) {
-            val chunkId = String(bytes, pos, 4, Charsets.US_ASCII)
-            val chunkSize = bb.getInt(pos + 4)
-            val chunkStart = pos + 8
-            if (chunkId == "fmt " && chunkStart + 16 <= bytes.size) {
-                channels = max(1, bb.getShort(chunkStart + 2).toInt() and 0xFFFF)
-                sampleRate = max(8000, bb.getInt(chunkStart + 4))
-                bitsPerSample = bb.getShort(chunkStart + 14).toInt() and 0xFFFF
+        while (pos + 8L <= totalBytes) {
+            val posInt = pos.toInt()
+            val chunkId = String(bytes, posInt, 4, Charsets.US_ASCII)
+            val chunkSize = bb.getInt(posInt + 4).toLong() and 0xFFFFFFFFL
+            val chunkStart = pos + 8L
+            if (chunkId == "fmt ") {
+                if (chunkSize < 16L || chunkStart + 16L > totalBytes) {
+                    throw IllegalArgumentException("Truncated fmt chunk in ${file.name}")
+                }
+                val cs = chunkStart.toInt()
+                audioFormat = bb.getShort(cs).toInt() and 0xFFFF
+                channels = max(1, bb.getShort(cs + 2).toInt() and 0xFFFF)
+                sampleRate = max(8000, bb.getInt(cs + 4))
+                bitsPerSample = bb.getShort(cs + 14).toInt() and 0xFFFF
             } else if (chunkId == "data") {
-                dataOffset = chunkStart
-                dataSize = min(chunkSize, bytes.size - chunkStart)
+                dataOffset = chunkStart.toInt()
+                val remaining = (totalBytes - chunkStart).coerceAtLeast(0L)
+                dataSize = min(chunkSize, remaining).toInt()
                 break
             }
-            val padded = if (chunkSize % 2 == 1) chunkSize + 1 else chunkSize
-            pos = chunkStart + max(0, padded)
+            val padded = if ((chunkSize and 1L) == 1L) chunkSize + 1L else chunkSize
+            val nextPos = chunkStart + padded
+            if (nextPos <= pos || nextPos > totalBytes) break
+            pos = nextPos
         }
 
+        if (audioFormat != 1) {
+            throw IllegalArgumentException("Unsupported WAV audioFormat=$audioFormat (PCM=1 required) in ${file.name}")
+        }
         if (dataOffset < 0 || dataSize <= 0) {
             throw IllegalArgumentException("Missing PCM data chunk in ${file.name}")
         }
@@ -746,7 +795,7 @@ object AcousticCalibrator {
         }
 
         // Pass 2: single-note ukulele anchors (skip same-pitch alternate string steps so Open G/A/E anchors stay intact)
-        val wavByStepId = HashMap<String, WavData>()
+        val wavFileByStepId = HashMap<String, File>()
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
             val fname = s.optString("filename", "")
@@ -759,12 +808,14 @@ object AcousticCalibrator {
             if (expected.size != 1) continue
             val midi = expected[0]
             if (midi !in UKU_MIN_MIDI..UKU_MAX_MIDI) continue
-            val wav = readWavMono(f)
-            calSampleRate = wav.sampleRate
-            if (id.isNotEmpty()) wavByStepId[id] = wav
+            if (id in UKU_STRING_PROFILE_STEP_IDS) {
+                wavFileByStepId[id] = f
+            }
             if (cat == "string_positions" || id.startsWith("uku_step_29") || id.startsWith("uku_step_30") || id.startsWith("uku_step_31")) {
                 continue
             }
+            val wav = readWavMono(f)
+            calSampleRate = wav.sampleRate
             extractAnchorTemplate(wav, midi, silenceStats, UKU_HARMONICS, isUkulele = true)?.let {
                 anchorMap[midi] = it
             }
@@ -884,7 +935,7 @@ object AcousticCalibrator {
             )
             .put("templates", templatesJson)
             .put("inharmonicity", inharmJson)
-            .put("stringProfiles", buildUkuleleStringProfiles(wavByStepId, silenceStats))
+            .put("stringProfiles", buildUkuleleStringProfiles(wavFileByStepId, silenceStats))
             .put(
                 "benchmarkSummary",
                 JSONObject()
@@ -1075,9 +1126,10 @@ object AcousticCalibrator {
             .put("source", "physics_extrapolated")
     }
 
-    private fun buildUkuleleStringProfiles(wavByStepId: Map<String, WavData>, silence: SilenceStats): JSONObject {
+    private fun buildUkuleleStringProfiles(wavFileByStepId: Map<String, File>, silence: SilenceStats): JSONObject {
         fun sigFrom(stepId: String, midi: Int, sIdx: Int, fret: Int, label: String): JSONObject? {
-            val wav = wavByStepId[stepId] ?: return null
+            val file = wavFileByStepId[stepId] ?: return null
+            val wav = readWavMono(file)
             return extractStringPositionSig(wav, midi, silence, sIdx, fret, label, "measured")
         }
         val out = JSONObject()
@@ -1137,7 +1189,7 @@ object AcousticCalibrator {
         var silenceStats = defaultSilenceStats(GTR_SILENCE_FLOOR)
         var calSampleRate = 48000
         val anchorMap = HashMap<Int, AnchorResult>()
-        val wavByStepId = HashMap<String, WavData>()
+        val wavFileByStepId = HashMap<String, File>()
 
         // Pass 1: find silence recording
         var silenceFound = false
@@ -1152,7 +1204,6 @@ object AcousticCalibrator {
                     val wav = readWavMono(f)
                     calSampleRate = wav.sampleRate
                     silenceStats = analyzeSilence(wav, GTR_SILENCE_FLOOR, p90Mult = 1.85)
-                    if (id.isNotEmpty()) wavByStepId[id] = wav
                     silenceFound = true
                     break
                 }
@@ -1164,11 +1215,10 @@ object AcousticCalibrator {
                 val wav = readWavMono(fallbackSil)
                 calSampleRate = wav.sampleRate
                 silenceStats = analyzeSilence(wav, GTR_SILENCE_FLOOR, p90Mult = 1.85)
-                wavByStepId["gtr_step_01_silence"] = wav
             }
         }
 
-        // Pass 2: load step WAVs & extract 17 single-note anchor templates (skipping chords, dynamics/noise & string-position pairs)
+        // Pass 2: load anchor WAVs & extract 17 single-note anchor templates (skipping chords, dynamics/noise & string-position pairs)
         for (i in 0 until samples.length()) {
             val s = samples.optJSONObject(i) ?: continue
             val fname = s.optString("filename", "")
@@ -1178,9 +1228,9 @@ object AcousticCalibrator {
             val f = File(samplesDir, File(fname).name)
             if (!f.exists()) continue
 
-            val wav = readWavMono(f)
-            calSampleRate = wav.sampleRate
-            if (id.isNotEmpty()) wavByStepId[id] = wav
+            if (id in GTR_POST_PROCESS_STEP_IDS) {
+                wavFileByStepId[id] = f
+            }
 
             val isNonAnchorStep = cat == "string_positions" ||
                 cat == "dynamics_noise" ||
@@ -1200,6 +1250,8 @@ object AcousticCalibrator {
             val midi = expected[0]
             if (midi !in GTR_MIN_MIDI..GTR_MAX_MIDI) continue
 
+            val wav = readWavMono(f)
+            calSampleRate = wav.sampleRate
             extractGuitarAnchorTemplate(wav, midi, silenceStats)?.let {
                 anchorMap[midi] = it
             }
@@ -1217,12 +1269,10 @@ object AcousticCalibrator {
             "gtr_step_36_b3_fret5_e4"
         )
         for (optId in optionalIds) {
-            if (!wavByStepId.containsKey(optId)) {
+            if (!wavFileByStepId.containsKey(optId)) {
                 val f = File(samplesDir, "$optId.wav")
                 if (f.exists()) {
-                    val wav = readWavMono(f)
-                    calSampleRate = wav.sampleRate
-                    wavByStepId[optId] = wav
+                    wavFileByStepId[optId] = f
                 }
             }
         }
@@ -1278,14 +1328,26 @@ object AcousticCalibrator {
             inharmJson.put(midi.toString(), roundTo(bVal, 6))
         }
 
-        // Pass 4: dynamics & negative noise step metrics (Steps 19..21)
-        val softWav = wavByStepId["gtr_step_19_dyn_soft"]
-        val hardWav = wavByStepId["gtr_step_20_dyn_hard"]
-        val softPeak = if (softWav != null) measureClipPeakRms(softWav, 0.032) else 0.032
-        val hardPeak = if (hardWav != null) measureClipPeakRms(hardWav, 0.240) else 0.240
+        // Pass 4: dynamics & negative noise step metrics (Steps 19..21), loaded one WAV at a time
+        val softFile = wavFileByStepId["gtr_step_19_dyn_soft"]
+        val softPeak = if (softFile != null) {
+            val softWav = readWavMono(softFile)
+            calSampleRate = softWav.sampleRate
+            measureClipPeakRms(softWav, 0.032)
+        } else {
+            0.032
+        }
+        val hardFile = wavFileByStepId["gtr_step_20_dyn_hard"]
+        val hardPeak = if (hardFile != null) {
+            val hardWav = readWavMono(hardFile)
+            calSampleRate = hardWav.sampleRate
+            measureClipPeakRms(hardWav, 0.240)
+        } else {
+            0.240
+        }
 
         var finalRmsGate = silenceStats.recommendedRmsGate
-        if (softWav != null && softPeak > 0.008) {
+        if (softFile != null && softPeak > 0.008) {
             finalRmsGate = roundTo(
                 max(
                     0.0045,
@@ -1296,13 +1358,16 @@ object AcousticCalibrator {
         }
         val adjustedSilence = silenceStats.copy(recommendedRmsGate = finalRmsGate)
 
+        val noiseWav = wavFileByStepId["gtr_step_21_noise_mute_slide"]?.let { f ->
+            readWavMono(f).also { calSampleRate = it.sampleRate }
+        }
         val (chuckFlatness, squeakLowBandRatio) = measureGuitarNoiseMetrics(
-            wavByStepId["gtr_step_21_noise_mute_slide"],
+            noiseWav,
             adjustedSilence
         )
 
         // Pass 5: build all 5 canonical same-pitch stringProfiles (45, 50, 55, 59, 64)
-        val stringProfiles = buildGuitarStringProfiles(wavByStepId, adjustedSilence)
+        val stringProfiles = buildGuitarStringProfiles(wavFileByStepId, adjustedSilence)
 
         // Empirical low-body resonance estimate from bass anchors (MIDI 40..55)
         val bassAnchors = anchorMap.values.filter { it.midi in 40..55 }
@@ -1952,9 +2017,10 @@ object AcousticCalibrator {
         return makeGuitarPosSigJson(stringIdx, fret, label, r2, r3, r4, r5, bVal, "physics_extrapolated")
     }
 
-    private fun buildGuitarStringProfiles(wavByStepId: Map<String, WavData>, silence: SilenceStats): JSONObject {
+    private fun buildGuitarStringProfiles(wavFileByStepId: Map<String, File>, silence: SilenceStats): JSONObject {
         fun sigFrom(stepId: String, midi: Int, sIdx: Int, fret: Int, label: String): JSONObject? {
-            val wav = wavByStepId[stepId] ?: return null
+            val file = wavFileByStepId[stepId] ?: return null
+            val wav = readWavMono(file)
             return extractGuitarStringPositionSig(wav, midi, silence, sIdx, fret, label, "measured")
         }
 
@@ -1964,7 +2030,7 @@ object AcousticCalibrator {
         val a2Open = sigFrom("gtr_step_03_open_a2", 45, 4, 0, "A2·O")
             ?: makeGuitarPosSigJson(4, 0, "A2·O", 0.92, 0.68, 0.44, 0.26, 0.000050, "physics_default")
         var e2F5 = sigFrom("gtr_step_32_e2_fret5_a2", 45, 5, 5, "E2·f5")
-        val e2F5Cal = e2F5 != null && wavByStepId.containsKey("gtr_step_03_open_a2")
+        val e2F5Cal = e2F5 != null && wavFileByStepId.containsKey("gtr_step_03_open_a2")
         if (e2F5 == null) {
             e2F5 = extrapolateGuitarFrettedSig(
                 listOf(sigFrom("gtr_step_08_fret_g2", 43, 5, 3, "E2·f3")),
@@ -1981,7 +2047,7 @@ object AcousticCalibrator {
         val d3Open = sigFrom("gtr_step_04_open_d3", 50, 3, 0, "D3·O")
             ?: makeGuitarPosSigJson(3, 0, "D3·O", 0.78, 0.52, 0.30, 0.16, 0.000065, "physics_default")
         var a2F5 = sigFrom("gtr_step_33_a2_fret5_d3", 50, 4, 5, "A2·f5")
-        val a2F5Cal = a2F5 != null && wavByStepId.containsKey("gtr_step_04_open_d3")
+        val a2F5Cal = a2F5 != null && wavFileByStepId.containsKey("gtr_step_04_open_d3")
         if (a2F5 == null) {
             a2F5 = extrapolateGuitarFrettedSig(
                 listOf(sigFrom("gtr_step_09_fret_c3", 48, 4, 3, "A2·f3")),
@@ -1998,7 +2064,7 @@ object AcousticCalibrator {
         val g3Open = sigFrom("gtr_step_05_open_g3", 55, 2, 0, "G3·O")
             ?: makeGuitarPosSigJson(2, 0, "G3·O", 0.68, 0.42, 0.24, 0.10, 0.000090, "physics_default")
         var d3F5 = sigFrom("gtr_step_34_d3_fret5_g3", 55, 3, 5, "D3·f5")
-        val d3F5Cal = d3F5 != null && wavByStepId.containsKey("gtr_step_05_open_g3")
+        val d3F5Cal = d3F5 != null && wavFileByStepId.containsKey("gtr_step_05_open_g3")
         if (d3F5 == null) {
             d3F5 = extrapolateGuitarFrettedSig(
                 listOf(
@@ -2018,7 +2084,7 @@ object AcousticCalibrator {
         val b3Open = sigFrom("gtr_step_06_open_b3", 59, 1, 0, "B3·O")
             ?: makeGuitarPosSigJson(1, 0, "B3·O", 0.63, 0.40, 0.24, 0.12, 0.000085, "physics_default")
         var g3F4 = sigFrom("gtr_step_35_g3_fret4_b3", 59, 2, 4, "G3·f4")
-        val g3F4Cal = g3F4 != null && wavByStepId.containsKey("gtr_step_06_open_b3")
+        val g3F4Cal = g3F4 != null && wavFileByStepId.containsKey("gtr_step_06_open_b3")
         if (g3F4 == null) {
             g3F4 = extrapolateGuitarFrettedSig(
                 listOf(sigFrom("gtr_step_12_fret_a3", 57, 2, 2, "G3·f2")),
@@ -2035,7 +2101,7 @@ object AcousticCalibrator {
         val e4Open = sigFrom("gtr_step_07_open_e4", 64, 0, 0, "E4·O")
             ?: makeGuitarPosSigJson(0, 0, "E4·O", 0.62, 0.42, 0.26, 0.12, 0.000105, "physics_default")
         var b3F5 = sigFrom("gtr_step_36_b3_fret5_e4", 64, 1, 5, "B3·f5")
-        val b3F5Cal = b3F5 != null && wavByStepId.containsKey("gtr_step_07_open_e4")
+        val b3F5Cal = b3F5 != null && wavFileByStepId.containsKey("gtr_step_07_open_e4")
         if (b3F5 == null) {
             b3F5 = extrapolateGuitarFrettedSig(
                 listOf(
@@ -2270,7 +2336,7 @@ object AcousticCalibrator {
 
         // Stage 3: Fast 4096-pt Wiener-Khinchin NSDF + Unbiased CMNDF multi-candidate generator
         val tauMin = max(2, floor(sr.toDouble() / maxFreqHz).toInt())
-        val tauMax = min(720, min(VOCAL_SUB_WIN_SIZE - 4, ceil(sr.toDouble() / minFreqHz).toInt()))
+        val tauMax = min(VOCAL_SUB_WIN_SIZE - 4, ceil(sr.toDouble() / minFreqHz).toInt())
         if (tauMax <= tauMin + 2) return null
 
         val r = wienerKhinchinAcf(bpSub, tauMax)

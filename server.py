@@ -95,6 +95,42 @@ def _sanitize_session_id(raw):
     return cleaned or "session"
 
 
+def _sanitize_song_id(raw):
+    base = str(raw or "").strip().replace("\\", "/").split("/")[-1]
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", base).lstrip(".")
+    if not cleaned or cleaned in (".", ".."):
+        return f"song_{os.urandom(4).hex()}"
+    return cleaned
+
+
+def _sanitize_sample_filename(raw_filename, fallback_stem, default_prefix=""):
+    fb_base = str(fallback_stem or "").strip().replace("\\", "/").split("/")[-1]
+    fb_clean = re.sub(r"[^a-zA-Z0-9._-]+", "_", fb_base)
+    if fb_clean.lower().endswith(".wav"):
+        fb_clean = fb_clean[:-4]
+    fb_clean = fb_clean.lstrip(".")
+    if not fb_clean or fb_clean in (".", ".."):
+        fb_clean = f"{default_prefix}sample_{int(time.time())}"
+
+    raw_str = str(raw_filename or "").strip()
+    base = raw_str.replace("\\", "/").split("/")[-1]
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]+", "_", base)
+    if cleaned.lower().endswith(".wav"):
+        cleaned = cleaned[:-4]
+    stem = cleaned.lstrip(".")
+    if not stem or stem in (".", ".."):
+        stem = fb_clean
+    return f"{stem}.wav"
+
+
+def _ensure_under_dir(base_dir, filename):
+    base_real = os.path.realpath(base_dir)
+    target_real = os.path.realpath(os.path.join(base_real, filename))
+    if target_real == base_real or not target_real.startswith(base_real + os.sep):
+        raise ValueError("Invalid path")
+    return target_real
+
+
 def _atomic_write_bytes(path, data_bytes):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp_path = f"{path}.{threading.get_ident()}.tmp"
@@ -297,7 +333,7 @@ def _compute_feedback_summary(entries):
 
 def _filter_feedback_entries(entries, instrument=None, level=None, lesson_id=None, part_id=None):
     ordered = list(entries)
-    ordered.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
+    ordered.sort(key=lambda e: (str(e.get("timestamp") or ""), str(e.get("id") or "")), reverse=True)
 
     inst_q = str(instrument).strip().lower() if instrument is not None and str(instrument).strip() else None
     lesson_q = str(lesson_id).strip() if lesson_id is not None and str(lesson_id).strip() else None
@@ -413,7 +449,7 @@ def _save_feedback_entry(payload):
         else:
             entries.insert(0, entry)
 
-        entries.sort(key=lambda e: str(e.get("timestamp") or ""), reverse=True)
+        entries.sort(key=lambda e: (str(e.get("timestamp") or ""), str(e.get("id") or "")), reverse=True)
         updated_log = {
             "version": FEEDBACK_SCHEMA_VERSION,
             "updatedAt": now_iso,
@@ -629,7 +665,7 @@ def _list_backing_packs():
             if not os.path.isdir(pack_dir):
                 continue
             manifest_data = None
-            for mname in ("pack.json", "manifest.json"):
+            for mname in ("pack_manifest.json", "pack.json", "manifest.json"):
                 mpath = os.path.join(pack_dir, mname)
                 if os.path.isfile(mpath):
                     try:
@@ -1148,19 +1184,24 @@ class MidiParser:
     @staticmethod
     def parse(midi_bytes):
         try:
+            if not midi_bytes or len(midi_bytes) < 14:
+                return {"error": "Invalid MIDI file (header too short)"}
             stream = io.BytesIO(midi_bytes)
+            total_bytes = len(midi_bytes)
             header_chunk = stream.read(4)
             if header_chunk != b'MThd':
                 return {"error": "Invalid MIDI file (header mismatch)"}
             
             header_length = struct.unpack(">I", stream.read(4))[0]
+            if header_length < 6 or header_length > (total_bytes - stream.tell()):
+                return {"error": f"Invalid MIDI header length: {header_length}"}
             fmt, num_tracks, division = struct.unpack(">HHH", stream.read(6))
             
             # Skip any extra header bytes
             if header_length > 6:
                 stream.read(header_length - 6)
             
-            ticks_per_beat = division if not (division & 0x8000) else 480
+            ticks_per_beat = max(1, division) if not (division & 0x8000) else 480
             all_notes = []
             tempo = 500000 # default 120 BPM (500,000 microseconds per beat)
             beats_per_measure = 4
@@ -1168,22 +1209,31 @@ class MidiParser:
             key_signature = "C"
             song_title = "Imported MIDI Song"
             
-            for track_idx in range(num_tracks):
+            parsed_tracks = 0
+            while parsed_tracks < num_tracks and stream.tell() < total_bytes:
+                if total_bytes - stream.tell() < 8:
+                    return {"error": "Truncated MIDI chunk header"}
                 track_chunk = stream.read(4)
-                if track_chunk != b'MTrk':
-                    break
                 track_len = struct.unpack(">I", stream.read(4))[0]
+                if track_len > (total_bytes - stream.tell()):
+                    return {"error": f"Invalid or truncated MIDI chunk length: {track_len}"}
+                if track_chunk != b'MTrk':
+                    stream.read(track_len)
+                    continue
+                track_idx = parsed_tracks
+                parsed_tracks += 1
                 track_data = stream.read(track_len)
+                track_size = len(track_data)
                 t_stream = io.BytesIO(track_data)
                 
                 current_tick = 0
                 running_status = 0
-                active_notes = {} # note_number -> start_tick
+                active_notes = {} # ((channel << 8) | note_number) -> start_tick
                 
-                while t_stream.tell() < track_len:
-                    # Read delta time (variable length)
+                while t_stream.tell() < track_size:
+                    # Read delta time (variable length, up to 4 bytes)
                     delta = 0
-                    while True:
+                    for _ in range(4):
                         b = t_stream.read(1)
                         if not b:
                             break
@@ -1201,15 +1251,22 @@ class MidiParser:
                         status = first_byte
                         if status < 0xF0:
                             running_status = status
+                        elif status <= 0xF7:
+                            running_status = 0
                     else:
                         status = running_status
                         t_stream.seek(-1, io.SEEK_CUR)
+                    if status < 0x80:
+                        break
                     
                     if status == 0xFF: # Meta event
-                        meta_type = ord(t_stream.read(1))
+                        mt = t_stream.read(1)
+                        if not mt:
+                            break
+                        meta_type = ord(mt)
                         # Read length
                         m_len = 0
-                        while True:
+                        for _ in range(4):
                             b = t_stream.read(1)
                             if not b:
                                 break
@@ -1219,11 +1276,13 @@ class MidiParser:
                                 break
                         m_data = t_stream.read(m_len)
                         if meta_type == 0x51 and len(m_data) == 3: # Set Tempo
-                            tempo = (m_data[0] << 16) | (m_data[1] << 8) | m_data[2]
+                            parsed_tempo = (m_data[0] << 16) | (m_data[1] << 8) | m_data[2]
+                            if parsed_tempo > 0:
+                                tempo = parsed_tempo
                         elif meta_type == 0x58 and len(m_data) >= 2: # Time Signature
                             if m_data[0] > 0:
                                 beats_per_measure = m_data[0]
-                                beat_type = 1 << m_data[1]
+                                beat_type = 1 << min(6, m_data[1])
                         elif meta_type == 0x59 and len(m_data) >= 2: # Key Signature
                             sf = m_data[0] - 256 if m_data[0] > 127 else m_data[0]
                             mi = m_data[1]
@@ -1242,13 +1301,34 @@ class MidiParser:
                             txt = m_data.decode("utf-8", errors="ignore").strip()
                             if txt and song_title == "Imported MIDI Song":
                                 song_title = txt
+                    elif status in (0xF0, 0xF7): # SysEx event
+                        s_len = 0
+                        for _ in range(4):
+                            b = t_stream.read(1)
+                            if not b:
+                                break
+                            val = ord(b)
+                            s_len = (s_len << 7) | (val & 0x7F)
+                            if not (val & 0x80):
+                                break
+                        t_stream.read(s_len)
+                    elif status == 0xF2: # Song Position Pointer (2 data bytes)
+                        t_stream.read(2)
+                    elif status in (0xF1, 0xF3): # MTC Quarter Frame / Song Select (1 data byte)
+                        t_stream.read(1)
+                    elif 0xF4 <= status <= 0xF6 or 0xF8 <= status <= 0xFE:
+                        # Tune Request / Undefined System Common / System Real-Time (0 data bytes)
+                        pass
                     elif (status & 0xF0) == 0x90: # Note On
-                        note_num = ord(t_stream.read(1))
-                        vel = ord(t_stream.read(1))
+                        nb = t_stream.read(2)
+                        if len(nb) < 2:
+                            break
+                        note_num, vel = nb[0], nb[1]
+                        note_key = ((status & 0x0F) << 8) | note_num
                         if vel > 0:
-                            active_notes[note_num] = current_tick
-                        elif note_num in active_notes:
-                            start = active_notes.pop(note_num)
+                            active_notes[note_key] = current_tick
+                        elif note_key in active_notes:
+                            start = active_notes.pop(note_key)
                             dur = current_tick - start
                             all_notes.append({
                                 "pitch": note_num,
@@ -1257,10 +1337,13 @@ class MidiParser:
                                 "track": track_idx
                             })
                     elif (status & 0xF0) == 0x80: # Note Off
-                        note_num = ord(t_stream.read(1))
-                        t_stream.read(1) # vel
-                        if note_num in active_notes:
-                            start = active_notes.pop(note_num)
+                        nb = t_stream.read(2)
+                        if len(nb) < 2:
+                            break
+                        note_num = nb[0]
+                        note_key = ((status & 0x0F) << 8) | note_num
+                        if note_key in active_notes:
+                            start = active_notes.pop(note_key)
                             dur = current_tick - start
                             all_notes.append({
                                 "pitch": note_num,
@@ -1273,9 +1356,10 @@ class MidiParser:
                     elif (status & 0xF0) in (0xC0, 0xD0):
                         t_stream.read(1)
             
-            quarter_bpm = 60000000.0 / tempo
+            safe_tempo = max(1, tempo)
+            quarter_bpm = 60000000.0 / safe_tempo
             effective_bpm = round(quarter_bpm * (beat_type / 4.0), 4)
-            sec_per_tick = (tempo / 1000000.0) / ticks_per_beat
+            sec_per_tick = (safe_tempo / 1000000.0) / ticks_per_beat
             ordered_raw = sorted(all_notes, key=lambda x: (x["tick"], x["pitch"]))
             ticks_per_measure = max(1, int(round(ticks_per_beat * beats_per_measure * (4.0 / beat_type))))
             first_tick = ordered_raw[0]["tick"] if ordered_raw else 0
@@ -1986,11 +2070,13 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
         elif parsed.path == "/api/songs/save":
             try:
                 data = json.loads(post_body.decode("utf-8"))
+                if not isinstance(data, dict):
+                    raise ValueError("Song payload must be a JSON object")
                 ServerFingeringEngine.ensure_song_fingering(data)
-                song_id = data.get("id", f"song_{os.urandom(4).hex()}")
-                filepath = os.path.join(SONGS_DIR, f"{song_id}.json")
-                with open(filepath, "w", encoding="utf-8") as f:
-                    json.dump(data, f, indent=2)
+                song_id = _sanitize_song_id(data.get("id"))
+                data["id"] = song_id
+                filepath = _ensure_under_dir(SONGS_DIR, f"{song_id}.json")
+                _atomic_write_bytes(filepath, json.dumps(data, indent=2).encode("utf-8"))
                 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -2005,24 +2091,27 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
 
         elif parsed.path == "/api/dataset/sample":
             try:
+                os.makedirs(SAMPLES_DIR, exist_ok=True)
                 data = json.loads(post_body.decode("utf-8"))
                 meta = data.get("metadata", {})
-                audio_b64 = data.get("audioBase64", "")
+                if not isinstance(meta, dict):
+                    meta = {}
+                audio_b64 = data.get("audioBase64") or ""
+                if not isinstance(audio_b64, str):
+                    audio_b64 = ""
                 
-                step_id = meta.get("id", f"sample_{int(time.time())}")
-                filename = meta.get("filename", f"{step_id}.wav")
-                if not filename.endswith(".wav"):
-                    filename += ".wav"
-                
-                wav_path = os.path.join(SAMPLES_DIR, filename)
+                step_id = str(meta.get("id") or f"sample_{int(time.time())}").strip() or f"sample_{int(time.time())}"
+                filename = _sanitize_sample_filename(meta.get("filename"), step_id, default_prefix="")
+                wav_path = _ensure_under_dir(SAMPLES_DIR, filename)
                 
                 # Write audio WAV file
                 if audio_b64:
-                    wav_bytes = base64.b64decode(audio_b64)
-                    with open(wav_path, "wb") as f:
-                        f.write(wav_bytes)
+                    cleaned_b64 = audio_b64.split("base64,", 1)[1] if "base64," in audio_b64 else audio_b64
+                    wav_bytes = base64.b64decode(cleaned_b64)
+                    _atomic_write_bytes(wav_path, wav_bytes)
                     meta["file_size_bytes"] = len(wav_bytes)
                 
+                meta["id"] = step_id
                 meta["filename"] = filename
                 meta["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                 meta["audio_url"] = f"/audio_dataset/samples/{filename}"
@@ -2047,8 +2136,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                     manifest["samples"].append(meta)
 
                 manifest["updated_at"] = meta["saved_at"]
-                with open(MANIFEST_PATH, "w", encoding="utf-8") as f:
-                    json.dump(manifest, f, indent=2)
+                _atomic_write_bytes(MANIFEST_PATH, json.dumps(manifest, indent=2).encode("utf-8"))
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -2123,21 +2211,23 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 os.makedirs(UKULELE_SAMPLES_DIR, exist_ok=True)
                 data = json.loads(post_body.decode("utf-8"))
                 meta = data.get("metadata", {})
-                audio_b64 = data.get("audioBase64", "")
+                if not isinstance(meta, dict):
+                    meta = {}
+                audio_b64 = data.get("audioBase64") or ""
+                if not isinstance(audio_b64, str):
+                    audio_b64 = ""
 
-                step_id = meta.get("id", f"uku_sample_{int(time.time())}")
-                raw_filename = meta.get("filename", f"{step_id}.wav")
-                filename = os.path.basename(raw_filename)
-                if not filename.endswith(".wav"):
-                    filename += ".wav"
+                step_id = str(meta.get("id") or f"uku_sample_{int(time.time())}").strip() or f"uku_sample_{int(time.time())}"
+                filename = _sanitize_sample_filename(meta.get("filename"), step_id, default_prefix="uku_")
+                wav_path = _ensure_under_dir(UKULELE_SAMPLES_DIR, filename)
 
-                wav_path = os.path.join(UKULELE_SAMPLES_DIR, filename)
                 if audio_b64:
-                    wav_bytes = base64.b64decode(audio_b64)
-                    with open(wav_path, "wb") as f:
-                        f.write(wav_bytes)
+                    cleaned_b64 = audio_b64.split("base64,", 1)[1] if "base64," in audio_b64 else audio_b64
+                    wav_bytes = base64.b64decode(cleaned_b64)
+                    _atomic_write_bytes(wav_path, wav_bytes)
                     meta["file_size_bytes"] = len(wav_bytes)
 
+                meta["id"] = step_id
                 meta["filename"] = filename
                 meta["instrument"] = "ukulele"
                 meta["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -2162,8 +2252,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 manifest["instrument"] = "ukulele"
                 manifest["updated_at"] = meta["saved_at"]
-                with open(UKULELE_MANIFEST_PATH, "w", encoding="utf-8") as f:
-                    json.dump(manifest, f, indent=2)
+                _atomic_write_bytes(UKULELE_MANIFEST_PATH, json.dumps(manifest, indent=2).encode("utf-8"))
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -2267,20 +2356,20 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 os.makedirs(VOCAL_SAMPLES_DIR, exist_ok=True)
                 data = json.loads(post_body.decode("utf-8"))
                 meta = data.get("metadata", {})
-                audio_b64 = data.get("audioBase64", "")
+                if not isinstance(meta, dict):
+                    meta = {}
+                audio_b64 = data.get("audioBase64") or ""
+                if not isinstance(audio_b64, str):
+                    audio_b64 = ""
 
-                step_id = meta.get("id", f"voc_sample_{int(time.time())}")
-                raw_filename = meta.get("filename", f"{step_id}.wav")
-                filename = os.path.basename(raw_filename)
-                if not filename.endswith(".wav"):
-                    filename += ".wav"
+                step_id = str(meta.get("id") or f"voc_sample_{int(time.time())}").strip() or f"voc_sample_{int(time.time())}"
+                filename = _sanitize_sample_filename(meta.get("filename"), step_id, default_prefix="voc_")
+                wav_path = _ensure_under_dir(VOCAL_SAMPLES_DIR, filename)
 
-                wav_path = os.path.join(VOCAL_SAMPLES_DIR, filename)
                 if audio_b64:
                     cleaned_b64 = audio_b64.split("base64,", 1)[1] if "base64," in audio_b64 else audio_b64
                     wav_bytes = base64.b64decode(cleaned_b64)
-                    with open(wav_path, "wb") as f:
-                        f.write(wav_bytes)
+                    _atomic_write_bytes(wav_path, wav_bytes)
                     meta["file_size_bytes"] = len(wav_bytes)
 
                 meta["id"] = step_id
@@ -2308,8 +2397,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 manifest["instrument"] = "vocal"
                 manifest["updated_at"] = meta["saved_at"]
-                with open(VOCAL_MANIFEST_PATH, "w", encoding="utf-8") as f:
-                    json.dump(manifest, f, indent=2)
+                _atomic_write_bytes(VOCAL_MANIFEST_PATH, json.dumps(manifest, indent=2).encode("utf-8"))
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -2417,23 +2505,18 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
                 meta = data.get("metadata", {})
                 if not isinstance(meta, dict):
                     meta = {}
-                audio_b64 = data.get("audioBase64", "")
+                audio_b64 = data.get("audioBase64") or ""
+                if not isinstance(audio_b64, str):
+                    audio_b64 = ""
 
-                step_id = str(meta.get("id") or f"gtr_sample_{int(time.time())}").strip()
-                raw_filename = str(meta.get("filename") or f"{step_id}.wav").strip()
-                filename = os.path.basename(raw_filename)
-                filename = re.sub(r"[^a-zA-Z0-9._-]+", "_", filename).lstrip(".")
-                if not filename:
-                    filename = f"gtr_sample_{int(time.time())}.wav"
-                if not filename.endswith(".wav"):
-                    filename += ".wav"
+                step_id = str(meta.get("id") or f"gtr_sample_{int(time.time())}").strip() or f"gtr_sample_{int(time.time())}"
+                filename = _sanitize_sample_filename(meta.get("filename"), step_id, default_prefix="gtr_")
+                wav_path = _ensure_under_dir(GUITAR_SAMPLES_DIR, filename)
 
-                wav_path = os.path.join(GUITAR_SAMPLES_DIR, filename)
                 if audio_b64:
                     cleaned_b64 = audio_b64.split("base64,", 1)[1] if "base64," in audio_b64 else audio_b64
                     wav_bytes = base64.b64decode(cleaned_b64)
-                    with open(wav_path, "wb") as f:
-                        f.write(wav_bytes)
+                    _atomic_write_bytes(wav_path, wav_bytes)
                     meta["file_size_bytes"] = len(wav_bytes)
 
                 meta["id"] = step_id
@@ -2461,8 +2544,7 @@ class PianoAppRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                 manifest["instrument"] = "guitar"
                 manifest["updated_at"] = meta["saved_at"]
-                with open(GUITAR_MANIFEST_PATH, "w", encoding="utf-8") as f:
-                    json.dump(manifest, f, indent=2)
+                _atomic_write_bytes(GUITAR_MANIFEST_PATH, json.dumps(manifest, indent=2).encode("utf-8"))
 
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")

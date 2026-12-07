@@ -1,6 +1,7 @@
 package com.ojussinghal.learnmusic
 
 import android.webkit.JavascriptInterface
+import java.util.Locale
 
 /**
  * JavaScript Bridge exposed on `window.LearnMusicAndroid`.
@@ -28,8 +29,8 @@ class AndroidJsBridge(
     }
 
     @JavascriptInterface
-    fun downloadDatasetZip(instrument: String) {
-        val inst = when (instrument.trim().lowercase()) {
+    fun downloadDatasetZip(instrument: String?) {
+        val inst = when (instrument.orEmpty().trim().lowercase(Locale.ROOT)) {
             "ukulele" -> "ukulele"
             "guitar" -> "guitar"
             "vocal" -> "vocal"
@@ -39,8 +40,9 @@ class AndroidJsBridge(
     }
 
     @JavascriptInterface
-    fun exportManifestJson(filename: String, jsonText: String) {
-        onExportManifestJson(filename, jsonText)
+    fun exportManifestJson(filename: String?, jsonText: String?) {
+        val safeName = sanitizeExportFilename(filename)
+        onExportManifestJson(safeName, jsonText.orEmpty())
     }
 
     @JavascriptInterface
@@ -51,4 +53,26 @@ class AndroidJsBridge(
 
     @JavascriptInterface
     fun ensureA2dpMediaMode(): String = onEnsureA2dpMediaMode()
+
+    companion object {
+        private val SAFE_FILENAME_CHARS = Regex("[^a-zA-Z0-9._-]")
+        private const val MAX_EXPORT_FILENAME_LEN = 128
+
+        internal fun sanitizeExportFilename(
+            raw: String?,
+            fallback: String = "acoustic_manifest.json"
+        ): String {
+            val leaf = raw.orEmpty()
+                .replace('\\', '/')
+                .substringAfterLast('/')
+                .trim()
+            val cleaned = SAFE_FILENAME_CHARS.replace(leaf, "_")
+                .trimStart('.')
+                .take(MAX_EXPORT_FILENAME_LEN)
+            if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+                return fallback
+            }
+            return cleaned
+        }
+    }
 }

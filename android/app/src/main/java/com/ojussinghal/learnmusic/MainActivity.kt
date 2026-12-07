@@ -3,6 +3,7 @@ package com.ojussinghal.learnmusic
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -13,11 +14,13 @@ import android.os.Bundle
 import android.provider.MediaStore
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
 import android.webkit.DownloadListener
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -38,6 +41,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONArray
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -60,19 +64,50 @@ class MainActivity : AppCompatActivity() {
     private var pendingWebPermissionRequest: PermissionRequest? = null
     private var pendingFilePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingCameraImageUri: Uri? = null
+    private var pendingCameraImageFile: File? = null
+    private var isWebViewDestroyed = false
+    private val activeDialogs = mutableSetOf<AlertDialog>()
+
+    private fun isUiAlive(): Boolean = !isFinishing && !isDestroyed
+
+    private fun isWebViewActive(): Boolean =
+        ::webView.isInitialized && !isWebViewDestroyed && isUiAlive()
+
+    private fun isLoopbackAppUri(uri: Uri?): Boolean {
+        if (uri == null || !::localServer.isInitialized) return false
+        val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        val host = uri.host?.lowercase(Locale.ROOT)
+        return scheme == "http" &&
+            (host == "127.0.0.1" || host == "localhost") &&
+            uri.port == localServer.port
+    }
 
     private val audioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             val req = pendingWebPermissionRequest
             pendingWebPermissionRequest = null
             if (req != null) {
+                if (!isUiAlive()) {
+                    try {
+                        req.deny()
+                    } catch (_: Exception) {
+                    }
+                    return@registerForActivityResult
+                }
                 if (granted) {
                     if (::audioRouteMonitor.isInitialized) {
                         audioRouteMonitor.ensureA2dpMediaMode()
                     }
-                    req.grant(req.resources)
+                    try {
+                        req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                    } catch (e: Exception) {
+                        Log.w(TAG, "WebView audio permission grant failed: ${e.message}")
+                    }
                 } else {
-                    req.deny()
+                    try {
+                        req.deny()
+                    } catch (_: Exception) {
+                    }
                     Toast.makeText(
                         this,
                         "Microphone permission is required for acoustic note detection, Ukulele/Guitar Tuner & Data Trainer.",
@@ -88,10 +123,15 @@ class MainActivity : AppCompatActivity() {
             pendingFilePathCallback = null
             val camUri = pendingCameraImageUri
             pendingCameraImageUri = null
+            val camFile = pendingCameraImageFile
+            pendingCameraImageFile = null
 
             if (callback == null) return@registerForActivityResult
 
             if (result.resultCode != Activity.RESULT_OK) {
+                if (camFile != null && camFile.exists() && camFile.length() == 0L) {
+                    camFile.delete()
+                }
                 callback.onReceiveValue(null)
                 return@registerForActivityResult
             }
@@ -108,8 +148,10 @@ class MainActivity : AppCompatActivity() {
                     data.data?.let { uris.add(it) }
                 }
             }
-            if (uris.isEmpty() && camUri != null) {
+            if (uris.isEmpty() && camUri != null && camFile != null && camFile.exists() && camFile.length() > 0L) {
                 uris.add(camUri)
+            } else if (camFile != null && camFile.exists() && camFile.length() == 0L) {
+                camFile.delete()
             }
             callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
         }
@@ -137,7 +179,8 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     emptyList()
                 }
-            }
+            },
+            staticAssetSizeReader = LocalAppServer.assetManagerSizeReader(assets)
         )
 
         localServer = LocalAppServer(
@@ -149,11 +192,12 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
             },
-            preferredPort = 18080
+            preferredPort = 18080,
+            staticAssetStreamOpener = LocalAppServer.assetManagerStreamOpener(assets)
         )
         localServer.start()
 
-        // 2. Build root container with safe-area padding for status & gesture bars
+        // 2. Build root container with safe-area padding for status, gesture bars, cutout & IME
         val rootLayout = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#0B0E14"))
         }
@@ -163,6 +207,7 @@ class MainActivity : AppCompatActivity() {
             overScrollMode = View.OVER_SCROLL_NEVER
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
+        isWebViewDestroyed = false
         rootLayout.addView(
             webView,
             FrameLayout.LayoutParams(
@@ -173,11 +218,17 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootLayout)
 
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { view, windowInsets ->
-            val insets = windowInsets.getInsets(
+            val sysAndCutout = windowInsets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
-            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
-            windowInsets
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                sysAndCutout.left,
+                sysAndCutout.top,
+                sysAndCutout.right,
+                maxOf(sysAndCutout.bottom, ime.bottom)
+            )
+            WindowInsetsCompat.CONSUMED
         }
 
         if (BuildConfig.DEBUG) {
@@ -200,12 +251,12 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
         }
 
-        // 4. Native USB/BLE MIDI Keyboard Bridge
+        // 4. Native USB/OTG & Virtual MIDI Keyboard Bridge
         midiBridge = AndroidMidiBridge(
             context = this,
             onNoteOn = { note, velocity ->
                 runOnUiThread {
-                    if (::webView.isInitialized) {
+                    if (isWebViewActive()) {
                         webView.evaluateJavascript(
                             "window.__learnMusicAndroidMidi && window.__learnMusicAndroidMidi.onNoteOn($note, $velocity);",
                             null
@@ -215,7 +266,7 @@ class MainActivity : AppCompatActivity() {
             },
             onNoteOff = { note ->
                 runOnUiThread {
-                    if (::webView.isInitialized) {
+                    if (isWebViewActive()) {
                         webView.evaluateJavascript(
                             "window.__learnMusicAndroidMidi && window.__learnMusicAndroidMidi.onNoteOff($note);",
                             null
@@ -224,9 +275,9 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onDevicesChanged = { names ->
-                val json = JSONArray(names).toString()
+                val json = AudioRouteMonitor.sanitizeJsonForJsEval(JSONArray(names).toString())
                 runOnUiThread {
-                    if (::webView.isInitialized) {
+                    if (isWebViewActive()) {
                         webView.evaluateJavascript(
                             "window.__learnMusicAndroidMidi && window.__learnMusicAndroidMidi.onDevicesChanged($json);",
                             null
@@ -243,7 +294,7 @@ class MainActivity : AppCompatActivity() {
             onRouteChanged = { route ->
                 val json = route.toJson()
                 runOnUiThread {
-                    if (::webView.isInitialized) {
+                    if (isWebViewActive()) {
                         webView.evaluateJavascript(
                             "window.__learnMusicOnAudioRouteChange && window.__learnMusicOnAudioRouteChange($json);",
                             null
@@ -258,6 +309,7 @@ class MainActivity : AppCompatActivity() {
         val jsBridge = AndroidJsBridge(
             onSetKeepScreenOn = { keepOn ->
                 runOnUiThread {
+                    if (!isUiAlive()) return@runOnUiThread
                     if (keepOn) {
                         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     } else {
@@ -276,52 +328,113 @@ class MainActivity : AppCompatActivity() {
         // 6. Clients for permissions, file/camera pickers, dialogs & downloads
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val uri = request.url ?: return false
-                val host = uri.host ?: ""
-                if (host == "127.0.0.1" || host == "localhost") {
+                val uri = request.url ?: return true
+                if (isLoopbackAppUri(uri)) {
                     val path = uri.path ?: ""
-                    if (path == "/api/dataset/zip") {
-                        exportDatasetZip("piano")
-                        return true
-                    }
-                    if (path == "/api/dataset/ukulele/zip") {
-                        exportDatasetZip("ukulele")
-                        return true
-                    }
-                    if (path == "/api/dataset/guitar/zip") {
-                        exportDatasetZip("guitar")
-                        return true
-                    }
-                    if (path == "/api/dataset/vocal/zip") {
-                        exportDatasetZip("vocal")
-                        return true
+                    when (path) {
+                        "/api/dataset/zip" -> {
+                            exportDatasetZip("piano")
+                            return true
+                        }
+                        "/api/dataset/ukulele/zip" -> {
+                            exportDatasetZip("ukulele")
+                            return true
+                        }
+                        "/api/dataset/guitar/zip" -> {
+                            exportDatasetZip("guitar")
+                            return true
+                        }
+                        "/api/dataset/vocal/zip" -> {
+                            exportDatasetZip("vocal")
+                            return true
+                        }
+                        "/api/feedback/export" -> {
+                            exportFeedbackJson(uri)
+                            return true
+                        }
                     }
                     return false
                 }
-                return try {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri))
-                    true
-                } catch (_: Exception) {
-                    false
+                val scheme = uri.scheme?.lowercase(Locale.ROOT)
+                if (scheme == "http" || scheme == "https") {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (e: Exception) {
+                        Log.w(TAG, "No external handler for URI: ${e.message}")
+                    }
                 }
+                // Never load external or non-loopback URLs inside this privileged WebView
+                return true
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail
+            ): Boolean {
+                Log.e(
+                    TAG,
+                    "WebView render process gone (didCrash=${detail.didCrash()}, priority=${detail.rendererPriorityAtExit()})"
+                )
+                if (view === webView && !isWebViewDestroyed) {
+                    isWebViewDestroyed = true
+                    try {
+                        (view.parent as? ViewGroup)?.removeView(view)
+                        view.destroy()
+                    } catch (_: Exception) {
+                    }
+                }
+                if (isUiAlive()) {
+                    val now = System.currentTimeMillis()
+                    val rapidRepeat = (now - lastRenderCrashRecoveryMs) < RENDER_CRASH_LOOP_WINDOW_MS
+                    lastRenderCrashRecoveryMs = now
+                    if (!rapidRepeat) {
+                        recreate()
+                    } else {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "WebView renderer stopped unexpectedly. Please reopen the app.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        finish()
+                    }
+                }
+                return true
             }
         }
 
         webView.setDownloadListener(DownloadListener { url, _, _, _, _ ->
+            val uri = try {
+                Uri.parse(url)
+            } catch (_: Exception) {
+                null
+            }
+            if (!isLoopbackAppUri(uri)) return@DownloadListener
+            val path = uri?.path ?: ""
             when {
-                url.contains("/api/dataset/vocal/zip") -> exportDatasetZip("vocal")
-                url.contains("/api/dataset/guitar/zip") -> exportDatasetZip("guitar")
-                url.contains("/api/dataset/ukulele/zip") -> exportDatasetZip("ukulele")
-                url.contains("/api/dataset/zip") -> exportDatasetZip("piano")
+                path.contains("/api/dataset/vocal/zip") -> exportDatasetZip("vocal")
+                path.contains("/api/dataset/guitar/zip") -> exportDatasetZip("guitar")
+                path.contains("/api/dataset/ukulele/zip") -> exportDatasetZip("ukulele")
+                path.contains("/api/dataset/zip") -> exportDatasetZip("piano")
+                path == "/api/feedback/export" && uri != null -> exportFeedbackJson(uri)
             }
         })
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
+                    if (!isUiAlive() || !isLoopbackAppUri(request.origin)) {
+                        try {
+                            request.deny()
+                        } catch (_: Exception) {
+                        }
+                        return@runOnUiThread
+                    }
                     val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
                     if (!wantsAudio) {
-                        request.deny()
+                        try {
+                            request.deny()
+                        } catch (_: Exception) {
+                        }
                         return@runOnUiThread
                     }
                     val hasMic = ContextCompat.checkSelfPermission(
@@ -332,11 +445,26 @@ class MainActivity : AppCompatActivity() {
                         if (::audioRouteMonitor.isInitialized) {
                             audioRouteMonitor.ensureA2dpMediaMode()
                         }
-                        request.grant(request.resources)
+                        try {
+                            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                        } catch (e: Exception) {
+                            Log.w(TAG, "WebView audio permission grant failed: ${e.message}")
+                        }
                     } else {
-                        pendingWebPermissionRequest?.deny()
+                        try {
+                            pendingWebPermissionRequest?.deny()
+                        } catch (_: Exception) {
+                        }
                         pendingWebPermissionRequest = request
                         audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest) {
+                runOnUiThread {
+                    if (pendingWebPermissionRequest === request) {
+                        pendingWebPermissionRequest = null
                     }
                 }
             }
@@ -346,20 +474,25 @@ class MainActivity : AppCompatActivity() {
                 filePathCallback: ValueCallback<Array<Uri>>,
                 fileChooserParams: FileChooserParams
             ): Boolean {
+                if (!isUiAlive()) {
+                    filePathCallback.onReceiveValue(null)
+                    return false
+                }
                 pendingFilePathCallback?.onReceiveValue(null)
                 pendingFilePathCallback = filePathCallback
                 pendingCameraImageUri = null
+                pendingCameraImageFile = null
 
                 val acceptTypes = fileChooserParams.acceptTypes
-                    .map { it.trim().lowercase() }
+                    .map { it.trim().lowercase(Locale.ROOT) }
                     .filter { it.isNotEmpty() }
                 val isImagePicker = acceptTypes.any { it.startsWith("image/") }
 
                 val contentIntent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = if (isImagePicker) "image/*" else "*/*"
-                    if (isImagePicker) {
-                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/png", "image/jpeg", "image/webp"))
+                    if (fileChooserParams.mode == FileChooserParams.MODE_OPEN_MULTIPLE) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
                 }
 
@@ -380,6 +513,8 @@ class MainActivity : AppCompatActivity() {
                     Log.e(TAG, "File chooser launch failed: ${e.message}")
                     pendingFilePathCallback?.onReceiveValue(null)
                     pendingFilePathCallback = null
+                    pendingCameraImageUri = null
+                    pendingCameraImageFile = null
                     false
                 }
             }
@@ -390,13 +525,42 @@ class MainActivity : AppCompatActivity() {
                 message: String,
                 result: JsResult
             ): Boolean {
-                AlertDialog.Builder(this@MainActivity)
+                if (!isUiAlive()) {
+                    result.cancel()
+                    return true
+                }
+                var answered = false
+                val dialog = AlertDialog.Builder(this@MainActivity)
                     .setTitle(R.string.app_name)
                     .setMessage(message)
-                    .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
-                    .setNegativeButton(android.R.string.cancel) { _, _ -> result.cancel() }
-                    .setOnCancelListener { result.cancel() }
-                    .show()
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        if (!answered) {
+                            answered = true
+                            result.confirm()
+                        }
+                    }
+                    .setNegativeButton(android.R.string.cancel) { _, _ ->
+                        if (!answered) {
+                            answered = true
+                            result.cancel()
+                        }
+                    }
+                    .setOnCancelListener {
+                        if (!answered) {
+                            answered = true
+                            result.cancel()
+                        }
+                    }
+                    .create()
+                dialog.setOnDismissListener {
+                    activeDialogs.remove(dialog)
+                    if (!answered) {
+                        answered = true
+                        result.cancel()
+                    }
+                }
+                activeDialogs.add(dialog)
+                dialog.show()
                 return true
             }
 
@@ -406,12 +570,36 @@ class MainActivity : AppCompatActivity() {
                 message: String,
                 result: JsResult
             ): Boolean {
-                AlertDialog.Builder(this@MainActivity)
+                if (!isUiAlive()) {
+                    result.cancel()
+                    return true
+                }
+                var answered = false
+                val dialog = AlertDialog.Builder(this@MainActivity)
                     .setTitle(R.string.app_name)
                     .setMessage(message)
-                    .setPositiveButton(android.R.string.ok) { _, _ -> result.confirm() }
-                    .setOnCancelListener { result.cancel() }
-                    .show()
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        if (!answered) {
+                            answered = true
+                            result.confirm()
+                        }
+                    }
+                    .setOnCancelListener {
+                        if (!answered) {
+                            answered = true
+                            result.cancel()
+                        }
+                    }
+                    .create()
+                dialog.setOnDismissListener {
+                    activeDialogs.remove(dialog)
+                    if (!answered) {
+                        answered = true
+                        result.cancel()
+                    }
+                }
+                activeDialogs.add(dialog)
+                dialog.show()
                 return true
             }
 
@@ -430,9 +618,16 @@ class MainActivity : AppCompatActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
+                    if (!isWebViewActive()) {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                        return
+                    }
                     webView.evaluateJavascript(
                         "(function(){ return window.__learnMusicHandleBack ? window.__learnMusicHandleBack() : false; })();"
                     ) { result ->
+                        if (!isUiAlive()) return@evaluateJavascript
                         if (result != "true") {
                             isEnabled = false
                             onBackPressedDispatcher.onBackPressed()
@@ -458,6 +653,9 @@ class MainActivity : AppCompatActivity() {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = false
         controller.isAppearanceLightNavigationBars = false
@@ -472,13 +670,17 @@ class MainActivity : AppCompatActivity() {
                 "${applicationContext.packageName}.fileprovider",
                 photoFile
             )
+            pendingCameraImageFile = photoFile
             pendingCameraImageUri = photoUri
             Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
                 putExtra(MediaStore.EXTRA_OUTPUT, photoUri)
+                clipData = ClipData.newRawUri("", photoUri)
                 addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
         } catch (e: Exception) {
             Log.w(TAG, "Camera capture unavailable: ${e.message}")
+            pendingCameraImageFile = null
+            pendingCameraImageUri = null
             null
         }
     }
@@ -487,7 +689,7 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.execute {
             try {
                 val zipBytes = dataStore.buildDatasetZipBytes(instrument)
-                val filename = when (instrument.trim().lowercase()) {
+                val filename = when (instrument.trim().lowercase(Locale.ROOT)) {
                     "ukulele" -> "ukulele_acoustic_dataset.zip"
                     "guitar" -> "guitar_acoustic_dataset.zip"
                     "vocal" -> "vocal_acoustic_dataset.zip"
@@ -495,10 +697,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 val outFile = File(File(cacheDir, "exports").apply { mkdirs() }, filename)
                 outFile.writeBytes(zipBytes)
-                shareExportedFile(outFile, "application/zip")
+                shareExportedFile(outFile, "application/zip", R.string.export_share_title)
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "Export ZIP failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    if (isUiAlive()) {
+                        Toast.makeText(this, "Export ZIP failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
@@ -507,20 +711,62 @@ class MainActivity : AppCompatActivity() {
     private fun exportManifestJsonFile(filename: String, jsonText: String) {
         ioExecutor.execute {
             try {
-                val safeName = File(filename).name.ifEmpty { "acoustic_manifest.json" }
+                val safeName = AndroidJsBridge.sanitizeExportFilename(filename)
                 val outFile = File(File(cacheDir, "exports").apply { mkdirs() }, safeName)
                 outFile.writeText(jsonText, Charsets.UTF_8)
-                shareExportedFile(outFile, "application/json")
+                shareExportedFile(outFile, "application/json", R.string.export_share_title)
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, "Export manifest failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    if (isUiAlive()) {
+                        Toast.makeText(this, "Export manifest failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
     }
 
-    private fun shareExportedFile(file: File, mimeType: String) {
+    private fun exportFeedbackJson(uri: Uri) {
+        val instrumentFilter = uri.getQueryParameter("instrument")?.takeIf { it.isNotBlank() }
+        val levelFilter = uri.getQueryParameter("level")?.takeIf { it.isNotBlank() }
+            ?: uri.getQueryParameter("levelNumber")?.takeIf { it.isNotBlank() }
+        val lessonIdFilter = uri.getQueryParameter("lessonId")?.takeIf { it.isNotBlank() }
+        val partIdFilter = uri.getQueryParameter("partId")?.takeIf { it.isNotBlank() }
+
+        ioExecutor.execute {
+            try {
+                val payload = dataStore.exportFeedback(
+                    instrumentFilter = instrumentFilter,
+                    levelFilter = levelFilter,
+                    lessonIdFilter = lessonIdFilter,
+                    partIdFilter = partIdFilter
+                )
+                val outFile = File(
+                    File(cacheDir, "exports").apply { mkdirs() },
+                    "learn_music_feedback.json"
+                )
+                outFile.writeText(payload.toString(2), Charsets.UTF_8)
+                shareExportedFile(
+                    file = outFile,
+                    mimeType = "application/json",
+                    chooserTitleResId = R.string.export_feedback_share_title
+                )
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isUiAlive()) {
+                        Toast.makeText(this, "Export feedback failed: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun shareExportedFile(
+        file: File,
+        mimeType: String,
+        chooserTitleResId: Int = R.string.export_share_title
+    ) {
         runOnUiThread {
+            if (!isUiAlive()) return@runOnUiThread
             try {
                 val uri = FileProvider.getUriForFile(
                     this,
@@ -531,9 +777,10 @@ class MainActivity : AppCompatActivity() {
                     type = mimeType
                     putExtra(Intent.EXTRA_STREAM, uri)
                     putExtra(Intent.EXTRA_SUBJECT, file.name)
+                    clipData = ClipData.newRawUri(file.name, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(Intent.createChooser(shareIntent, getString(R.string.export_share_title)))
+                startActivity(Intent.createChooser(shareIntent, getString(chooserTitleResId)))
             } catch (e: Exception) {
                 Toast.makeText(this, "Saved to ${file.name}", Toast.LENGTH_SHORT).show()
             }
@@ -542,14 +789,26 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        // Intentionally do NOT fire window.__learnMusicOnAppPause() or pause WebView here:
+        // translucent system dialogs (such as RECORD_AUDIO runtime permission prompts) trigger
+        // onPause() without backgrounding the Activity. Genuine app backgrounding is handled
+        // in onStop().
+    }
+
+    override fun onStop() {
+        super.onStop()
         if (::audioRouteMonitor.isInitialized) {
             audioRouteMonitor.stop()
         }
-        if (::webView.isInitialized) {
-            webView.evaluateJavascript(
-                "window.__learnMusicOnAppPause && window.__learnMusicOnAppPause();",
-                null
-            )
+        val awaitingSystemPrompt =
+            pendingWebPermissionRequest != null || pendingFilePathCallback != null
+        if (isWebViewActive()) {
+            if (!awaitingSystemPrompt) {
+                webView.evaluateJavascript(
+                    "window.__learnMusicOnAppPause && window.__learnMusicOnAppPause();",
+                    null
+                )
+            }
             webView.onPause()
         }
     }
@@ -560,30 +819,56 @@ class MainActivity : AppCompatActivity() {
             audioRouteMonitor.ensureA2dpMediaMode()
             audioRouteMonitor.start()
         }
-        if (::webView.isInitialized) {
+        if (isWebViewActive()) {
             webView.onResume()
         }
     }
 
     override fun onDestroy() {
-        pendingWebPermissionRequest?.deny()
+        for (dialog in activeDialogs.toList()) {
+            try {
+                dialog.dismiss()
+            } catch (_: Exception) {
+            }
+        }
+        activeDialogs.clear()
+
+        try {
+            pendingWebPermissionRequest?.deny()
+        } catch (_: Exception) {
+        }
         pendingWebPermissionRequest = null
         pendingFilePathCallback?.onReceiveValue(null)
         pendingFilePathCallback = null
+        pendingCameraImageUri = null
+        pendingCameraImageFile = null
 
         if (::audioRouteMonitor.isInitialized) audioRouteMonitor.stop()
         if (::midiBridge.isInitialized) midiBridge.stop()
         if (::localServer.isInitialized) localServer.stop()
         ioExecutor.shutdownNow()
 
-        if (::webView.isInitialized) {
-            webView.stopLoading()
-            webView.destroy()
+        if (::webView.isInitialized && !isWebViewDestroyed) {
+            isWebViewDestroyed = true
+            try {
+                webView.stopLoading()
+                webView.removeJavascriptInterface("LearnMusicAndroid")
+                webView.webChromeClient = null
+                webView.setDownloadListener(null)
+                (webView.parent as? ViewGroup)?.removeView(webView)
+                webView.destroy()
+            } catch (e: Exception) {
+                Log.w(TAG, "WebView destroy cleanup warning: ${e.message}")
+            }
         }
         super.onDestroy()
     }
 
     companion object {
         private const val TAG = "LearnMusicMain"
+        private const val RENDER_CRASH_LOOP_WINDOW_MS = 5_000L
+
+        @Volatile
+        private var lastRenderCrashRecoveryMs: Long = 0L
     }
 }

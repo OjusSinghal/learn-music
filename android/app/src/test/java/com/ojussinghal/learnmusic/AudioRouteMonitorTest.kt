@@ -408,4 +408,138 @@ class AudioRouteMonitorTest {
         assertEquals(btJson, bridge.ensureA2dpMediaMode())
         assertEquals(1, ensuredCount)
     }
+
+    @Test
+    fun prefersApi33ActiveOutputDevicesOverPairedButInactiveBluetoothA2dp() {
+        val pairedOutputs = listOf(
+            AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "Phone Speaker", isSink = true),
+            AudioDeviceSnapshot(AudioDeviceInfo.TYPE_WIRED_HEADPHONES, "Studio Headphones", isSink = true),
+            AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, "AirPods Pro", isSink = true)
+        )
+        val inputs = listOf(
+            AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BUILTIN_MIC, "Phone Mic", isSource = true)
+        )
+
+        // 1. User switched Media Output to Built-in Speaker while AirPods remain paired
+        val speakerActive = AudioRouteMonitor.resolveRoute(
+            outputs = pairedOutputs,
+            inputs = inputs,
+            isScoActive = false,
+            activeOutputDevices = listOf(
+                AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "Phone Speaker", isSink = true)
+            )
+        )
+        assertEquals("speaker", speakerActive.outputType)
+        assertEquals("Phone Speaker", speakerActive.outputName)
+        assertFalse(speakerActive.isBluetoothOutput)
+
+        // 2. User switched Media Output to Wired Headphones while AirPods remain paired
+        val wiredActive = AudioRouteMonitor.resolveFromAllDevices(
+            devices = pairedOutputs + inputs,
+            isScoActive = false,
+            activeOutputDevices = listOf(
+                AudioDeviceSnapshot(AudioDeviceInfo.TYPE_WIRED_HEADPHONES, "Studio Headphones", isSink = true)
+            )
+        )
+        assertEquals("wired", wiredActive.outputType)
+        assertEquals("Studio Headphones", wiredActive.outputName)
+        assertFalse(wiredActive.isBluetoothOutput)
+
+        // 3. Non-media activeOutputDevices (e.g., TYPE_TELEPHONY) falls back cleanly to outputs
+        val fallbackToOutputs = AudioRouteMonitor.resolveRoute(
+            outputs = pairedOutputs,
+            inputs = inputs,
+            isScoActive = false,
+            activeOutputDevices = listOf(
+                AudioDeviceSnapshot(AudioDeviceInfo.TYPE_TELEPHONY, "Telephony", isSink = true)
+            )
+        )
+        assertEquals("bluetooth_a2dp", fallbackToOutputs.outputType)
+        assertTrue(fallbackToOutputs.isBluetoothOutput)
+
+        // 4. Active Bluetooth SCO still overrides activeOutputDevices when SCO sink is present
+        val scoOverride = AudioRouteMonitor.resolveRoute(
+            outputs = pairedOutputs + AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "AirPods HFP", isSink = true),
+            inputs = inputs + AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, "AirPods HFP", isSource = true),
+            isScoActive = true,
+            activeOutputDevices = listOf(
+                AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "Phone Speaker", isSink = true)
+            )
+        )
+        assertEquals("bluetooth_sco", scoOverride.outputType)
+        assertEquals("bluetooth_sco", scoOverride.inputType)
+        assertTrue(scoOverride.isBluetoothOutput)
+        assertTrue(scoOverride.isBluetoothScoInput)
+    }
+
+    @Test
+    fun handlesSanitizeJsonForJsEvalAndActiveInputAndScoEdgeCases() {
+        // 1. Direct sanitizeJsonForJsEval escaping for WebView evaluateJavascript safety (incl. MIDI JSON arrays)
+        val rawArrayJson = "[\"Ojus's </script>\\nKeyboard\u2028Line\u2029End\"]"
+        val sanitized = AudioRouteMonitor.sanitizeJsonForJsEval(rawArrayJson)
+        assertFalse(sanitized.contains("</"))
+        assertFalse(sanitized.contains("\u2028"))
+        assertFalse(sanitized.contains("\u2029"))
+        assertTrue(sanitized.contains("<\\/script>"))
+        assertTrue(sanitized.contains("\\u2028"))
+        assertTrue(sanitized.contains("\\u2029"))
+        val roundTripped = org.json.JSONArray(sanitized)
+        assertEquals("Ojus's </script>\nKeyboard\u2028Line\u2029End", roundTripped.getString(0))
+
+        // 2. activeInputDevice with INPUT_UNKNOWN type falls back to best device in inputs
+        val unknownActiveFallback = AudioRouteMonitor.resolveRoute(
+            outputs = listOf(AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "Speaker", isSink = true)),
+            inputs = listOf(AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BUILTIN_MIC, "Internal Mic", isSource = true)),
+            isScoActive = false,
+            activeInputDevice = AudioDeviceSnapshot(AudioDeviceInfo.TYPE_TELEPHONY, "Telephony", isSource = true)
+        )
+        assertEquals("builtin", unknownActiveFallback.inputType)
+        assertEquals("Internal Mic", unknownActiveFallback.inputName)
+        assertFalse(unknownActiveFallback.isBluetoothScoInput)
+
+        // 3. isScoActive=true with empty inputs still flags bluetooth_sco input warning
+        val scoNoInputs = AudioRouteMonitor.resolveRoute(
+            outputs = listOf(AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER, "Speaker", isSink = true)),
+            inputs = emptyList(),
+            isScoActive = true
+        )
+        assertEquals("bluetooth_sco", scoNoInputs.inputType)
+        assertTrue(scoNoInputs.isBluetoothScoInput)
+
+        // 4. BLE Headset input loses to Built-in Mic when isScoActive=false, wins when isScoActive=true
+        val bleInputs = listOf(
+            AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BUILTIN_MIC, "Phone Mic", isSource = true),
+            AudioDeviceSnapshot(AudioDeviceInfo.TYPE_BLE_HEADSET, "LE Buds Mic", isSource = true)
+        )
+        val bleInactive = AudioRouteMonitor.resolveRoute(emptyList(), bleInputs, isScoActive = false)
+        assertEquals("builtin", bleInactive.inputType)
+        assertFalse(bleInactive.isBluetoothScoInput)
+
+        val bleActive = AudioRouteMonitor.resolveRoute(emptyList(), bleInputs, isScoActive = true)
+        assertEquals("bluetooth_sco", bleActive.inputType)
+        assertEquals("LE Buds Mic", bleActive.inputName)
+        assertTrue(bleActive.isBluetoothScoInput)
+
+        // 5. Explicit inputPriority ordering invariants
+        assertTrue(
+            AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_USB_HEADSET, false) >
+                AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_WIRED_HEADSET, false)
+        )
+        assertTrue(
+            AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_WIRED_HEADSET, false) >
+                AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_BUILTIN_MIC, false)
+        )
+        assertTrue(
+            AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_BUILTIN_MIC, false) >
+                AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, false)
+        )
+        assertTrue(
+            AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_BLUETOOTH_SCO, true) >
+                AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_BLE_HEADSET, true)
+        )
+        assertTrue(
+            AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_BLE_HEADSET, true) >
+                AudioRouteMonitor.inputPriority(AudioDeviceInfo.TYPE_USB_HEADSET, true)
+        )
+    }
 }

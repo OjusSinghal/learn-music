@@ -362,6 +362,7 @@ export class SoundCollectionTrainer {
         this.mic = mic;
         this.onProgressUpdate = options.onProgressUpdate || null;
         this.onProfileUpdated = options.onProfileUpdated || null;
+        this.onOpenChange = options.onOpenChange || null;
 
         this.instrument = options.instrument === "ukulele"
             ? "ukulele"
@@ -1150,20 +1151,47 @@ export class SoundCollectionTrainer {
         this.renderStepGrid();
         this.updateTotalProgressBadge();
         this.syncWithServer();
+        if (typeof this.onOpenChange === "function") {
+            this.onOpenChange(true);
+        }
+    }
+
+    /**
+     * Stop any active countdown/recording and release microphone hardware tracks.
+     */
+    releaseMicrophone({ stopTracks = true } = {}) {
+        this.stopAutoAdvanceTimer();
+        this.abortRecording();
+        if (this.recorder && typeof this.recorder.stopAudioPreview === "function") {
+            this.recorder.stopAudioPreview();
+        }
+        if (this.recorder && typeof this.recorder.releaseMicrophone === "function") {
+            this.recorder.releaseMicrophone({ stopTracks });
+        }
     }
 
     /**
      * Close the Trainer Modal
      */
     close() {
+        const wasOpen = Boolean(this.isOpen);
         this.isOpen = false;
         if (this.dom.modal) {
             this.dom.modal.style.display = "none";
         }
         this._clearResetConfirm();
-        this.stopAutoAdvanceTimer();
-        this.abortRecording();
+        const sharedWithActiveMic = Boolean(
+            this.mic &&
+            this.mic.isListening &&
+            this.mic.stream &&
+            this.recorder &&
+            this.recorder.stream === this.mic.stream
+        );
+        this.releaseMicrophone({ stopTracks: !sharedWithActiveMic });
         this.clearActiveHighlights();
+        if (wasOpen && typeof this.onOpenChange === "function") {
+            this.onOpenChange(false);
+        }
     }
 
     /**
@@ -2054,7 +2082,20 @@ export class SoundCollectionTrainer {
         const step = this.filteredSteps[this.currentStepIdx];
         if (!step) return;
 
-        await this.recorder.ensureMicrophone();
+        const micReady = await this.recorder.ensureMicrophone();
+        if (!micReady || !this.isOpen) {
+            if (!this.isOpen) {
+                const sharedWithActiveMic = Boolean(
+                    this.mic &&
+                    this.mic.isListening &&
+                    this.mic.stream &&
+                    this.recorder &&
+                    this.recorder.stream === this.mic.stream
+                );
+                this.recorder.releaseMicrophone({ stopTracks: !sharedWithActiveMic });
+            }
+            return;
+        }
 
         this.isCountingDown = true;
         this.dom.btnPlayAlongIcon.textContent = "⏹";
@@ -2145,9 +2186,24 @@ export class SoundCollectionTrainer {
 
         // Wait 45ms so the wooden metronome downbeat click does not bleed into the start of the WAV recording
         await new Promise((resolve) => setTimeout(resolve, 45));
-        if (!this.isRecording) return;
+        if (!this.isRecording || !this.isOpen) return;
 
-        await this.recorder.startRecording();
+        const started = await this.recorder.startRecording();
+        if (!started || !this.isRecording || !this.isOpen) {
+            if (!this.isOpen) {
+                const sharedWithActiveMic = Boolean(
+                    this.mic &&
+                    this.mic.isListening &&
+                    this.mic.stream &&
+                    this.recorder &&
+                    this.recorder.stream === this.mic.stream
+                );
+                this.recorder.releaseMicrophone({ stopTracks: !sharedWithActiveMic });
+            } else if (!this.isRecording && this.recorder.isRecording) {
+                this.recorder.stopRecording();
+            }
+            return;
+        }
 
         const durationMs = (step.recordDurationSec || step.durationSec || 2.2) * 1000;
         const startTime = typeof performance !== "undefined" ? performance.now() : Date.now();

@@ -202,7 +202,6 @@ class FeedbackApiAndStoreTest {
         assertEquals(92.4, entry.getJSONObject("sessionMetrics").getDouble("accuracy"), 0.001)
 
         // 3. Upsert by existing ID updates in place with zero duplicate rows and preserves original timestamp
-        Thread.sleep(10)
         val updatePayload = JSONObject(createPayload.toString())
             .put("rating", 5)
             .put("comment", "Refined note: even better at 1.0x tempo!")
@@ -257,7 +256,7 @@ class FeedbackApiAndStoreTest {
 
     @Test
     fun filtersFeedbackComputesSummaryMathAndExportsJson() {
-        // Seed 4 entries across instruments and levels
+        // Seed 4 entries across instruments and levels (no Thread.sleep needed; deterministic (timestamp, id) tie-breaker)
         httpPostJson(
             "/api/feedback",
             JSONObject()
@@ -271,7 +270,6 @@ class FeedbackApiAndStoreTest {
                 .put("comment", "Entry 1")
                 .toString()
         )
-        Thread.sleep(5)
         httpPostJson(
             "/api/feedback",
             JSONObject()
@@ -285,7 +283,6 @@ class FeedbackApiAndStoreTest {
                 .put("comment", "Entry 2")
                 .toString()
         )
-        Thread.sleep(5)
         httpPostJson(
             "/api/feedback",
             JSONObject()
@@ -300,7 +297,6 @@ class FeedbackApiAndStoreTest {
                 .put("comment", "Entry 3")
                 .toString()
         )
-        Thread.sleep(5)
         httpPostJson(
             "/api/feedback",
             JSONObject()
@@ -436,5 +432,271 @@ class FeedbackApiAndStoreTest {
             rangeHeader = "bytes=999999-"
         )
         assertEquals(416, badRange.status)
+    }
+
+    @Test
+    fun sortsFeedbackDeterministicallyByTimestampThenIdAndRecoversCorruptLog() {
+        val sameTs = "2026-12-07T12:00:00.000Z"
+        val seededEntries = JSONArray()
+        for ((id, rating) in listOf("fb_b" to 3, "fb_z" to 5, "fb_a" to 4, "fb_m" to 4)) {
+            seededEntries.put(
+                JSONObject()
+                    .put("id", id)
+                    .put("timestamp", sameTs)
+                    .put("updatedAt", sameTs)
+                    .put("instrument", "piano")
+                    .put("levelNumber", 1)
+                    .put("rating", rating)
+                    .put("tags", JSONArray())
+                    .put("comment", "Same-millisecond entry $id")
+                    .put("sessionMetrics", JSONObject())
+            )
+        }
+        dataStore.feedbackLogFile.writeText(
+            JSONObject()
+                .put("version", 1)
+                .put("updatedAt", sameTs)
+                .put("entries", seededEntries)
+                .toString(2),
+            Charsets.UTF_8
+        )
+
+        val listed = dataStore.listFeedback()
+        val listedIds = (0 until listed.getJSONArray("entries").length()).map {
+            listed.getJSONArray("entries").getJSONObject(it).getString("id")
+        }
+        assertEquals(listOf("fb_z", "fb_m", "fb_b", "fb_a"), listedIds)
+
+        val exported = dataStore.exportFeedback()
+        val exportedIds = (0 until exported.getJSONArray("entries").length()).map {
+            exported.getJSONArray("entries").getJSONObject(it).getString("id")
+        }
+        assertEquals(listOf("fb_z", "fb_m", "fb_b", "fb_a"), exportedIds)
+
+        // Rating-only payload with `level` alias succeeds; non-string comment rejects with 400
+        val ratingOnly = httpPostJson(
+            "/api/feedback",
+            JSONObject()
+                .put("id", "fb_rating_only")
+                .put("instrument", "vocal")
+                .put("level", 3)
+                .put("rating", 5)
+                .toString()
+        )
+        assertEquals(200, ratingOnly.status)
+        assertEquals(3, ratingOnly.json().getJSONObject("entry").getInt("levelNumber"))
+        assertEquals("", ratingOnly.json().getJSONObject("entry").getString("comment"))
+
+        val badCommentType = httpPostJson(
+            "/api/feedback",
+            JSONObject()
+                .put("instrument", "piano")
+                .put("rating", 4)
+                .put("comment", 12345)
+                .toString()
+        )
+        assertEquals(400, badCommentType.status)
+
+        // Corrupt feedback_log.json recovers cleanly to empty list and accepts new writes
+        dataStore.feedbackLogFile.writeText("{corrupt json!!!", Charsets.UTF_8)
+        val recoveredEmpty = dataStore.listFeedback()
+        assertEquals(0, recoveredEmpty.getInt("count"))
+        assertEquals(0, recoveredEmpty.getInt("totalCount"))
+
+        val postAfterCorrupt = dataStore.saveFeedback(
+            JSONObject().put("id", "fb_after_corrupt").put("instrument", "piano").put("rating", 5)
+        )
+        assertTrue(postAfterCorrupt.getBoolean("ok"))
+        assertEquals(1, postAfterCorrupt.getInt("totalCount"))
+    }
+
+    @Test
+    fun handlesJsonObjectNullSafelyWithoutCreatingLiteralNullFiles() {
+        // 1. saveSong with {"id": null} generates a safe auto-ID and NEVER writes "null.json"
+        val nullIdSong = JSONObject()
+            .put("id", JSONObject.NULL)
+            .put("title", "Null ID Free Play")
+            .put("bpm", 90)
+            .put("notes", JSONArray())
+        val savedId = dataStore.saveSong(nullIdSong)
+        assertTrue("Expected generated song_ ID, got $savedId", savedId.startsWith("song_"))
+        assertFalse("Must never write literal null.json", File(dataStore.songsDir, "null.json").exists())
+        assertTrue(File(dataStore.songsDir, "$savedId.json").exists())
+
+        // 2. saveSessionRecordingMeta with sessionId: null, partId: null falls through to songId
+        val freePlayMeta = JSONObject()
+            .put("instrument", "piano")
+            .put("sessionId", JSONObject.NULL)
+            .put("partId", JSONObject.NULL)
+            .put("songId", "free_play_ballad")
+            .put("pieceTitle", JSONObject.NULL)
+            .put("completedAt", JSONObject.NULL)
+            .put("sessionType", JSONObject.NULL)
+        val metaResp = dataStore.saveSessionRecordingMeta(freePlayMeta)
+        assertTrue(metaResp.getBoolean("success"))
+        val entry = metaResp.getJSONObject("entry")
+        assertEquals("free_play_ballad", entry.getString("sessionId"))
+        assertEquals("free_play_ballad", entry.getString("pieceTitle"))
+        assertEquals("song", entry.getString("sessionType"))
+        assertFalse("completedAt must not be literal \"null\"", entry.getString("completedAt") == "null")
+        assertFalse(File(dataStore.sessionRecordingsDir, "piano/null.json").exists())
+        assertTrue(File(dataStore.sessionRecordingsDir, "piano/free_play_ballad.json").exists())
+
+        // 3. saveDatasetSample with id: null and filename: null never writes "null.wav"
+        val nullSampleResp = dataStore.saveDatasetSample(
+            instrument = "piano",
+            metadata = JSONObject().put("id", JSONObject.NULL).put("filename", JSONObject.NULL),
+            audioBase64 = ""
+        )
+        assertTrue(nullSampleResp.getBoolean("success"))
+        val savedFname = nullSampleResp.getString("filename")
+        assertFalse("Must never produce null.wav", savedFname == "null.wav")
+        assertTrue(savedFname.endsWith(".wav"))
+    }
+
+    @Test
+    fun sanitizesDatasetFilenamesRejectsTraversalWritesAtomicallyAndFiltersFeedbackExport() {
+        val samplePayload = ByteArray(48) { idx ->
+            when (idx) {
+                0 -> 'R'.code.toByte()
+                1 -> 'I'.code.toByte()
+                2 -> 'F'.code.toByte()
+                3 -> 'F'.code.toByte()
+                else -> (idx and 0xFF).toByte()
+            }
+        }
+        val b64 = java.util.Base64.getEncoder().encodeToString(samplePayload)
+
+        // 1. Adversarial filenames & data-URI base64 prefix stripping
+        val adversarialNames = listOf(
+            "../evil.wav",
+            "../../etc/passwd",
+            "..wav",
+            ".",
+            "..",
+            "sub\\bad.wav",
+            "   ",
+            "step 09 (c4)!.wav"
+        )
+        for ((idx, rawName) in adversarialNames.withIndex()) {
+            val stepId = "step_adv_$idx"
+            val resp = dataStore.saveDatasetSample(
+                instrument = "piano",
+                metadata = JSONObject().put("id", stepId).put("filename", rawName),
+                audioBase64 = "data:audio/wav;base64,$b64"
+            )
+            val savedName = resp.getString("filename")
+            assertTrue("Expected .wav suffix for $rawName -> $savedName", savedName.endsWith(".wav"))
+            assertFalse("Unexpected slash in $savedName", savedName.contains('/') || savedName.contains('\\'))
+            assertFalse("Unexpected leading dot in $savedName", savedName.startsWith("."))
+            val savedFile = dataStore.getSampleWavFile("piano", savedName)
+            assertTrue("Expected saved file inside pianoSamplesDir for $savedName", savedFile != null && savedFile.exists())
+            assertArrayEquals(samplePayload, savedFile!!.readBytes())
+        }
+
+        // Duplicate stepId upserts in place without creating duplicate manifest entries
+        val countBeforeUpsert = dataStore.getDatasetSummary("piano").getInt("total_samples")
+        dataStore.saveDatasetSample(
+            instrument = "piano",
+            metadata = JSONObject().put("id", "step_adv_0").put("filename", "pack..v2.wav"),
+            audioBase64 = b64
+        )
+        assertEquals(countBeforeUpsert, dataStore.getDatasetSummary("piano").getInt("total_samples"))
+
+        // 2. getSampleWavFile & getSessionRecordingWavFile traversal rejection (while allowing pack..v2.wav)
+        assertTrue(dataStore.getSampleWavFile("piano", "pack..v2.wav") != null)
+        for (bad in listOf("", ".", "..", "../manifest.json", "sub/pack..v2.wav", "sub\\pack..v2.wav", "pack..v2.wav\u0000.txt")) {
+            assertEquals("Expected null for unsafe sample lookup '$bad'", null, dataStore.getSampleWavFile("piano", bad))
+            assertEquals("Expected null for unsafe session lookup '$bad'", null, dataStore.getSessionRecordingWavFile("piano", bad))
+        }
+
+        // saveBackingPackFile rejects traversal / unsafe pack IDs
+        for ((packId, relPath) in listOf(
+            "../escape" to "audio.m4a",
+            ".hidden" to "audio.m4a",
+            "valid_pack" to "../escape.m4a",
+            "valid_pack" to "a/../../escape.m4a",
+            "valid_pack" to "sub\\evil.m4a",
+            "valid_pack" to "./dot.m4a"
+        )) {
+            var threw = false
+            try {
+                dataStore.saveBackingPackFile(packId, relPath, ByteArray(4))
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected IllegalArgumentException for saveBackingPackFile($packId, $relPath)", threw)
+        }
+
+        // 3. Atomic writes leave zero stray *.tmp files across all AppDataStore directories
+        dataStore.saveSessionRecordingAudio("piano", "atomic_sess", samplePayload)
+        dataStore.saveSessionRecordingMeta(JSONObject().put("instrument", "piano").put("sessionId", "atomic_sess"))
+        dataStore.saveSong(JSONObject().put("id", "atomic_song").put("title", "Atomic Song").put("notes", JSONArray()))
+        val dirsToCheck = listOf(
+            dataStore.songsDir,
+            dataStore.pianoDatasetDir,
+            dataStore.pianoSamplesDir,
+            dataStore.sessionRecordingsDir,
+            File(dataStore.sessionRecordingsDir, "piano"),
+            dataStore.backingCacheDir,
+            dataStore.feedbackDir
+        )
+        for (dir in dirsToCheck) {
+            val tmps = dir.listFiles { f -> f.name.endsWith(".tmp") }.orEmpty()
+            assertEquals("Stray .tmp files in ${dir.name}", 0, tmps.size)
+        }
+
+        // 4. Query-filtered GET /api/feedback/export preserves attachment filename & recomputes subset summary
+        httpPostJson(
+            "/api/feedback",
+            JSONObject()
+                .put("id", "exp_1")
+                .put("instrument", "ukulele")
+                .put("levelNumber", 1)
+                .put("lessonId", "uku_l1_1")
+                .put("partId", "uku_l1_1_p1")
+                .put("rating", 5)
+                .toString()
+        )
+        httpPostJson(
+            "/api/feedback",
+            JSONObject()
+                .put("id", "exp_2")
+                .put("instrument", "guitar")
+                .put("levelNumber", 2)
+                .put("lessonId", "gtr_l2_1")
+                .put("partId", "gtr_l2_1_p2")
+                .put("rating", 3)
+                .toString()
+        )
+        httpPostJson(
+            "/api/feedback",
+            JSONObject()
+                .put("id", "exp_3")
+                .put("instrument", "ukulele")
+                .put("levelNumber", 2)
+                .put("lessonId", "uku_l2_1")
+                .put("partId", "uku_l2_1_p1")
+                .put("rating", 4)
+                .toString()
+        )
+
+        val filteredInst = httpGet("/api/feedback/export?instrument=ukulele")
+        assertEquals(200, filteredInst.status)
+        assertEquals("attachment; filename=\"learn_music_feedback.json\"", filteredInst.contentDisposition)
+        val filteredInstJson = filteredInst.json()
+        assertEquals(2, filteredInstJson.getInt("count"))
+        assertEquals(3, filteredInstJson.getInt("totalCount"))
+        assertEquals(4.5, filteredInstJson.getJSONObject("summary").getDouble("averageRating"), 0.001)
+        assertTrue(filteredInstJson.optString("exportedAt").endsWith("Z"))
+
+        val filteredBlankFallback = httpGet("/api/feedback/export?level=&levelNumber=2&instrument=guitar")
+        assertEquals(200, filteredBlankFallback.status)
+        assertEquals("attachment; filename=\"learn_music_feedback.json\"", filteredBlankFallback.contentDisposition)
+        val fbJson = filteredBlankFallback.json()
+        assertEquals(1, fbJson.getInt("count"))
+        assertEquals(3, fbJson.getInt("totalCount"))
+        assertEquals("exp_2", fbJson.getJSONArray("entries").getJSONObject(0).getString("id"))
+        assertEquals(3.0, fbJson.getJSONObject("summary").getDouble("averageRating"), 0.001)
     }
 }

@@ -55,12 +55,19 @@ body {
     color: var(--text-primary);
     overflow: hidden;
     height: 100vh;
+    height: 100dvh;
     display: flex;
     flex-direction: column;
 }
 
 button, select, input, textarea {
     font-family: inherit;
+}
+
+input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]),
+textarea {
+    user-select: text;
+    -webkit-user-select: text;
 }
 
 button:focus-visible,
@@ -6822,7 +6829,7 @@ select {
     .app-header {
         height: auto;
         min-height: 46px;
-        padding: 6px max(10px, env(safe-area-inset-left)) 6px max(10px, env(safe-area-inset-right));
+        padding: 6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
         gap: 6px;
         flex-wrap: wrap;
     }
@@ -6850,7 +6857,7 @@ select {
     }
 
     .studio-toolbar {
-        padding: 4px max(10px, env(safe-area-inset-left)) 4px max(10px, env(safe-area-inset-right));
+        padding: 4px max(10px, env(safe-area-inset-right)) 4px max(10px, env(safe-area-inset-left));
         gap: 6px 8px;
         flex-wrap: nowrap;
         overflow-x: auto;
@@ -6943,7 +6950,7 @@ select {
     }
 
     .control-dock {
-        padding: 4px max(10px, env(safe-area-inset-left)) max(6px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-right));
+        padding: 4px max(10px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
         gap: 4px;
     }
 
@@ -9866,6 +9873,8 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
     font-family: inherit;
     font-size: 12px;
     line-height: 1.45;
+    user-select: text;
+    -webkit-user-select: text;
     transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 

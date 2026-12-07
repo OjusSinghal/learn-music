@@ -10,10 +10,12 @@ export class AudioDatasetRecorder {
         this.stream = null;
         this.source = null;
         this.processor = null;
+        this.workletNode = null;
         this.dummyGain = null;
         this.analyser = null;
 
         this.isRecording = false;
+        this._micSessionId = 0;
         this.recordedChunks = [];
         this.totalSamples = 0;
         this.sampleRate = 44100;
@@ -36,6 +38,10 @@ export class AudioDatasetRecorder {
     }
 
     setAudioContext(ctx) {
+        if (this.ctx !== ctx && this.source) {
+            try { this.source.disconnect(); } catch (_err) {}
+            this.source = null;
+        }
         this.ctx = ctx;
         if (ctx) this.sampleRate = ctx.sampleRate;
     }
@@ -44,6 +50,8 @@ export class AudioDatasetRecorder {
      * Ensure microphone is connected and stream source is active
      */
     async ensureMicrophone(existingStream = null) {
+        const sessionId = ++this._micSessionId;
+
         if (!this.ctx) {
             const AudioContext = window.AudioContext || window.webkitAudioContext;
             this.ctx = new AudioContext();
@@ -51,12 +59,33 @@ export class AudioDatasetRecorder {
         if (this.ctx.state === "suspended") {
             await this.ctx.resume();
         }
+        if (sessionId !== this._micSessionId) {
+            return false;
+        }
         this.sampleRate = this.ctx.sampleRate;
 
+        // Keep Android Bluetooth earbuds in 48 kHz A2DP stereo mode on every mic open
+        // (Chromium skips onPermissionRequest on repeat opens after the first grant)
+        try {
+            if (typeof window !== "undefined") {
+                window.LearnMusicAndroid?.ensureA2dpMediaMode?.();
+            }
+        } catch (_err) {}
+
         if (existingStream) {
-            this.stream = existingStream;
+            if (this.stream !== existingStream) {
+                if (this.source) {
+                    try { this.source.disconnect(); } catch (_err) {}
+                    this.source = null;
+                }
+                this.stream = existingStream;
+            }
         } else if (!this.stream || !this.stream.active) {
-            this.stream = await navigator.mediaDevices.getUserMedia({
+            if (this.source) {
+                try { this.source.disconnect(); } catch (_err) {}
+                this.source = null;
+            }
+            const acquiredStream = await navigator.mediaDevices.getUserMedia({
                 audio: {
                     echoCancellation: false,
                     noiseSuppression: false,
@@ -64,20 +93,99 @@ export class AudioDatasetRecorder {
                     latency: 0
                 }
             });
+            if (sessionId !== this._micSessionId) {
+                if (acquiredStream && typeof acquiredStream.getTracks === "function") {
+                    acquiredStream.getTracks().forEach((track) => {
+                        try { track.stop(); } catch (_err) {}
+                    });
+                }
+                return false;
+            }
+            this.stream = acquiredStream;
+        }
+
+        if (sessionId !== this._micSessionId) {
+            return false;
+        }
+
+        if (this.source && this.source.context && this.source.context !== this.ctx) {
+            try { this.source.disconnect(); } catch (_err) {}
+            this.source = null;
         }
 
         if (!this.source && this.stream) {
             this.source = this.ctx.createMediaStreamSource(this.stream);
         }
 
-        return true;
+        return Boolean(this.stream && this.source);
+    }
+
+    /**
+     * Release microphone MediaStream tracks and disconnect all capture audio nodes.
+     * Safe to invoke repeatedly (idempotent).
+     */
+    releaseMicrophone({ stopTracks = true } = {}) {
+        this._micSessionId += 1;
+        this.isRecording = false;
+
+        if (this.processor) {
+            try {
+                this.processor.onaudioprocess = null;
+                this.processor.disconnect();
+                if (this.source) this.source.disconnect(this.processor);
+            } catch (_err) {}
+            this.processor = null;
+        }
+
+        if (this.workletNode) {
+            try {
+                if (this.workletNode.port && typeof this.workletNode.port.postMessage === "function") {
+                    this.workletNode.port.postMessage({ type: "stop" });
+                }
+                this.workletNode.disconnect();
+                if (this.source) this.source.disconnect(this.workletNode);
+            } catch (_err) {}
+            this.workletNode = null;
+        }
+
+        if (this.dummyGain) {
+            try { this.dummyGain.disconnect(); } catch (_err) {}
+            this.dummyGain = null;
+        }
+
+        if (this.analyser) {
+            try {
+                if (this.source) this.source.disconnect(this.analyser);
+                this.analyser.disconnect();
+            } catch (_err) {}
+            this.analyser = null;
+        }
+
+        if (this.source) {
+            try { this.source.disconnect(); } catch (_err) {}
+            this.source = null;
+        }
+
+        if (this.stream) {
+            if (stopTracks && typeof this.stream.getTracks === "function") {
+                try {
+                    this.stream.getTracks().forEach((track) => {
+                        try { track.stop(); } catch (_err) {}
+                    });
+                } catch (_err) {}
+            }
+            this.stream = null;
+        }
     }
 
     /**
      * Start capturing audio frames
      */
     async startRecording() {
-        await this.ensureMicrophone();
+        const ready = await this.ensureMicrophone();
+        if (!ready || !this.source) {
+            return false;
+        }
 
         this.recordedChunks = [];
         this.totalSamples = 0;
@@ -126,6 +234,7 @@ export class AudioDatasetRecorder {
         this.source.connect(this.processor);
         this.processor.connect(this.dummyGain);
         this.dummyGain.connect(this.ctx.destination);
+        return true;
     }
 
     /**
@@ -138,6 +247,7 @@ export class AudioDatasetRecorder {
         // Disconnect recording nodes
         if (this.processor) {
             try {
+                this.processor.onaudioprocess = null;
                 this.processor.disconnect();
                 if (this.source) this.source.disconnect(this.processor);
             } catch (e) {}
@@ -147,6 +257,14 @@ export class AudioDatasetRecorder {
         if (this.dummyGain) {
             try { this.dummyGain.disconnect(); } catch (e) {}
             this.dummyGain = null;
+        }
+
+        if (this.analyser) {
+            try {
+                if (this.source) this.source.disconnect(this.analyser);
+                this.analyser.disconnect();
+            } catch (e) {}
+            this.analyser = null;
         }
 
         // Concatenate all chunks into a single Float32Array

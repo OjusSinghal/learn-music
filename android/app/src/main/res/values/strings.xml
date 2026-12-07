@@ -3,4 +3,5 @@
     <string name="app_name">Music Learner</string>
     <string name="file_chooser_title">Select Sheet Music, MIDI, or MusicXML</string>
     <string name="export_share_title">Export Acoustic Dataset</string>
+    <string name="export_feedback_share_title">Export Session Feedback</string>
 </resources>

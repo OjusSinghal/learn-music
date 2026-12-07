@@ -498,6 +498,9 @@ export class PianoApp {
         // Setup Acoustic Sound Collection & Calibration Trainer (Piano, Ukulele & Vocal datasets)
         this.trainer = new SoundCollectionTrainer(this.synth, this.keyboard, this.mic, {
             vocalConfig: { ...this.vocalConfig },
+            onOpenChange: (isOpen) => {
+                this._syncNativeKeepScreenOn(isOpen || this._shouldKeepScreenOn());
+            },
             onProgressUpdate: (done, total) => {
                 const text = `${done}/${total}`;
                 const badge = document.getElementById("trainerProgressBadge");
@@ -530,7 +533,7 @@ export class PianoApp {
         // Setup Interactive Ukulele Tuner Modal (High-G, Low-G, D-Tuning, Baritone, Open C & Chromatic)
         this.ukuleleTuner = new UkuleleTunerModal(this.ukuleleSynth, this.mic, {
             onOpenChange: (isOpen) => {
-                this._syncNativeKeepScreenOn(isOpen || this.currentView === "studio");
+                this._syncNativeKeepScreenOn(isOpen || this._shouldKeepScreenOn());
                 if (!isOpen) {
                     this._syncUkuleleTunerBadges();
                 }
@@ -545,7 +548,7 @@ export class PianoApp {
         // Setup Interactive Acoustic Guitar Tuner Modal (Standard, Drop D, Eb, DADGAD, Open G, Open D & Chromatic)
         this.guitarTuner = new GuitarTunerModal(this.guitarSynth, this.mic, {
             onOpenChange: (isOpen) => {
-                this._syncNativeKeepScreenOn(isOpen || this.currentView === "studio");
+                this._syncNativeKeepScreenOn(isOpen || this._shouldKeepScreenOn());
                 if (!isOpen) {
                     this._syncGuitarTunerBadges();
                 }
@@ -573,7 +576,7 @@ export class PianoApp {
             synth: this.pianoSynth,
             onProfileApplied: (profile, diag) => this._updateAudioSyncDockUI(profile, diag),
             onOpenChange: (isOpen) => {
-                this._syncNativeKeepScreenOn(isOpen || this.currentView === "studio");
+                this._syncNativeKeepScreenOn(isOpen || this._shouldKeepScreenOn());
                 if (!isOpen) {
                     this._updateAudioSyncDockUI();
                 }
@@ -1011,6 +1014,16 @@ export class PianoApp {
         } catch (_err) {}
     }
 
+    _shouldKeepScreenOn() {
+        return Boolean(
+            this.currentView === "studio" ||
+            this.ukuleleTuner?.isOpen ||
+            this.guitarTuner?.isOpen ||
+            this.audioSyncModal?.isOpen ||
+            this.trainer?.isOpen
+        );
+    }
+
     _syncNativeKeepScreenOn(active) {
         try {
             if (
@@ -1288,7 +1301,12 @@ export class PianoApp {
         const androidOutType = String(androidRoute?.outputType || "").toLowerCase();
         if (change?.isBluetooth || androidRoute?.isBluetoothOutput || androidOutType.includes("bluetooth")) {
             normalizedRouteType = "bluetooth";
-        } else if (androidOutType.includes("headphone") || androidOutType.includes("headset") || androidOutType.includes("usb")) {
+        } else if (
+            androidOutType.includes("wired") ||
+            androidOutType.includes("headphone") ||
+            androidOutType.includes("headset") ||
+            androidOutType.includes("usb")
+        ) {
             normalizedRouteType = "headphones";
         } else if (Array.isArray(routeInputForStore)) {
             const hasHeadphoneOutput = routeInputForStore.some((d) => {
@@ -1415,8 +1433,25 @@ export class PianoApp {
             this.updatePlayLoadingUI(false);
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
         }
-        if (this.trainer && this.trainer.isRecording) {
-            this.trainer.abortRecording();
+        if (this.mic && (this.mic.isListening || this.mic.stream || this.mic._isStarting)) {
+            try {
+                if (typeof this.mic.stop === "function") {
+                    this.mic.stop();
+                }
+            } catch (_err) {}
+            if (typeof this.updateMicStatusUI === "function") {
+                this.updateMicStatusUI("stopped");
+            }
+            if (typeof this._updateAudioSyncDockUI === "function") {
+                this._updateAudioSyncDockUI();
+            }
+        }
+        if (this.trainer) {
+            if (typeof this.trainer.releaseMicrophone === "function") {
+                this.trainer.releaseMicrophone();
+            } else if (this.trainer.isRecording || this.trainer.isCountingDown) {
+                this.trainer.abortRecording();
+            }
         }
     }
 
@@ -2292,7 +2327,7 @@ export class PianoApp {
             this.dom.studioRightHints.style.display = inStudio ? "inline-flex" : "none";
         }
 
-        this._syncNativeKeepScreenOn(inStudio);
+        this._syncNativeKeepScreenOn(this._shouldKeepScreenOn());
 
         if (target === "home") {
             if (this.dom.viewHome) this.dom.viewHome.scrollTop = 0;
@@ -4894,7 +4929,11 @@ export class PianoApp {
                     await this.mic.setInputDeviceId(prefId);
                 } catch (_err) {}
             }
-            await this.mic.start();
+            const started = await this.mic.start();
+            if (!started) {
+                this._updateAudioSyncDockUI();
+                return;
+            }
             const info = typeof this.mic.getActiveInputInfo === "function" ? this.mic.getActiveInputInfo() : null;
             this._updateAudioSyncDockUI(null, { hasScoWarning: Boolean(info?.isLikelyBluetoothSco) });
             if (info && info.isLikelyBluetoothSco) {

@@ -12,6 +12,7 @@ import android.os.Looper
 import android.util.Log
 import org.json.JSONArray
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Native Android USB-C / OTG & Bluetooth MIDI Keyboard Bridge.
@@ -28,6 +29,10 @@ class AndroidMidiBridge(
         context.getSystemService(Context.MIDI_SERVICE) as? MidiManager
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val stopped = AtomicBoolean(false)
+    private val stateLock = Any()
+    private val pendingOpenIds = HashSet<Int>()
+
     private val openDevices = ConcurrentHashMap<Int, MidiDevice>()
     private val openPorts = ConcurrentHashMap<Int, MutableList<MidiOutputPort>>()
     private val deviceNames = ConcurrentHashMap<Int, String>()
@@ -42,10 +47,14 @@ class AndroidMidiBridge(
             }
 
             override fun onDeviceRemoved(device: MidiDeviceInfo) {
-                disconnectDevice(device.id)
+                disconnectDevice(device.id, notify = true)
             }
         }
-        deviceCallback = cb
+        synchronized(stateLock) {
+            if (deviceCallback != null) return
+            stopped.set(false)
+            deviceCallback = cb
+        }
 
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -66,6 +75,11 @@ class AndroidMidiBridge(
                 }
             }
         } catch (e: Exception) {
+            synchronized(stateLock) {
+                if (deviceCallback === cb) {
+                    deviceCallback = null
+                }
+            }
             Log.w(TAG, "MIDI initialization skipped: ${e.message}")
         }
     }
@@ -80,8 +94,17 @@ class AndroidMidiBridge(
 
     private fun connectDeviceIfSource(mgr: MidiManager, info: MidiDeviceInfo) {
         // An external MIDI keyboard exposes OUTPUT ports (sending MIDI out from keyboard into Android)
-        if (info.outputPortCount <= 0) return
-        if (openDevices.containsKey(info.id)) return
+        if (stopped.get() || info.outputPortCount <= 0) return
+
+        val shouldOpen = synchronized(stateLock) {
+            if (stopped.get() || openDevices.containsKey(info.id) || pendingOpenIds.contains(info.id)) {
+                false
+            } else {
+                pendingOpenIds.add(info.id)
+                true
+            }
+        }
+        if (!shouldOpen) return
 
         val props = info.properties
         val label = props.getString(MidiDeviceInfo.PROPERTY_NAME)
@@ -92,68 +115,138 @@ class AndroidMidiBridge(
             mgr.openDevice(
                 info,
                 { device ->
+                    val stillPending = synchronized(stateLock) {
+                        pendingOpenIds.remove(info.id) && !stopped.get()
+                    }
                     if (device == null) return@openDevice
-                    openDevices[info.id] = device
-                    deviceNames[info.id] = label
-                    val ports = mutableListOf<MidiOutputPort>()
-                    val parser = MidiStreamParser(onNoteOn, onNoteOff)
+                    if (!stillPending) {
+                        try {
+                            device.close()
+                        } catch (_: Exception) {
+                        }
+                        return@openDevice
+                    }
 
+                    val ports = mutableListOf<MidiOutputPort>()
                     for (portIdx in 0 until info.outputPortCount) {
-                        val port = device.openOutputPort(portIdx)
+                        val port = try {
+                            device.openOutputPort(portIdx)
+                        } catch (_: Exception) {
+                            null
+                        }
                         if (port != null) {
+                            val parser = MidiStreamParser(onNoteOn, onNoteOff)
                             port.connect(object : MidiReceiver() {
                                 override fun onSend(msg: ByteArray, offset: Int, count: Int, timestamp: Long) {
-                                    parser.feed(msg, offset, count)
+                                    if (!stopped.get()) {
+                                        parser.feed(msg, offset, count)
+                                    }
                                 }
                             })
                             ports.add(port)
                         }
                     }
-                    openPorts[info.id] = ports
+
+                    if (ports.isEmpty()) {
+                        try {
+                            device.close()
+                        } catch (_: Exception) {
+                        }
+                        return@openDevice
+                    }
+
+                    val registered = synchronized(stateLock) {
+                        if (stopped.get() || openDevices.containsKey(info.id)) {
+                            false
+                        } else {
+                            openDevices[info.id] = device
+                            openPorts[info.id] = ports
+                            deviceNames[info.id] = label
+                            true
+                        }
+                    }
+                    if (!registered) {
+                        ports.forEach { port ->
+                            try {
+                                port.close()
+                            } catch (_: Exception) {
+                            }
+                        }
+                        try {
+                            device.close()
+                        } catch (_: Exception) {
+                        }
+                        return@openDevice
+                    }
                     notifyDevicesChanged()
                 },
                 mainHandler
             )
         } catch (e: Exception) {
+            synchronized(stateLock) {
+                pendingOpenIds.remove(info.id)
+            }
             Log.w(TAG, "Failed opening MIDI device $label: ${e.message}")
         }
     }
 
-    private fun disconnectDevice(deviceId: Int) {
-        openPorts.remove(deviceId)?.forEach { port ->
+    private fun disconnectDevice(deviceId: Int, notify: Boolean = true) {
+        val ports: List<MidiOutputPort>?
+        val dev: MidiDevice?
+        val hadDevice: Boolean
+        synchronized(stateLock) {
+            pendingOpenIds.remove(deviceId)
+            ports = openPorts.remove(deviceId)
+            dev = openDevices.remove(deviceId)
+            val removedName = deviceNames.remove(deviceId)
+            hadDevice = ports != null || dev != null || removedName != null
+        }
+        ports?.forEach { port ->
             try {
                 port.close()
             } catch (_: Exception) {
             }
         }
-        openDevices.remove(deviceId)?.let { dev ->
+        dev?.let {
             try {
-                dev.close()
+                it.close()
             } catch (_: Exception) {
             }
         }
-        deviceNames.remove(deviceId)
-        notifyDevicesChanged()
+        if (notify && hadDevice && !stopped.get()) {
+            notifyDevicesChanged()
+        }
     }
 
     private fun notifyDevicesChanged() {
+        if (stopped.get()) return
         val list = getConnectedDeviceNames()
-        mainHandler.post { onDevicesChanged(list) }
+        mainHandler.post {
+            if (!stopped.get()) {
+                onDevicesChanged(list)
+            }
+        }
     }
 
     fun stop() {
+        stopped.set(true)
         val mgr = midiManager
-        val cb = deviceCallback
+        val cb: MidiManager.DeviceCallback?
+        val idsToClose: List<Int>
+        synchronized(stateLock) {
+            cb = deviceCallback
+            deviceCallback = null
+            pendingOpenIds.clear()
+            idsToClose = openDevices.keys.toList()
+        }
         if (mgr != null && cb != null) {
             try {
                 mgr.unregisterDeviceCallback(cb)
             } catch (_: Exception) {
             }
         }
-        deviceCallback = null
-
-        for (id in openDevices.keys.toList()) {
-            disconnectDevice(id)
+        for (id in idsToClose) {
+            disconnectDevice(id, notify = false)
         }
     }
 
@@ -172,26 +265,32 @@ class AndroidMidiBridge(
         private var expectedDataLen = 0
 
         fun feed(bytes: ByteArray, offset: Int, count: Int) {
-            val end = (offset + count).coerceAtMost(bytes.size)
+            if (offset < 0 || count <= 0 || offset >= bytes.size) return
+            val end = (offset.toLong() + count.toLong()).coerceAtMost(bytes.size.toLong()).toInt()
             for (i in offset until end) {
                 val b = bytes[i].toInt() and 0xFF
-                // System Realtime (0xF8..0xFF) can appear anywhere without disturbing running status
+                // System Realtime (0xF8..0xFF) can appear anywhere without disturbing running status or SysEx
                 if (b >= 0xF8) continue
 
                 if (b == 0xF0) {
                     inSysEx = true
                     runningStatus = 0
                     dataLen = 0
+                    expectedDataLen = 0
                     continue
                 }
                 if (b == 0xF7) {
                     inSysEx = false
+                    runningStatus = 0
                     dataLen = 0
+                    expectedDataLen = 0
                     continue
                 }
-                if (inSysEx) continue
 
                 if (b >= 0x80) {
+                    // Per MIDI 1.0 spec, any non-realtime status byte (0x80..0xF6) terminates an
+                    // unterminated SysEx message and proceeds into normal status handling.
+                    inSysEx = false
                     if (b < 0xF0) {
                         runningStatus = b
                         dataLen = 0
@@ -209,6 +308,8 @@ class AndroidMidiBridge(
                     continue
                 }
 
+                if (inSysEx) continue
+
                 if (expectedDataLen == 0) continue
                 if (dataLen < dataBuf.size) {
                     dataBuf[dataLen] = b
@@ -217,6 +318,8 @@ class AndroidMidiBridge(
                 if (dataLen >= expectedDataLen) {
                     if (runningStatus != 0) {
                         dispatchChannelMessage(runningStatus, dataBuf[0], if (expectedDataLen >= 2) dataBuf[1] else 0)
+                    } else {
+                        expectedDataLen = 0
                     }
                     dataLen = 0
                 }

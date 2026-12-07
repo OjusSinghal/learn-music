@@ -800,6 +800,16 @@ export class GuitarTunerModal {
             return false;
         }
         const ok = await this.mic.start();
+        if (!this.isOpen) {
+            if (typeof this.mic.setTunerMode === "function") {
+                this.mic.setTunerMode(false, null);
+            }
+            if (typeof this.mic.stop === "function") {
+                this.mic.stop();
+            }
+            this._syncMicStatusUI();
+            return false;
+        }
         this._syncMicStatusUI();
         return ok;
     }
@@ -859,6 +869,16 @@ export class GuitarTunerModal {
             try {
                 await this.mic.start();
             } catch (_err) {}
+            if (!this.isOpen) {
+                if (typeof this.mic.setTunerMode === "function") {
+                    this.mic.setTunerMode(false, null);
+                }
+                if (typeof this.mic.stop === "function") {
+                    this.mic.stop();
+                }
+                this._syncMicStatusUI();
+                return;
+            }
         }
         this._syncMicStatusUI();
     }

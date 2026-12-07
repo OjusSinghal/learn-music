@@ -109,6 +109,8 @@ export class PianoMicrophone {
         this.timeDomainBuffer = new Float32Array(this.bufferSize);
 
         this.isListening = false;
+        this._isStarting = false;
+        this._startSessionId = 0;
         this.usingWorklet = false;
         this.workletModuleLoaded = false;
         this.animationId = null;
@@ -606,6 +608,8 @@ export class PianoMicrophone {
 
     async start() {
         if (this.isListening) return true;
+        const sessionId = ++this._startSessionId;
+        this._isStarting = true;
 
         try {
             if (!this.ctx) {
@@ -620,6 +624,7 @@ export class PianoMicrophone {
             if (this.ctx.state === "suspended" && typeof this.ctx.resume === "function") {
                 await this.ctx.resume();
             }
+            if (sessionId !== this._startSessionId) return false;
 
             this.pianoDetector.setSampleRate(this.ctx.sampleRate);
             this.ukuleleDetector.setSampleRate(this.ctx.sampleRate);
@@ -652,20 +657,30 @@ export class PianoMicrophone {
                 usedExplicitDevice = true;
             } else {
                 const autoDeviceId = await this._selectAutoPreferredDeviceId();
+                if (sessionId !== this._startSessionId) return false;
                 if (autoDeviceId) {
                     targetConstraints.deviceId = { ideal: autoDeviceId };
                 }
             }
 
+            // Keep Android Bluetooth earbuds in 48 kHz A2DP stereo mode on every mic open
+            // (Chromium skips onPermissionRequest on repeat opens after the first grant)
             try {
-                this.stream = await navigator.mediaDevices.getUserMedia({
+                if (typeof window !== "undefined") {
+                    window.LearnMusicAndroid?.ensureA2dpMediaMode?.();
+                }
+            } catch (_err) {}
+
+            let acquiredStream = null;
+            try {
+                acquiredStream = await navigator.mediaDevices.getUserMedia({
                     audio: targetConstraints
                 });
             } catch (gumErr) {
                 // Gracefully fall back if a previously saved device was unplugged
                 if (usedExplicitDevice && (gumErr?.name === "OverconstrainedError" || gumErr?.name === "NotFoundError")) {
                     this.selectedDeviceId = null;
-                    this.stream = await navigator.mediaDevices.getUserMedia({
+                    acquiredStream = await navigator.mediaDevices.getUserMedia({
                         audio: baseAudioConstraints
                     });
                 } else {
@@ -673,7 +688,21 @@ export class PianoMicrophone {
                 }
             }
 
+            if (sessionId !== this._startSessionId) {
+                if (acquiredStream && typeof acquiredStream.getTracks === "function") {
+                    acquiredStream.getTracks().forEach((track) => {
+                        try { track.stop(); } catch (_err) {}
+                    });
+                }
+                return false;
+            }
+            this.stream = acquiredStream;
+
             await this._refreshActiveInputInfo();
+            if (sessionId !== this._startSessionId) {
+                this._stopStreamInternal({ preserveCalibrationTap: false, emitStatus: false });
+                return false;
+            }
 
             this.source = this.ctx.createMediaStreamSource(this.stream);
 
@@ -695,6 +724,10 @@ export class PianoMicrophone {
                             : "./js/audio/piano_worklet.js";
                         await this.ctx.audioWorklet.addModule(workletHref);
                         this.workletModuleLoaded = true;
+                        if (sessionId !== this._startSessionId) {
+                            this._stopStreamInternal({ preserveCalibrationTap: false, emitStatus: false });
+                            return false;
+                        }
                     }
 
                     this.workletNode = new AudioWorkletNode(this.ctx, "piano-capture-worklet", {
@@ -756,6 +789,11 @@ export class PianoMicrophone {
                 }
             }
 
+            if (sessionId !== this._startSessionId) {
+                this._stopStreamInternal({ preserveCalibrationTap: false, emitStatus: false });
+                return false;
+            }
+
             // Fallback: AnalyserNode + requestAnimationFrame loop
             if (!workletReady) {
                 this.usingWorklet = false;
@@ -773,6 +811,9 @@ export class PianoMicrophone {
             if (this.onStatusChange) this.onStatusChange("listening");
             return true;
         } catch (err) {
+            if (sessionId !== this._startSessionId) {
+                return false;
+            }
             if (typeof console !== "undefined" && typeof console.error === "function") {
                 console.error("Microphone access error:", err);
             }
@@ -780,6 +821,10 @@ export class PianoMicrophone {
             if (this.onError) this.onError(err);
             if (this.onStatusChange) this.onStatusChange("error");
             return false;
+        } finally {
+            if (sessionId === this._startSessionId) {
+                this._isStarting = false;
+            }
         }
     }
 
@@ -895,6 +940,8 @@ export class PianoMicrophone {
     }
 
     _stopStreamInternal({ preserveCalibrationTap = false, emitStatus = true } = {}) {
+        this._startSessionId += 1;
+        this._isStarting = false;
         this.isListening = false;
         this._stopCalibrationFallbackLoop();
         if (!preserveCalibrationTap) {

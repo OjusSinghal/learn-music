@@ -13,11 +13,14 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.Socket
 import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.zip.ZipInputStream
@@ -33,6 +36,16 @@ class LocalAppServerTest {
     private lateinit var repoDir: File
     private lateinit var dataStore: AppDataStore
     private lateinit var server: LocalAppServer
+
+    private data class RawHttpResponse(
+        val statusLine: String,
+        val statusCode: Int,
+        val headers: Map<String, String>,
+        val body: ByteArray
+    ) {
+        fun header(name: String): String? = headers[name.lowercase(Locale.ROOT)]
+        fun bodyText(): String = body.toString(Charsets.UTF_8)
+    }
 
     private fun locateRepoRoot(): File {
         var dir = File(System.getProperty("user.dir") ?: ".").absoluteFile
@@ -104,6 +117,82 @@ class LocalAppServerTest {
         return code to body
     }
 
+    private fun parseRawHttpResponse(raw: ByteArray): RawHttpResponse {
+        val sep = byteArrayOf('\r'.code.toByte(), '\n'.code.toByte(), '\r'.code.toByte(), '\n'.code.toByte())
+        var splitIdx = -1
+        for (i in 0..(raw.size - 4)) {
+            if (raw[i] == sep[0] && raw[i + 1] == sep[1] && raw[i + 2] == sep[2] && raw[i + 3] == sep[3]) {
+                splitIdx = i
+                break
+            }
+        }
+        val headerBytes = if (splitIdx >= 0) raw.copyOfRange(0, splitIdx) else raw
+        val bodyBytes = if (splitIdx >= 0) raw.copyOfRange(splitIdx + 4, raw.size) else ByteArray(0)
+        val lines = headerBytes.toString(Charsets.US_ASCII).split("\r\n")
+        val statusLine = lines.firstOrNull().orEmpty()
+        val statusCode = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: -1
+        val headers = LinkedHashMap<String, String>()
+        for (line in lines.drop(1)) {
+            val idx = line.indexOf(':')
+            if (idx > 0) {
+                headers[line.substring(0, idx).trim().lowercase(Locale.ROOT)] = line.substring(idx + 1).trim()
+            }
+        }
+        return RawHttpResponse(statusLine, statusCode, headers, bodyBytes)
+    }
+
+    private fun rawHttpExchange(rawRequest: ByteArray, port: Int = server.port, shutdownOutput: Boolean = false): RawHttpResponse {
+        Socket("127.0.0.1", port).use { socket ->
+            socket.soTimeout = 5_000
+            val out = socket.getOutputStream()
+            out.write(rawRequest)
+            out.flush()
+            if (shutdownOutput) {
+                socket.shutdownOutput()
+            }
+            val raw = socket.getInputStream().readBytes()
+            return parseRawHttpResponse(raw)
+        }
+    }
+
+    private fun rawHttpRequest(
+        method: String,
+        rawTarget: String,
+        extraHeaders: Map<String, String> = emptyMap(),
+        body: ByteArray? = null,
+        port: Int = server.port
+    ): RawHttpResponse {
+        val sb = StringBuilder()
+        sb.append("$method $rawTarget HTTP/1.1\r\n")
+        sb.append("Host: 127.0.0.1:$port\r\n")
+        sb.append("Connection: close\r\n")
+        for ((k, v) in extraHeaders) {
+            sb.append("$k: $v\r\n")
+        }
+        sb.append("\r\n")
+        val headerBytes = sb.toString().toByteArray(Charsets.US_ASCII)
+        val payload = if (body != null) headerBytes + body else headerBytes
+        return rawHttpExchange(payload, port = port)
+    }
+
+    private fun readAsciiLine(input: InputStream): String? {
+        val buf = ByteArrayOutputStream()
+        var prev = -1
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (buf.size() == 0) null else buf.toString(Charsets.US_ASCII.name())
+            }
+            if (b == '\n'.code) {
+                val arr = buf.toByteArray()
+                val len = if (prev == '\r'.code && arr.isNotEmpty()) arr.size - 1 else arr.size
+                return String(arr, 0, len, Charsets.US_ASCII)
+            }
+            buf.write(b)
+            prev = b
+        }
+    }
+
     @Test
     fun servesAllCoreWebAssetsConcurrentlyWithProperMimeTypes() {
         val routes = listOf(
@@ -114,13 +203,32 @@ class LocalAppServerTest {
             "/js/audio/backing_track.js" to "application/javascript",
             "/js/audio/polyphonic_detector.js" to "application/javascript",
             "/js/audio/ukulele_detector.js" to "application/javascript",
+            "/js/audio/guitar_detector.js" to "application/javascript",
+            "/js/audio/guitar_profile.js" to "application/javascript",
+            "/js/audio/guitar_synth.js" to "application/javascript",
+            "/js/audio/stem_track_player.js" to "application/javascript",
+            "/js/audio/sampled_band_engine.js" to "application/javascript",
+            "/js/audio/acoustic_guide_sampler.js" to "application/javascript",
+            "/js/audio/latency_calibrator.js" to "application/javascript",
+            "/js/audio/latency_modal.js" to "application/javascript",
             "/js/curriculum/index.js" to "application/javascript",
+            "/js/curriculum/chord_theory.js" to "application/javascript",
+            "/js/curriculum/real_songs_l1_l2.js" to "application/javascript",
+            "/js/curriculum/demo_songs.js" to "application/javascript",
             "/js/curriculum/levels_1_to_4.js" to "application/javascript",
             "/js/curriculum/levels_5_to_9.js" to "application/javascript",
+            "/js/gamification/feedback.js" to "application/javascript",
             "/js/ukulele/curriculum.js" to "application/javascript",
             "/js/ukulele/arranger.js" to "application/javascript",
             "/js/ukulele/renderer.js" to "application/javascript",
             "/js/ukulele/fretboard.js" to "application/javascript",
+            "/js/guitar/curriculum.js" to "application/javascript",
+            "/js/guitar/arranger.js" to "application/javascript",
+            "/js/guitar/chords.js" to "application/javascript",
+            "/js/guitar/renderer.js" to "application/javascript",
+            "/js/guitar/fretboard.js" to "application/javascript",
+            "/js/guitar/tuner.js" to "application/javascript",
+            "/js/trainer/guitar_curriculum.js" to "application/javascript",
             "/js/vocal/swaras.js" to "application/javascript",
             "/js/vocal/arranger.js" to "application/javascript",
             "/js/vocal/curriculum.js" to "application/javascript",
@@ -131,7 +239,13 @@ class LocalAppServerTest {
             "/js/audio/vocal_detector.js" to "application/javascript",
             "/js/audio/vocal_synth.js" to "application/javascript",
             "/js/trainer/vocal_curriculum.js" to "application/javascript",
+            "/assets/soundfonts/manifest.json" to "application/json",
+            "/assets/soundfonts/studio_band.sf3" to "application/octet-stream",
+            "/audio_backing/l1_l2/auld_lang_syne_band.m4a" to "audio/mp4",
+            "/audio_backing/l1_l2/frere_jacques_vocal.m4a" to "audio/mp4",
             "/api/songs" to "application/json",
+            "/api/backing/packs" to "application/json",
+            "/api/feedback" to "application/json",
             "/api/dataset/summary" to "application/json",
             "/api/dataset/ukulele/summary" to "application/json",
             "/api/dataset/guitar/summary" to "application/json",
@@ -606,7 +720,316 @@ class LocalAppServerTest {
 
     @Test
     fun blocksPathTraversal() {
-        val (code, _, _) = httpGet("/../server.py")
-        assertTrue("Expected 403 or 404, got $code", code == 403 || code == 404)
+        // Seed valid filenames that contain literal ".." inside the name (NOT a traversal segment)
+        val dotPackBytes = "PACK_DOTDOT_PAYLOAD".toByteArray(Charsets.UTF_8)
+        dataStore.saveBackingPackFile("byo_dots", "pack..v2.m4a", dotPackBytes)
+
+        val validWav = synthesizeMonoWavBytes(48000, 0.1, 60.0)
+        val sampleReq = JSONObject()
+            .put("metadata", JSONObject().put("id", "dot_sample").put("filename", "pack..v2.wav"))
+            .put("audioBase64", Base64.getEncoder().encodeToString(validWav))
+        assertEquals(200, httpPost("/api/dataset/sample", sampleReq.toString().toByteArray()).first)
+
+        // Raw wire requests so URL/HttpURLConnection never pre-normalizes traversal segments
+        val attackPaths = listOf(
+            "/../server.py",
+            "/./index.html",
+            "/js/./app.js",
+            "/js/%2e%2e/server.py",
+            "/js/%2e/app.js",
+            "/js/foo%5cbar.js",
+            "/js/app.js%00.txt",
+            "/audio_dataset/../server.py",
+            "/audio_dataset/samples/../manifest.json",
+            "/audio_dataset/samples/..%5cmanifest.json",
+            "/session_recordings/../secret.txt",
+            "/session_recordings/piano/..",
+            "/session_recordings/piano/."
+        )
+        for (attack in attackPaths) {
+            val res = rawHttpRequest("GET", attack)
+            assertEquals("Expected strict 403 Forbidden for traversal path $attack", 403, res.statusCode)
+        }
+
+        // Valid filenames containing ".." inside a segment MUST NOT be over-blocked
+        val packRes = rawHttpRequest("GET", "/audio_packs/byo_dots/pack..v2.m4a")
+        assertEquals(200, packRes.statusCode)
+        org.junit.Assert.assertArrayEquals(dotPackBytes, packRes.body)
+
+        val wavRes = rawHttpRequest("GET", "/audio_dataset/samples/pack..v2.wav")
+        assertEquals(200, wavRes.statusCode)
+        org.junit.Assert.assertArrayEquals(validWav, wavRes.body)
+    }
+
+    @Test
+    fun percentDecodesPathsPreservingPlusAndRejectsMalformedEscapes() {
+        val plusBytes = "PLUS_FILENAME_AUDIO_BYTES".toByteArray(Charsets.UTF_8)
+        dataStore.saveBackingPackFile("byo_plus", "rock+roll.m4a", plusBytes)
+
+        // RFC 3986 path decoding must keep '+' literal (never mangle '+' to space)
+        val literalPlus = rawHttpRequest("GET", "/audio_packs/byo_plus/rock+roll.m4a")
+        assertEquals(200, literalPlus.statusCode)
+        org.junit.Assert.assertArrayEquals(plusBytes, literalPlus.body)
+
+        // Percent-encoded %2B also resolves to '+'
+        val encodedPlus = rawHttpRequest("GET", "/audio_packs/byo_plus/rock%2Broll.m4a")
+        assertEquals(200, encodedPlus.statusCode)
+        org.junit.Assert.assertArrayEquals(plusBytes, encodedPlus.body)
+
+        // Space does NOT match '+'
+        val spaceMiss = rawHttpRequest("GET", "/audio_packs/byo_plus/rock%20roll.m4a")
+        assertEquals(404, spaceMiss.statusCode)
+
+        // Malformed percent escapes must strictly return 400 Bad Request
+        for (badPath in listOf("/js/app%ZZ.js", "/api/songs%2", "/%G0index.html", "/audio_packs/byo_plus/rock%2")) {
+            val res = rawHttpRequest("GET", badPath)
+            assertEquals("Expected 400 Bad Request for malformed percent path $badPath", 400, res.statusCode)
+        }
+    }
+
+    @Test
+    fun rebindsSamePortRapidlyViaSoReuseAddr() {
+        val s1 = LocalAppServer(
+            dataStore = dataStore,
+            staticAssetReader = { null },
+            preferredPort = 0
+        )
+        val boundPort = s1.start()
+        assertTrue("Expected ephemeral port > 0", boundPort > 0)
+
+        var s2: LocalAppServer? = null
+        try {
+            // Execute a live request so a loopback connection transitions into TIME_WAIT
+            val firstRes = rawHttpRequest("GET", "/api/songs", port = boundPort)
+            assertEquals(200, firstRes.statusCode)
+            s1.stop()
+
+            // Immediately rebind the exact same port via SO_REUSEADDR
+            s2 = LocalAppServer(
+                dataStore = dataStore,
+                staticAssetReader = { null },
+                preferredPort = boundPort
+            )
+            val reboundPort = s2.start()
+            assertEquals("Expected rapid restart to rebind the same port via SO_REUSEADDR", boundPort, reboundPort)
+
+            val secondRes = rawHttpRequest("GET", "/api/songs", port = reboundPort)
+            assertEquals(200, secondRes.statusCode)
+            assertTrue(JSONObject(secondRes.bodyText()).has("custom_songs"))
+        } finally {
+            s1.stop()
+            s2?.stop()
+        }
+    }
+
+    @Test
+    fun enforcesPostFramingChunkedExpectContinueOptionsMethodNotAllowedAndHeadRange() {
+        // 1. Content-Length > MAX_BODY_BYTES (50 MB) -> 413 Payload Too Large
+        val tooLargeRes = rawHttpRequest(
+            method = "POST",
+            rawTarget = "/api/songs/save",
+            extraHeaders = mapOf(
+                "Content-Type" to "application/json",
+                "Content-Length" to (50L * 1024L * 1024L + 1L).toString()
+            )
+        )
+        assertEquals(413, tooLargeRes.statusCode)
+
+        // Invalid / conflicting Content-Length -> 400 Bad Request
+        val negLenRes = rawHttpRequest(
+            method = "POST",
+            rawTarget = "/api/songs/save",
+            extraHeaders = mapOf("Content-Length" to "-10")
+        )
+        assertEquals(400, negLenRes.statusCode)
+
+        val conflictReq = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:${server.port}\r\n" +
+                "Content-Length: 2\r\n" +
+                "Content-Length: 4\r\n" +
+                "Connection: close\r\n\r\n{}"
+            ).toByteArray(Charsets.US_ASCII)
+        assertEquals(400, rawHttpExchange(conflictReq).statusCode)
+
+        // 2. Truncated body (EOF before declared Content-Length) -> 400 Bad Request
+        val truncatedReq = (
+            "POST /api/songs/save HTTP/1.1\r\n" +
+                "Host: 127.0.0.1:${server.port}\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Length: 100\r\n" +
+                "Connection: close\r\n\r\n{\"id\":\"cut"
+            ).toByteArray(Charsets.US_ASCII)
+        val truncatedRes = rawHttpExchange(truncatedReq, shutdownOutput = true)
+        assertEquals(400, truncatedRes.statusCode)
+        assertTrue(JSONObject(truncatedRes.bodyText()).optString("error").contains("Truncated", ignoreCase = true))
+
+        // 3. Expect: 100-continue handshake before transmitting POST body
+        val expectSong = JSONObject()
+            .put("id", "expect_continue_song")
+            .put("title", "Expect Continue Etude")
+            .put("bpm", 100)
+            .put("notes", JSONArray().put(JSONObject().put("pitch", 60).put("time", 0.0).put("duration", 0.5)))
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        Socket("127.0.0.1", server.port).use { socket ->
+            socket.soTimeout = 5_000
+            val out = socket.getOutputStream()
+            val inp = socket.getInputStream()
+            val hdr = (
+                "POST /api/songs/save HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1:${server.port}\r\n" +
+                    "Content-Type: application/json\r\n" +
+                    "Expect: 100-continue\r\n" +
+                    "Content-Length: ${expectSong.size}\r\n" +
+                    "Connection: close\r\n\r\n"
+                ).toByteArray(Charsets.US_ASCII)
+            out.write(hdr)
+            out.flush()
+
+            val interimStatus = readAsciiLine(inp)
+            assertEquals("HTTP/1.1 100 Continue", interimStatus)
+            assertEquals("", readAsciiLine(inp))
+
+            out.write(expectSong)
+            out.flush()
+
+            val finalRes = parseRawHttpResponse(inp.readBytes())
+            assertEquals(200, finalRes.statusCode)
+            val finalJson = JSONObject(finalRes.bodyText())
+            assertTrue(finalJson.getBoolean("success"))
+            assertEquals("expect_continue_song", finalJson.getString("id"))
+        }
+
+        // 4. Transfer-Encoding: chunked body decoding
+        val chunkedSongJson = JSONObject()
+            .put("id", "chunked_transfer_song")
+            .put("title", "Chunked Waltz")
+            .put("bpm", 88)
+            .put("notes", JSONArray().put(JSONObject().put("pitch", 64).put("time", 0.0).put("duration", 0.5)))
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val split = chunkedSongJson.size / 2
+        val part1 = chunkedSongJson.copyOfRange(0, split)
+        val part2 = chunkedSongJson.copyOfRange(split, chunkedSongJson.size)
+        val chunkedWire = ByteArrayOutputStream().apply {
+            write(
+                (
+                    "POST /api/songs/save HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1:${server.port}\r\n" +
+                        "Content-Type: application/json\r\n" +
+                        "Transfer-Encoding: chunked\r\n" +
+                        "Connection: close\r\n\r\n"
+                    ).toByteArray(Charsets.US_ASCII)
+            )
+            write("${part1.size.toString(16)}\r\n".toByteArray(Charsets.US_ASCII))
+            write(part1)
+            write("\r\n".toByteArray(Charsets.US_ASCII))
+            write("${part2.size.toString(16)};ext=1\r\n".toByteArray(Charsets.US_ASCII))
+            write(part2)
+            write("\r\n0\r\n\r\n".toByteArray(Charsets.US_ASCII))
+        }.toByteArray()
+        val chunkedRes = rawHttpExchange(chunkedWire)
+        assertEquals(200, chunkedRes.statusCode)
+        val chunkedJson = JSONObject(chunkedRes.bodyText())
+        assertTrue(chunkedJson.getBoolean("success"))
+        assertEquals("chunked_transfer_song", chunkedJson.getString("id"))
+
+        // Unsupported Transfer-Encoding -> 501 Not Implemented
+        val unsupportedTeRes = rawHttpRequest(
+            method = "POST",
+            rawTarget = "/api/songs/save",
+            extraHeaders = mapOf("Transfer-Encoding" to "gzip")
+        )
+        assertEquals(501, unsupportedTeRes.statusCode)
+
+        // 5. OPTIONS -> 200 CORS preflight & unsupported methods -> 405 Method Not Allowed
+        val optionsRes = rawHttpRequest("OPTIONS", "/api/songs")
+        assertEquals(200, optionsRes.statusCode)
+        assertTrue(optionsRes.header("access-control-allow-methods")?.contains("OPTIONS") == true)
+        assertEquals(0, optionsRes.body.size)
+
+        assertEquals(405, rawHttpRequest("DELETE", "/api/songs").statusCode)
+        assertEquals(405, rawHttpRequest("PUT", "/api/songs").statusCode)
+
+        // 6. HEAD with Range -> 206 Partial Content with exact Range headers and 0-byte body
+        val wavBytes = synthesizeMonoWavBytes(48000, 0.25, 60.0)
+        val (saveWavCode, _) = httpPost(
+            "/api/sessions/recording/audio?instrument=piano&sessionId=head_range_check",
+            wavBytes,
+            "audio/wav"
+        )
+        assertEquals(200, saveWavCode)
+
+        val headRangeRes = rawHttpRequest(
+            method = "HEAD",
+            rawTarget = "/session_recordings/piano/head_range_check.wav",
+            extraHeaders = mapOf("Range" to "bytes=0-43")
+        )
+        assertEquals(206, headRangeRes.statusCode)
+        assertEquals("bytes", headRangeRes.header("accept-ranges"))
+        assertEquals("bytes 0-43/${wavBytes.size}", headRangeRes.header("content-range"))
+        assertEquals("44", headRangeRes.header("content-length"))
+        assertEquals(0, headRangeRes.body.size)
+    }
+
+    @Test
+    fun servesSessionIndexBlankLevelQueryFallbackAndStructuredCorruptWavErrors() {
+        // 1. /session_recordings/index.json returns 200 JSON even before any session is saved
+        val (emptyIdxCode, emptyIdxMime, emptyIdxBody) = httpGet("/session_recordings/index.json")
+        assertEquals(200, emptyIdxCode)
+        assertTrue(emptyIdxMime.contains("application/json"))
+        assertEquals(0, JSONObject(emptyIdxBody.decodeToString()).getJSONArray("recordings").length())
+
+        // After saving session metadata, /session_recordings/index.json reflects the persisted entry
+        val metaPayload = JSONObject()
+            .put("instrument", "piano")
+            .put("sessionId", "idx_session_1")
+            .put("pieceTitle", "Index Parity Check")
+        assertEquals(200, httpPost("/api/sessions/recording/meta", metaPayload.toString().toByteArray()).first)
+
+        val (populatedIdxCode, _, populatedIdxBody) = httpGet("/session_recordings/index.json")
+        assertEquals(200, populatedIdxCode)
+        val idxRecs = JSONObject(populatedIdxBody.decodeToString()).getJSONArray("recordings")
+        assertEquals(1, idxRecs.length())
+        assertEquals("idx_session_1", idxRecs.getJSONObject(0).getString("sessionId"))
+
+        // 2. Blank ?level=&levelNumber=2 falls back cleanly to levelNumber=2
+        val fbL1 = JSONObject().put("id", "fb_lvl1").put("instrument", "piano").put("levelNumber", 1).put("rating", 5)
+        val fbL2 = JSONObject().put("id", "fb_lvl2").put("instrument", "piano").put("levelNumber", 2).put("rating", 4)
+        assertEquals(200, httpPost("/api/feedback", fbL1.toString().toByteArray()).first)
+        assertEquals(200, httpPost("/api/feedback", fbL2.toString().toByteArray()).first)
+
+        val (fbCode, _, fbBody) = httpGet("/api/feedback?level=&levelNumber=2")
+        assertEquals(200, fbCode)
+        val fbJson = JSONObject(fbBody.decodeToString())
+        assertEquals(1, fbJson.getInt("count"))
+        assertEquals(2, fbJson.getInt("totalCount"))
+        assertEquals("fb_lvl2", fbJson.getJSONArray("entries").getJSONObject(0).getString("id"))
+
+        // 3. Corrupt WAV upload returns 400 with "success": false and non-null non-blank "error"
+        val (corruptCode, corruptBody) = httpPost(
+            "/api/sessions/recording/audio?instrument=piano&sessionId=corrupt_wav",
+            "NOT_A_VALID_RIFF_WAV".toByteArray(Charsets.US_ASCII),
+            "audio/wav"
+        )
+        assertEquals(400, corruptCode)
+        val corruptJson = JSONObject(corruptBody.decodeToString())
+        assertFalse(corruptJson.getBoolean("success"))
+        assertTrue(corruptJson.has("error") && !corruptJson.isNull("error"))
+        assertTrue(corruptJson.getString("error").isNotBlank())
+
+        // Corrupt dataset WAV followed by recalibrate also yields 400 + "success": false + non-null "error"
+        val badDatasetSample = JSONObject()
+            .put("metadata", JSONObject().put("id", "step_01_silence").put("category", "silence").put("filename", "step_01_silence.wav"))
+            .put("audioBase64", Base64.getEncoder().encodeToString("CORRUPT_NOT_WAV".toByteArray(Charsets.US_ASCII)))
+        assertEquals(200, httpPost("/api/dataset/sample", badDatasetSample.toString().toByteArray()).first)
+
+        val (recalErrCode, recalErrBody) = httpPost("/api/dataset/recalibrate", ByteArray(0))
+        assertEquals(400, recalErrCode)
+        val recalErrJson = JSONObject(recalErrBody.decodeToString())
+        assertFalse(recalErrJson.getBoolean("success"))
+        assertTrue(recalErrJson.has("error") && !recalErrJson.isNull("error"))
+        assertTrue(recalErrJson.getString("error").isNotBlank())
     }
 }

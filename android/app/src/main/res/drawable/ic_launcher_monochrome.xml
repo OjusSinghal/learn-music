@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Android 13+ monochrome themed icon scaled inside the 66 dp adaptive safe zone (r <= 29.8 dp) -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.80"
+        android:scaleY="0.80">
+        <!-- Outer frame outline (transparent interior so keys & black-key cutouts stay crisp) -->
+        <path
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="2.4"
+            android:pathData="M30,30h48c3.3,0 6,2.7 6,6v36c0,3.3 -2.7,6 -6,6h-48c-3.3,0 -6,-2.7 -6,-6v-36c0,-3.3 2.7,-6 6,-6z" />
+        <!-- Five-finger harmony rail segments along top -->
+        <path android:fillColor="#FFFFFF" android:pathData="M28,33h9.2v2.8h-9.2z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M38.7,33h9.2v2.8h-9.2z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M49.4,33h9.2v2.8h-9.2z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M60.1,33h9.2v2.8h-9.2z" />
+        <path android:fillColor="#FFFFFF" android:pathData="M70.8,33h9.2v2.8h-9.2z" />
+        <!-- 4 notched white piano keys with transparent cutouts where the 3 black keys sit -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M28,38H36.5V60.5H40.2V74H31C29.3,74 28,72.7 28,71Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M45,38H49.8V60.5H53.4V74H41.6V60.5H45Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M58.3,38H63V60.5H66.6V74H54.8V60.5H58.3Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M71.5,38H80V71C80,72.7 78.7,74 77,74H68V60.5H71.5Z" />
+    </group>
+</vector>

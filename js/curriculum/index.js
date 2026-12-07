@@ -4,7 +4,8 @@
  * Combines Levels 1–4 (`./levels_1_to_4.js`) and Levels 5–9 (`./levels_5_to_9.js`)
  * into a unified, sorted 9-level conservatory curriculum (`PIANO_CURRICULUM`) and
  * provides fast O(1) lookup helpers for levels, lessons, parts, sequential part
- * progression, and curriculum songs.
+ * progression, and curriculum songs. Cleanly supports Coming Soon roadmap levels
+ * (`comingSoon: true, lessons: []`) in Levels 3–9.
  */
 
 import { PianoFingeringEngine } from "../engine/fingering.js";
@@ -21,9 +22,11 @@ function normalizeCurriculumLevels(rawLevels) {
             const sortedLessons = Array.isArray(lvl.lessons)
                 ? [...lvl.lessons].sort((a, b) => (a.order || 0) - (b.order || 0))
                 : [];
+            const isComingSoon = Boolean(lvl.comingSoon) || sortedLessons.length === 0;
 
             return {
                 ...lvl,
+                comingSoon: isComingSoon,
                 lessons: sortedLessons.map((lesson, lIdx) => {
                     const sortedParts = Array.isArray(lesson.parts)
                         ? [...lesson.parts].sort((a, b) => (a.partNumber || 0) - (b.partNumber || 0))
@@ -58,6 +61,9 @@ const ALL_CURRICULUM_PARTS = [];
 
 for (const level of PIANO_CURRICULUM) {
     LEVEL_BY_NUMBER.set(level.level, level);
+    if (level.comingSoon || !Array.isArray(level.lessons) || level.lessons.length === 0) {
+        continue;
+    }
 
     for (const lesson of level.lessons) {
         if (lesson && lesson.id) {
@@ -124,8 +130,8 @@ export function getPartById(partId) {
 }
 
 /**
- * Returns `{ level, lesson, part }` for the chronological next curriculum part after `partId`,
- * advancing seamlessly across lessons and levels, or null when `partId` is the final part.
+ * Returns `{ level, lesson, part }` for the chronological next playable curriculum part after `partId`,
+ * advancing seamlessly across lessons and active levels, or null when `partId` is the final playable part.
  */
 export function getNextPart(partId) {
     if (!partId) return null;
@@ -141,7 +147,7 @@ export function getNextPart(partId) {
 }
 
 /**
- * Returns a shallow copy of the flat chronological list of `{ level, lesson, part }` across Levels 1–9.
+ * Returns a shallow copy of the flat chronological list of playable `{ level, lesson, part }` entries.
  */
 export function getAllCurriculumParts() {
     return [...ALL_CURRICULUM_PARTS];

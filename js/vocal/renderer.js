@@ -630,7 +630,7 @@ export class VocalPitchRenderer {
     }
 
     /* ======================================================================
-       Exact Uniform-Gravity Parabolic Ball Physics (Yousician/Ukulele Parity)
+       Exact Uniform-Gravity Parabolic Ball Physics (PianoStage/Ukulele Parity)
        ====================================================================== */
 
     _normalizeOnsetEvents(inputList) {

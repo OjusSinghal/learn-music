@@ -1,5 +1,5 @@
 /**
- * Real-Time Yousician Polyphonic Note, Chord & Continuous Vocal Evaluator
+ * Real-Time Music Learner Polyphonic Note, Chord & Continuous Vocal Evaluator
  * Evaluates single notes, intervals, two-hand strikes, full chords, and continuous Hindustani vocal pitch
  * against the active song score.
  * Supports:

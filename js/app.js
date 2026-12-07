@@ -1,5 +1,5 @@
 /**
- * Yousician Learn Music — Main Application Controller (Piano, Ukulele, Acoustic Guitar & Hindustani Vocal)
+ * Music Learner — Main Application Controller (Piano, Ukulele, Acoustic Guitar & Hindustani Vocal)
  * Coordinates Minimal Conservatory Home, Structured Curriculum (Levels 1–9),
  * Repertoire Song Play-Alongs, 60 FPS Studio Canvases, Stereo Headphone Backing Band,
  * Gamified Mastery Progress, and Sheet/MIDI/MusicXML Ingestion.
@@ -15,9 +15,11 @@ import { AudioLatencyStore } from "./audio/latency_calibrator.js";
 import { AudioSyncModal } from "./audio/latency_modal.js";
 import { PracticeSessionRecorder } from "./audio/session_recorder.js";
 import { MidiInputManager } from "./audio/midi.js";
-import { YousicianRenderer } from "./engine/renderer.js";
+import { PianoStageRenderer } from "./engine/renderer.js";
 import { UkuleleTabRenderer, UKULELE_FINGER_PALETTE } from "./ukulele/renderer.js";
 import { GuitarTabRenderer, GUITAR_FINGER_PALETTE } from "./guitar/renderer.js";
+import { getUkuleleChordGuide } from "./ukulele/chords.js";
+import { getGuitarChordGuide } from "./guitar/chords.js";
 import { VocalPitchRenderer } from "./vocal/renderer.js";
 import { PianoKeyboard } from "./engine/keyboard.js";
 import { UkuleleFretboard } from "./ukulele/fretboard.js";
@@ -49,6 +51,7 @@ import {
     ProgressManager,
     UKULELE_RANKS,
     UKULELE_ACHIEVEMENT_DEFINITIONS,
+    UKULELE_STORAGE_KEY,
     GUITAR_RANKS,
     GUITAR_ACHIEVEMENT_DEFINITIONS,
     GUITAR_STORAGE_KEY,
@@ -96,9 +99,17 @@ import {
     getNextDemoPart,
     isDemoPartId
 } from "./curriculum/demo_songs.js";
+import {
+    CHORD_THEORY_CATALOG,
+    getChordUnlockInfo,
+    getPianoChordGuide,
+    LEVELS_3_TO_9_ROADMAP
+} from "./curriculum/chord_theory.js";
 
-const ACTIVE_INSTRUMENT_STORAGE_KEY = "yousician_active_instrument";
-const VOCAL_SETTINGS_STORAGE_KEY = "yousician_vocal_settings_v1";
+const ACTIVE_INSTRUMENT_STORAGE_KEY = "music_learner_active_instrument";
+const VOCAL_SETTINGS_STORAGE_KEY = "music_learner_vocal_settings_v1";
+const GEMINI_API_KEY_STORAGE_KEY = "music_learner_gemini_key";
+const SEEN_CHORDS_STORAGE_KEY = "music_learner_seen_chords_v1";
 
 // Safe computer-keyboard-to-swara mapping in Studio Vocal mode (offsets relative to active Tonic Sa)
 // (intentionally leaves Space, ArrowLeft/Right, KeyL, KeyR, KeyM free for transport & Tanpura/Tabla shortcuts)
@@ -268,9 +279,9 @@ export class PianoApp {
         });
         this.synth = this.pianoSynth;
 
-        // 4-Instrument 60 FPS Canvas Visualizers sharing #yousicianCanvas
-        this.canvas = document.getElementById("yousicianCanvas");
-        this.pianoRenderer = new YousicianRenderer(this.canvas, {
+        // 4-Instrument 60 FPS Canvas Visualizers sharing #stageCanvas
+        this.canvas = document.getElementById("stageCanvas");
+        this.pianoRenderer = new PianoStageRenderer(this.canvas, {
             onToggleHand: (hand) => this.toggleHandPractice(hand)
         });
         this.ukuleleRenderer = new UkuleleTabRenderer(this.canvas, {
@@ -318,7 +329,7 @@ export class PianoApp {
             curriculum: PIANO_CURRICULUM
         });
         this.ukuleleProgress = new ProgressManager({
-            storageKey: "yousician_ukulele_progress_v1",
+            storageKey: UKULELE_STORAGE_KEY,
             curriculum: UKULELE_CURRICULUM,
             ranks: UKULELE_RANKS,
             achievements: UKULELE_ACHIEVEMENT_DEFINITIONS,
@@ -601,6 +612,19 @@ export class PianoApp {
         // Interactive Finger Color Guide Popover state (Piano / Ukulele / Acoustic Guitar)
         this._fingerLegendOpen = false;
 
+        // New Chord Unlocked Modal state (Piano / Ukulele / Acoustic Guitar)
+        this._chordUnlockState = {
+            open: false,
+            instrument: "piano",
+            chordSymbol: null,
+            levelNum: null,
+            lessonOrder: null,
+            autoTriggered: false,
+            info: null,
+            guide: null,
+            auditionTimer: null
+        };
+
         // UI DOM references (100% consistent with index.html across Piano, Ukulele, Guitar & Vocal)
         this.dom = {
             // Top Navigation, Instrument Switcher & Views
@@ -639,6 +663,8 @@ export class PianoApp {
             btnBackToLearn: document.getElementById("btnBackToLearn"),
             studioContextLabel: document.getElementById("studioContextLabel"),
             studioDemoPartSwitcher: document.getElementById("studioDemoPartSwitcher"),
+            btnStudioChordGuide: document.getElementById("btnStudioChordGuide"),
+            studioChordGuideLabel: document.getElementById("studioChordGuideLabel"),
             btnStudioNextPart: document.getElementById("btnStudioNextPart"),
             btnStudioFreeMode: document.getElementById("btnStudioFreeMode"),
             studioSongSelectWrap: document.getElementById("studioSongSelectWrap"),
@@ -871,6 +897,27 @@ export class PianoApp {
             btnCloseFingerLegend: document.getElementById("btnCloseFingerLegend"),
             fingerLegendList: document.getElementById("fingerLegendList"),
             fingerLegendFooterNote: document.getElementById("fingerLegendFooterNote"),
+
+            // New Chord Unlocked Modal Elements (Piano / Ukulele / Guitar)
+            chordUnlockModal: document.getElementById("chordUnlockModal"),
+            chordUnlockLevelBadge: document.getElementById("chordUnlockLevelBadge"),
+            chordUnlockDifficultyBadge: document.getElementById("chordUnlockDifficultyBadge"),
+            chordUnlockTitle: document.getElementById("chordUnlockTitle"),
+            chordUnlockSymbol: document.getElementById("chordUnlockSymbol"),
+            chordUnlockDisplayName: document.getElementById("chordUnlockDisplayName"),
+            btnCloseChordUnlock: document.getElementById("btnCloseChordUnlock"),
+            chordUnlockDiagramWrap: document.getElementById("chordUnlockDiagramWrap"),
+            chordUnlockDiagramHint: document.getElementById("chordUnlockDiagramHint"),
+            btnChordUnlockHear: document.getElementById("btnChordUnlockHear"),
+            chordUnlockHearLabel: document.getElementById("chordUnlockHearLabel"),
+            chordUnlockFingerSteps: document.getElementById("chordUnlockFingerSteps"),
+            chordUnlockAnchorTip: document.getElementById("chordUnlockAnchorTip"),
+            chordUnlockTheoryHeadline: document.getElementById("chordUnlockTheoryHeadline"),
+            chordUnlockFormulaStrip: document.getElementById("chordUnlockFormulaStrip"),
+            chordUnlockNotesRow: document.getElementById("chordUnlockNotesRow"),
+            chordUnlockTheoryBody: document.getElementById("chordUnlockTheoryBody"),
+            chordUnlockFooterNote: document.getElementById("chordUnlockFooterNote"),
+            btnChordUnlockContinue: document.getElementById("btnChordUnlockContinue"),
             toastContainer: document.getElementById("appToastContainer")
         };
 
@@ -902,6 +949,7 @@ export class PianoApp {
         this.populateSongSelector();
         this.bindEvents();
         this.bindChordHelpEvents();
+        this.bindChordUnlockEvents();
         this.bindFingerLegendEvents();
         this.bindNavigationAndCatalogEvents();
         this.bindSessionFeedbackEvents();
@@ -911,7 +959,7 @@ export class PianoApp {
         // Restore saved Gemini API key if present
         try {
             const savedApiKey = typeof localStorage !== "undefined"
-                ? localStorage.getItem("yousician_gemini_key")
+                ? localStorage.getItem(GEMINI_API_KEY_STORAGE_KEY)
                 : null;
             if (savedApiKey && this.dom.geminiApiKeyInput) {
                 this.dom.geminiApiKeyInput.value = savedApiKey;
@@ -1023,6 +1071,7 @@ export class PianoApp {
             this.trainer.close();
         }
         this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
@@ -1055,6 +1104,7 @@ export class PianoApp {
             this.trainer.close();
         }
         this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
@@ -1084,6 +1134,7 @@ export class PianoApp {
             this.trainer.close();
         }
         this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
@@ -1306,6 +1357,10 @@ export class PianoApp {
             this.closeChordHelpPopover();
             return true;
         }
+        if (this._chordUnlockState && this._chordUnlockState.open) {
+            this.closeChordUnlockModal();
+            return true;
+        }
         if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
             this.ukuleleTuner.close();
             return true;
@@ -1344,6 +1399,7 @@ export class PianoApp {
     handleAppPause() {
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
         this.closeSessionFeedbackModal();
         if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
             this.ukuleleTuner.close();
@@ -1729,10 +1785,10 @@ export class PianoApp {
             this.dom.homeLearnDesc.textContent = isVocal
                 ? "Step-by-step Hindustani Classical vocal syllabus from Swara Sthapana & Bilawal foundations to all 10 Thaats, Raga Alankars, Meend, Taans, and Bandishes with Tanpura & Tabla accompaniment."
                 : (isGuitar
-                    ? "Step-by-step steel-string acoustic guitar syllabus from open strings & cowboy chords to folk strumming, boom-chuck, p-i-m-a fingerstyle, full barre chords, Travis picking, and chord-melody mastery."
+                    ? "Step-by-step steel-string acoustic guitar progression from first-touch single notes and open chords to folk strumming, fingerstyle, and barre mastery — with dedicated Solo, Chord, and Combined real songs."
                     : (isUku
-                        ? "Step-by-step ukulele syllabus from open strings & first chords to island strumming, barre shapes, fingerpicking, and chord-melody mastery — pairing Solo & Chords in every lesson."
-                        : "Step-by-step conservatory progression from Middle C foundations to chord inversions, Alberti bass, 7th grooves, and two-hand mastery — pairing Solo & Chords in every lesson."));
+                        ? "Step-by-step ukulele progression from first-touch melody and one-finger chords to island strumming, fingerpicking, and concert chord-melody — with dedicated Solo, Chord, and Combined real songs."
+                        : "Step-by-step 61-key piano progression from first-touch white-key melodies and triads to inversions, Alberti bass, and expressive two-hand pieces — with dedicated Solo, Chord, and Combined real songs."));
         }
         if (this.dom.homeSongsDesc) {
             this.dom.homeSongsDesc.textContent = isVocal
@@ -1777,10 +1833,10 @@ export class PianoApp {
             this.dom.learnSubtitle.textContent = isVocal
                 ? "Every lesson develops pure Swara intonation, Alankar & Raga Pakad fluency, and complete Bandish performance with Tanpura & Tabla headphone accompaniment."
                 : (isGuitar
-                    ? "Every lesson develops Single-Note Picking & Scales, 4/5/6-String Strumming & Barre Chords, and Acoustic Groove with stereo headphone backing tracks."
+                    ? "Master acoustic guitar through dedicated Solo, Chord, and Combined real-song lessons broken into progressive musical sections with interactive chord guides and stereo headphone backing."
                     : (isUku
-                        ? "Every lesson develops Single-Note Picking, Authentic Strumming Chords, and Chord-Melody Groove with stereo headphone backing tracks."
-                        : "Every lesson builds Solo melody fluency, Harmonic Chords, and Bimanual Performance with headphone backing tracks."));
+                        ? "Master ukulele through dedicated Solo, Chord, and Combined real-song lessons broken into progressive musical sections with interactive chord guides and stereo headphone backing."
+                        : "Master 61-key piano through dedicated Solo, Chord, and Combined real-song lessons broken into progressive musical sections with interactive chord guides and stereo headphone backing."));
         }
 
         // Songs View Copy
@@ -1943,6 +1999,7 @@ export class PianoApp {
         // Pause playback & clear transient overlays cleanly
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
         if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
             this.game.pause();
             this.updatePlayLoadingUI(false);
@@ -2338,6 +2395,7 @@ export class PianoApp {
 
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         if (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading) {
@@ -2397,12 +2455,30 @@ export class PianoApp {
         this.refreshHeaderGamification();
         this.clearToasts();
         this.switchView("studio");
+
+        // Auto-trigger "New Chord Unlocked" modal once per (instrument, chordSymbol) while holding playback paused
+        const unlockedChord = (!this.isVocalMode() && entry.lesson && typeof entry.lesson.newChordUnlocked === "string")
+            ? entry.lesson.newChordUnlocked.trim()
+            : "";
+        if (unlockedChord && !this._hasSeenChord(this.activeInstrument, unlockedChord)) {
+            if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
+                this.game.pause();
+                this.updatePlayLoadingUI(false);
+                if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+            }
+            this.openChordUnlockModal(this.activeInstrument, unlockedChord, {
+                levelNum: entry.levelNum,
+                lessonOrder: entry.lesson?.order || 1,
+                autoTriggered: true
+            });
+        }
     }
 
     startSongPlayAlong(songId) {
         this.clearToasts();
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         if (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading) {
@@ -2446,6 +2522,10 @@ export class PianoApp {
         if (!inCurriculumMode) {
             if (this.dom.studioDemoPartSwitcher) {
                 this.dom.studioDemoPartSwitcher.style.display = "none";
+                this.dom.studioDemoPartSwitcher.classList?.remove("is-four-parts");
+            }
+            if (this.dom.btnStudioChordGuide) {
+                this.dom.btnStudioChordGuide.style.display = "none";
             }
             if (typeof this.updateStudioStrumPatternIndicator === "function") {
                 this.updateStudioStrumPatternIndicator();
@@ -2454,6 +2534,9 @@ export class PianoApp {
         }
 
         if (entry.isDemo) {
+            if (this.dom.btnStudioChordGuide) {
+                this.dom.btnStudioChordGuide.style.display = "none";
+            }
             const lessonTitle = entry.lesson?.title || "Demo";
             const isInstrumental = Boolean(
                 entry.lesson?.isInstrumental
@@ -2467,9 +2550,10 @@ export class PianoApp {
             }
             if (this.dom.studioDemoPartSwitcher) {
                 const demoParts = Array.isArray(entry.lesson?.parts) ? entry.lesson.parts : [];
+                this.dom.studioDemoPartSwitcher.classList?.toggle("is-four-parts", demoParts.length >= 4);
                 this.dom.studioDemoPartSwitcher.innerHTML = demoParts.map((p) => {
                     const isActive = p.id === entry.part.id;
-                    const shortTxt = p.shortLabel || `${p.partNumber}. ${p.partType === "solo" ? "Solo" : (p.partType === "chords" ? "Chords" : "Combined")}`;
+                    const shortTxt = p.shortLabel || `${p.partNumber}. ${this._formatPartSectionLabel(p, false).label}`;
                     return `<button type="button" class="btn-studio-demo-part${isActive ? " active" : ""}" data-practice-demo-part="${escapeHtml(p.id)}" aria-pressed="${isActive ? "true" : "false"}" title="${escapeHtml(p.title)}">${escapeHtml(shortTxt)}</button>`;
                 }).join("");
                 this.dom.studioDemoPartSwitcher.style.display = "inline-flex";
@@ -2494,6 +2578,11 @@ export class PianoApp {
             .replace(/\s*\(Level\s+\d+[^)]*\)\s*$/i, "")
             .trim();
 
+        const partIdStr = String(entry.part.id || "");
+        const isVocal = partIdStr.startsWith("voc_") || (!partIdStr.startsWith("uku_") && !partIdStr.startsWith("gtr_") && this.activeInstrument === "vocal");
+        const isGuitar = !isVocal && (partIdStr.startsWith("gtr_") || (!partIdStr.startsWith("uku_") && this.activeInstrument === "guitar"));
+        const isUku = !isVocal && !isGuitar && (partIdStr.startsWith("uku_") || this.activeInstrument === "ukulele");
+
         if (isRealSongLesson && this.dom.studioDemoPartSwitcher) {
             const lessonParts = Array.isArray(entry.lesson?.parts) ? entry.lesson.parts : [];
             if (this.dom.studioContextLabel) {
@@ -2501,15 +2590,17 @@ export class PianoApp {
                 this.dom.studioContextLabel.textContent = `Lv ${entry.levelNum}.${lessonOrder} · ${songTitle}`;
                 this.dom.studioContextLabel.title = `Level ${entry.levelNum} · ${songTitle} — ${entry.part.title}`;
             }
+            this.dom.studioDemoPartSwitcher.classList?.toggle("is-four-parts", lessonParts.length >= 4);
             this.dom.studioDemoPartSwitcher.innerHTML = lessonParts.map((p) => {
                 const isActive = p.id === entry.part.id;
-                const shortTxt = p.shortLabel || `${p.partNumber}. ${p.partType === "solo" ? "Solo" : (p.partType === "chords" ? "Chords" : "Combined")}`;
+                const shortTxt = p.shortLabel || `${p.partNumber}. ${this._formatPartSectionLabel(p, isVocal).label}`;
                 return `<button type="button" class="btn-studio-demo-part${isActive ? " active" : ""}" data-practice-demo-part="${escapeHtml(p.id)}" aria-pressed="${isActive ? "true" : "false"}" title="${escapeHtml(p.title)}">${escapeHtml(shortTxt)}</button>`;
             }).join("");
             this.dom.studioDemoPartSwitcher.style.display = "inline-flex";
         } else {
             if (this.dom.studioDemoPartSwitcher) {
                 this.dom.studioDemoPartSwitcher.style.display = "none";
+                this.dom.studioDemoPartSwitcher.classList?.remove("is-four-parts");
             }
             if (this.dom.studioContextLabel) {
                 this.dom.studioContextLabel.textContent = cleanPartTitle
@@ -2519,10 +2610,23 @@ export class PianoApp {
             }
         }
 
-        const partIdStr = String(entry.part.id || "");
-        const isVocal = partIdStr.startsWith("voc_") || (!partIdStr.startsWith("uku_") && !partIdStr.startsWith("gtr_") && this.activeInstrument === "vocal");
-        const isGuitar = !isVocal && (partIdStr.startsWith("gtr_") || (!partIdStr.startsWith("uku_") && this.activeInstrument === "guitar"));
-        const isUku = !isVocal && !isGuitar && (partIdStr.startsWith("uku_") || this.activeInstrument === "ukulele");
+        // Clickable Studio toolbar "Chord: <sym>" pill when the active lesson introduces a new chord
+        const unlockedChord = (!isVocal && entry.lesson && typeof entry.lesson.newChordUnlocked === "string")
+            ? entry.lesson.newChordUnlocked.trim()
+            : "";
+        if (this.dom.btnStudioChordGuide) {
+            this.dom.btnStudioChordGuide.style.display = unlockedChord ? "inline-flex" : "none";
+            if (unlockedChord) {
+                this.dom.btnStudioChordGuide.dataset.chordSymbol = unlockedChord;
+                this.dom.btnStudioChordGuide.dataset.chordLevel = String(entry.levelNum || "");
+                this.dom.btnStudioChordGuide.dataset.chordLesson = String(lessonOrder || "");
+                this.dom.btnStudioChordGuide.title = `Open ${unlockedChord} Chord Guide, Fingering & Audio Preview`;
+                if (this.dom.studioChordGuideLabel) {
+                    this.dom.studioChordGuideLabel.textContent = `Chord: ${unlockedChord}`;
+                }
+            }
+        }
+
         const nextEntry = isVocal
             ? getNextVocalPart(entry.part.id)
             : (isGuitar
@@ -2532,7 +2636,7 @@ export class PianoApp {
             this.dom.btnStudioNextPart.disabled = !nextEntry;
             this.dom.btnStudioNextPart.title = nextEntry
                 ? `Next: ${nextEntry.part.title}`
-                : "Final part of Level 9 reached";
+                : "Final available curriculum part reached";
         }
         if (typeof this.updateStudioStrumPatternIndicator === "function") {
             this.updateStudioStrumPatternIndicator();
@@ -2639,6 +2743,221 @@ export class PianoApp {
         }
     }
 
+    _formatLessonTypeBadge(lesson, isVocal = false) {
+        if (isVocal) {
+            const ragaTag = lesson?.raga ? `Raga ${lesson.raga}` : "Vocal Riyaz";
+            const thaatTag = lesson?.thaat ? ` · ${lesson.thaat}` : "";
+            const taalTag = lesson?.taal ? ` · ${lesson.taal}` : "";
+            return {
+                label: `${ragaTag}${thaatTag}${taalTag}`,
+                cls: "type-combined"
+            };
+        }
+        const raw = String(lesson?.lessonType || lesson?.modeFocus || "combined").toLowerCase();
+        if (raw === "solo") return { label: "Solo", cls: "type-solo" };
+        if (raw === "chords" || raw === "chord") return { label: "Chords", cls: "type-chords" };
+        return { label: "Combined", cls: "type-combined" };
+    }
+
+    _formatPartSectionLabel(part, isVocal = false) {
+        if (isVocal) {
+            if (part?.partType === "swara" || part?.focus === "swara_aroha" || part?.partNumber === 1) {
+                return { label: "Swara", cls: "type-solo" };
+            }
+            if (part?.partType === "raga" || part?.partType === "alankar" || part?.focus === "alankar_pakad" || part?.partNumber === 2) {
+                return { label: "Alankar", cls: "type-chords" };
+            }
+            return { label: "Bandish", cls: "type-combined" };
+        }
+        const sec = String(part?.sectionType || "").toLowerCase();
+        const isFullSec = sec === "full" || sec === "full_song" || sec === "tempo_up" || sec === "concert" || sec === "performance";
+
+        if (part?.shortLabel) {
+            const cleaned = String(part.shortLabel).replace(/^\s*\d+\.\s*/, "").trim();
+            if (cleaned) {
+                const isFull = isFullSec || /full|concert|performance|encore/i.test(cleaned);
+                return { label: cleaned, cls: isFull ? "type-full" : "type-section" };
+            }
+        }
+        if (sec === "section_a" || sec === "first_half") return { label: "First Half", cls: "type-section" };
+        if (sec === "section_b" || sec === "second_half") return { label: "Second Half", cls: "type-section" };
+        if (sec === "section_c") return { label: "Section C", cls: "type-section" };
+        if (sec === "verse" || sec === "verse_chords") return { label: "Verse", cls: "type-chords" };
+        if (sec === "chorus_hook" || sec === "hook") return { label: "Chorus Hook", cls: "type-solo" };
+        if (sec === "chorus" || sec === "chorus_finale") return { label: "Chorus", cls: "type-section" };
+        if (sec === "riff" || sec === "call_response") return { label: "Riff", cls: "type-solo" };
+        if (sec === "full" || sec === "full_song") return { label: "Full Song", cls: "type-full" };
+        if (sec === "tempo_up" || sec === "concert" || sec === "performance") return { label: "Performance", cls: "type-full" };
+
+        const pt = String(part?.partType || "").toLowerCase();
+        if (pt === "solo") return { label: "Solo", cls: "type-solo" };
+        if (pt === "chords") return { label: "Chords", cls: "type-chords" };
+        return { label: "Combined", cls: "type-combined" };
+    }
+
+    _formatSpiralSeriesBadge(spiralSeries, currentLevelNum = 1) {
+        if (!spiralSeries || typeof spiralSeries !== "object") return "";
+        const tier = Number(spiralSeries.tier) || 1;
+        const levels = Array.isArray(spiralSeries.levels)
+            ? spiralSeries.levels.map((n) => Number(n)).filter((n) => Number.isFinite(n))
+            : [];
+        const totalTiers = Number(spiralSeries.totalTiers) || levels.length || 3;
+        const futureLevels = levels.filter((n) => n > Number(currentLevelNum || 0));
+        const returnsText = futureLevels.length > 0 ? ` · Returns Lv ${futureLevels.join(" & ")}` : "";
+        const titleHint = spiralSeries.title
+            ? `${spiralSeries.title} — Spiral Repertoire across Levels ${levels.join(", ")}`
+            : `Spiral Repertoire — Tier ${tier} of ${totalTiers}`;
+        return `<span class="lesson-spiral-badge" title="${escapeHtml(titleHint)}">★ Tier ${tier} of ${totalTiers}${escapeHtml(returnsText)}</span>`;
+    }
+
+    _getRoadmapLevelMetadata(levelObj) {
+        const lvNum = Number(levelObj?.level) || 3;
+        const inst = this.activeInstrument;
+        const catalogList = LEVELS_3_TO_9_ROADMAP && Array.isArray(LEVELS_3_TO_9_ROADMAP[inst])
+            ? LEVELS_3_TO_9_ROADMAP[inst]
+            : [];
+        const fallback = catalogList.find((item) => Number(item?.level) === lvNum) || {};
+        return {
+            ...fallback,
+            ...levelObj,
+            focusTags: (Array.isArray(levelObj?.focusTags) && levelObj.focusTags.length > 0)
+                ? levelObj.focusTags
+                : (Array.isArray(fallback.focusTags) ? fallback.focusTags : []),
+            plannedChords: (Array.isArray(levelObj?.plannedChords) && levelObj.plannedChords.length > 0)
+                ? levelObj.plannedChords
+                : (Array.isArray(fallback.plannedChords) ? fallback.plannedChords : []),
+            plannedTechniques: (Array.isArray(levelObj?.plannedTechniques) && levelObj.plannedTechniques.length > 0)
+                ? levelObj.plannedTechniques
+                : (Array.isArray(fallback.plannedTechniques) ? fallback.plannedTechniques : []),
+            plannedSongs: (Array.isArray(levelObj?.plannedSongs) && levelObj.plannedSongs.length > 0)
+                ? levelObj.plannedSongs
+                : (Array.isArray(fallback.plannedSongs) ? fallback.plannedSongs : [])
+        };
+    }
+
+    _renderComingSoonRoadmapHtml(levelObj) {
+        const meta = this._getRoadmapLevelMetadata(levelObj);
+        const lvNum = Number(meta.level) || 3;
+        const focusTagsHtml = (meta.focusTags || [])
+            .map((t) => `<span class="focus-tag-chip">${escapeHtml(t)}</span>`)
+            .join("");
+
+        const chordsHtml = (meta.plannedChords || []).length > 0
+            ? meta.plannedChords.map((c) => {
+                const sym = typeof c === "string" ? c : (c?.symbol || "");
+                const dName = typeof c === "object" && c?.displayName ? c.displayName : "";
+                const slot = typeof c === "object" && c?.lessonSlot ? c.lessonSlot : "";
+                return `
+                    <button
+                        type="button"
+                        class="roadmap-chord-pill"
+                        data-open-chord-guide="${escapeHtml(sym)}"
+                        data-chord-level="${lvNum}"
+                        title="Preview ${escapeHtml(sym)}${dName ? ` (${escapeHtml(dName)})` : ""} diagram, theory &amp; sound">
+                        <span class="roadmap-chord-sym">${escapeHtml(sym)}</span>
+                        ${dName ? `<span class="roadmap-chord-name">${escapeHtml(dName)}</span>` : ""}
+                        ${slot ? `<span class="roadmap-chord-slot">${escapeHtml(slot)}</span>` : ""}
+                    </button>
+                `;
+            }).join("")
+            : `<span class="roadmap-empty-note">Reinforces previously mastered chord shapes with deeper musical phrasing.</span>`;
+
+        const techniquesHtml = (meta.plannedTechniques || []).length > 0
+            ? `<ul class="roadmap-techniques-list">${meta.plannedTechniques.map((tech) => `<li class="roadmap-technique-item">${escapeHtml(tech)}</li>`).join("")}</ul>`
+            : `<span class="roadmap-empty-note">Progressive conservatory techniques tailored for Level ${lvNum}.</span>`;
+
+        const songsHtml = (meta.plannedSongs || []).length > 0
+            ? `<div class="roadmap-songs-list">${meta.plannedSongs.map((s, i) => {
+                const rawType = String(s?.lessonType || "solo").toLowerCase();
+                const typeLabel = rawType === "solo" ? "Solo" : (rawType === "chords" || rawType === "chord" ? "Chords" : "Combined");
+                const typeCls = rawType === "solo" ? "type-solo" : (rawType === "chords" || rawType === "chord" ? "type-chords" : "type-combined");
+                const newChordHtml = s?.newChord
+                    ? `<button type="button" class="roadmap-song-chord-tag" data-open-chord-guide="${escapeHtml(s.newChord)}" data-chord-level="${lvNum}" data-chord-lesson="${i + 1}" title="Preview ${escapeHtml(s.newChord)} chord guide">+ ${escapeHtml(s.newChord)}</button>`
+                    : "";
+                let spiralHtml = "";
+                if (s?.spiralTier) {
+                    const st = s.spiralTier;
+                    let spiralLabel = "";
+                    if (typeof st === "number") {
+                        spiralLabel = `${s.title} · Tier ${st}`;
+                    } else if (typeof st === "string") {
+                        spiralLabel = /tier/i.test(st) ? `${s.title} · ${st}` : `${s.title} · Tier ${st}`;
+                    } else if (typeof st === "object") {
+                        const tNum = st.tier || 2;
+                        spiralLabel = `${st.title || s.title} · Tier ${tNum}`;
+                    }
+                    if (spiralLabel) {
+                        spiralHtml = `<span class="roadmap-spiral-badge">★ ${escapeHtml(spiralLabel)}</span>`;
+                    }
+                }
+                return `
+                    <div class="roadmap-song-row">
+                        <div class="roadmap-song-left">
+                            <span class="roadmap-song-slot">L${lvNum}.${i + 1}</span>
+                            <span class="roadmap-song-title">${escapeHtml(s?.title || `Lesson ${i + 1}`)}</span>
+                        </div>
+                        <div class="roadmap-song-badges">
+                            <span class="part-type-pill ${typeCls}">${typeLabel}</span>
+                            ${newChordHtml}
+                            ${spiralHtml}
+                        </div>
+                    </div>
+                `;
+            }).join("")}</div>`
+            : `<span class="roadmap-empty-note">Curated public-domain songs arriving in the next conservatory release.</span>`;
+
+        return `
+            <article class="coming-soon-roadmap-card" aria-label="Level ${lvNum} Coming Soon Roadmap">
+                <div class="roadmap-card-header">
+                    <div class="roadmap-header-top">
+                        <span class="roadmap-eyebrow">Level ${lvNum} Roadmap · Coming Soon</span>
+                        <span class="roadmap-batch-pill">2-Level Real-Song Releases</span>
+                    </div>
+                    <h3 class="roadmap-card-title">${escapeHtml(meta.title || `Level ${lvNum}`)}</h3>
+                    ${meta.subtitle ? `<p class="roadmap-card-subtitle">${escapeHtml(meta.subtitle)}</p>` : ""}
+                    ${focusTagsHtml ? `<div class="roadmap-focus-tags">${focusTagsHtml}</div>` : ""}
+                </div>
+
+                <div class="roadmap-sections-grid">
+                    <div class="roadmap-left-stack">
+                        <div class="roadmap-panel">
+                            <h4 class="roadmap-panel-title">
+                                <span>Chords Planned for This Level</span>
+                                <span class="roadmap-panel-hint">≤ 1 per lesson · tap to preview</span>
+                            </h4>
+                            <div class="roadmap-chords-wrap">${chordsHtml}</div>
+                        </div>
+
+                        <div class="roadmap-panel">
+                            <h4 class="roadmap-panel-title">
+                                <span>Techniques Introduced</span>
+                            </h4>
+                            ${techniquesHtml}
+                        </div>
+                    </div>
+
+                    <div class="roadmap-panel">
+                        <h4 class="roadmap-panel-title">
+                            <span>Planned Repertoire</span>
+                            <span class="roadmap-panel-hint">Solo · Chords · Combined</span>
+                        </h4>
+                        ${songsHtml}
+                    </div>
+                </div>
+
+                <div class="roadmap-footer">
+                    <span class="roadmap-footer-copy">
+                        Levels 1–2 are ready to play now with full studio backing tracks. Levels 3–9 are handcrafted in 2-level Real-Song batches shaped by your feedback.
+                    </span>
+                    <div class="roadmap-footer-actions">
+                        <button type="button" class="btn-roadmap-primary" data-jump-active-levels="true">Practice Levels 1–2</button>
+                        <button type="button" class="btn-roadmap-secondary" data-open-feedback-modal="true">Share Song Feedback</button>
+                    </div>
+                </div>
+            </article>
+        `;
+    }
+
     renderLearnView() {
         if (!this.dom.levelTabsRail || !this.dom.lessonsListContainer) return;
 
@@ -2654,15 +2973,36 @@ export class PianoApp {
                 `${currSummary.completedLevels}/${currSummary.totalLevels} Levels · ${currSummary.completedParts}/${currSummary.totalParts} Parts · ${currSummary.earnedStars} ★`;
         }
 
-        // 1. Render Level 1–9 Tabs Rail
+        // 1. Render Level 1–9 Tabs Rail (preserves 9-column grid; Coming Soon on stubbed Levels 3–9)
         this.dom.levelTabsRail.innerHTML = activeCurriculum.map((lv) => {
+            const isComingSoon = Boolean(lv.comingSoon || (!isVocal && (!Array.isArray(lv.lessons) || lv.lessons.length === 0)));
             const lvProg = activeProgress.getLevelProgress(lv.level);
             const isSelected = lv.level === this.selectedLevelNumber;
-            const ringLabel = lvProg.completed ? "✓" : `${lvProg.progressPercent}%`;
             const shortTabTitle = String(lv.title || "")
                 .replace(/\s*\([^)]*\)/g, "")
                 .split(/\s*(?:&|,|:|—|–)\s*/)[0]
                 .trim() || lv.title;
+
+            if (isComingSoon) {
+                return `
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected="${isSelected ? "true" : "false"}"
+                        title="Level ${lv.level}: ${escapeHtml(lv.title)} (Coming Soon)"
+                        class="level-tab-btn coming-soon${isSelected ? " active" : ""}"
+                        data-level-num="${lv.level}">
+                        <span class="level-tab-top">
+                            <span class="level-tab-num">Lv ${lv.level}</span>
+                            <span class="level-tab-ring coming-soon-ring">Soon</span>
+                        </span>
+                        <span class="level-tab-name">${escapeHtml(shortTabTitle)}</span>
+                        <span class="level-tab-count">Coming soon</span>
+                    </button>
+                `;
+            }
+
+            const ringLabel = lvProg.completed ? "✓" : `${lvProg.progressPercent}%`;
             return `
                 <button
                     type="button"
@@ -2685,8 +3025,42 @@ export class PianoApp {
         const activeLevelObj = activeCurriculum.find((l) => l.level === this.selectedLevelNumber) || activeCurriculum[0];
         if (!activeLevelObj) return;
 
+        const isActiveComingSoon = Boolean(
+            activeLevelObj.comingSoon || (!isVocal && (!Array.isArray(activeLevelObj.lessons) || activeLevelObj.lessons.length === 0))
+        );
+
+        if (isActiveComingSoon) {
+            const roadmapMeta = this._getRoadmapLevelMetadata(activeLevelObj);
+            if (this.dom.selectedLevelNumberBadge) {
+                this.dom.selectedLevelNumberBadge.textContent = `Level ${activeLevelObj.level} · Coming Soon`;
+                this.dom.selectedLevelNumberBadge.classList?.add("coming-soon");
+            }
+            if (this.dom.selectedLevelTitle) {
+                this.dom.selectedLevelTitle.textContent = roadmapMeta.title || `Level ${activeLevelObj.level}`;
+            }
+            if (this.dom.selectedLevelSubtitle) {
+                this.dom.selectedLevelSubtitle.textContent =
+                    roadmapMeta.subtitle || "Planned conservatory level arriving in upcoming 2-level Real-Song batches.";
+            }
+            if (this.dom.selectedLevelTags) {
+                const tags = Array.isArray(roadmapMeta.focusTags) ? roadmapMeta.focusTags : [];
+                this.dom.selectedLevelTags.innerHTML = tags
+                    .map((t) => `<span class="focus-tag-chip">${escapeHtml(t)}</span>`)
+                    .join("");
+            }
+            if (this.dom.selectedLevelStats) {
+                this.dom.selectedLevelStats.textContent = "Coming Soon";
+            }
+            if (this.dom.selectedLevelProgressFill) {
+                this.dom.selectedLevelProgressFill.style.width = "0%";
+            }
+            this.dom.lessonsListContainer.innerHTML = this._renderComingSoonRoadmapHtml(activeLevelObj);
+            return;
+        }
+
         const lvProg = activeProgress.getLevelProgress(activeLevelObj.level);
         if (this.dom.selectedLevelNumberBadge) {
+            this.dom.selectedLevelNumberBadge.classList?.remove("coming-soon");
             const isRealSongLevel = !isVocal && activeLevelObj.level <= 2;
             const lvSuffix = lvProg.completed
                 ? " · Complete ✓"
@@ -2697,11 +3071,7 @@ export class PianoApp {
             this.dom.selectedLevelTitle.textContent = activeLevelObj.title || `Level ${activeLevelObj.level}`;
         }
         if (this.dom.selectedLevelSubtitle) {
-            const baseSub = activeLevelObj.subtitle || "";
-            const nextBatchNote = (!isVocal && activeLevelObj.level >= 3)
-                ? " · Levels 1–2 feature the new Real-Song Curriculum; Levels 3–9 upgrade in 2-level batches guided by your session feedback."
-                : "";
-            this.dom.selectedLevelSubtitle.textContent = `${baseSub}${nextBatchNote}`;
+            this.dom.selectedLevelSubtitle.textContent = activeLevelObj.subtitle || "";
         }
         if (this.dom.selectedLevelTags) {
             const tags = Array.isArray(activeLevelObj.focusTags) ? activeLevelObj.focusTags : [];
@@ -2717,30 +3087,23 @@ export class PianoApp {
             this.dom.selectedLevelProgressFill.style.width = `${lvProg.progressPercent}%`;
         }
 
-        // 3. Render Lessons & Multi-Part Rows
+        // 3. Render Active Lessons & Multi-Part Rows (supports 3, 4, or N musical-form parts)
         const lessons = Array.isArray(activeLevelObj.lessons) ? activeLevelObj.lessons : [];
         const activeSaName = this._getVocalSaNoteName(this.vocalConfig?.saMidi);
         this.dom.lessonsListContainer.innerHTML = lessons.map((lesson, idx) => {
             const lProg = activeProgress.getLessonProgress(lesson.id);
             const isCollapsed = this.collapsedLessonIds.has(lesson.id);
-            const orderStr = String(lesson.order || idx + 1).padStart(2, "0");
+            const lessonOrder = lesson.order || idx + 1;
+            const orderStr = String(lessonOrder).padStart(2, "0");
 
-            let focusLabel;
-            let focusClass;
-            if (isVocal) {
-                const ragaTag = lesson.raga ? `Raga ${lesson.raga}` : "Vocal Riyaz";
-                const thaatTag = lesson.thaat ? ` · ${lesson.thaat}` : "";
-                const taalTag = lesson.taal ? ` · ${lesson.taal}` : "";
-                focusLabel = `${ragaTag}${thaatTag}${taalTag}`;
-                focusClass = "type-combined";
-            } else {
-                focusLabel = lesson.modeFocus === "solo"
-                    ? "Solo"
-                    : (lesson.modeFocus === "chords" ? "Chords" : "Chords & Solo");
-                focusClass = lesson.modeFocus === "solo"
-                    ? "type-solo"
-                    : (lesson.modeFocus === "chords" ? "type-chords" : "type-combined");
-            }
+            const typeBadge = this._formatLessonTypeBadge(lesson, isVocal);
+            const spiralBadgeHtml = !isVocal ? this._formatSpiralSeriesBadge(lesson.spiralSeries, activeLevelObj.level) : "";
+            const newChordSym = (!isVocal && typeof lesson.newChordUnlocked === "string")
+                ? lesson.newChordUnlocked.trim()
+                : "";
+            const newChordPillHtml = newChordSym
+                ? `<button type="button" class="btn-lesson-chord-unlock" data-open-chord-guide="${escapeHtml(newChordSym)}" data-chord-level="${activeLevelObj.level}" data-chord-lesson="${lessonOrder}" title="Open ${escapeHtml(newChordSym)} fingering diagram, music theory &amp; audio preview"><span class="chord-unlock-spark" aria-hidden="true"></span><span>New Chord: ${escapeHtml(newChordSym)}</span></button>`
+                : "";
 
             const statusText = lProg.completed
                 ? `✓ Lesson Complete · ★ ${lProg.stars}/${lProg.maxStars}`
@@ -2748,41 +3111,31 @@ export class PianoApp {
 
             const partsHtml = (lesson.parts || []).map((part) => {
                 const pProg = activeProgress.getPartProgress(part.id);
-                let pTypeLabel;
-                let pTypeClass;
-                if (isVocal) {
-                    if (part.partType === "swara" || part.focus === "swara_aroha" || part.partNumber === 1) {
-                        pTypeLabel = "Swara";
-                        pTypeClass = "type-solo";
-                    } else if (part.partType === "raga" || part.partType === "alankar" || part.focus === "alankar_pakad" || part.partNumber === 2) {
-                        pTypeLabel = "Alankar";
-                        pTypeClass = "type-chords";
-                    } else {
-                        pTypeLabel = "Bandish";
-                        pTypeClass = "type-combined";
-                    }
-                } else {
-                    pTypeLabel = part.partType === "solo"
-                        ? "Solo"
-                        : (part.partType === "chords" ? "Chords" : "Combined");
-                    pTypeClass = part.partType === "solo"
-                        ? "type-solo"
-                        : (part.partType === "chords" ? "type-chords" : "type-combined");
-                }
+                const secBadge = this._formatPartSectionLabel(part, isVocal);
+                const pTypeLabel = secBadge.label;
+                const pTypeClass = secBadge.cls;
 
                 const hands = part.targetHands || { left: true, right: true };
-                const bpm = Math.round(part.song?.bpm || 90);
+                const baseBpm = Math.round(part.song?.bpm || 90);
+                const rawMult = Number(part.defaultTempoMultiplier ?? part.song?.defaultTempoMultiplier ?? 1.0);
+                const effBpm = (Number.isFinite(rawMult) && rawMult > 0 && rawMult < 0.99)
+                    ? Math.round(baseBpm * rawMult)
+                    : baseBpm;
+                const bpmText = effBpm !== baseBpm
+                    ? `${effBpm} BPM (${Math.round(rawMult * 100)}%)`
+                    : `${baseBpm} BPM`;
+
                 let metaMicroText;
                 if (isVocal) {
                     const partTaal = part.song?.taal || lesson.taal || "Teentaal";
                     const partDrone = part.song?.tanpuraTuning || "Pa";
-                    metaMicroText = `Sa ${activeSaName} · ${partTaal} · ${partDrone}-Drone · ${bpm} BPM`;
+                    metaMicroText = `Sa ${activeSaName} · ${partTaal} · ${partDrone}-Drone · ${baseBpm} BPM`;
                 } else {
                     const handTag = isFretted
                         ? (hands.left && hands.right ? "Chords+Melody" : (hands.left ? "Chords" : "Melody"))
                         : (hands.left && hands.right ? "LH+RH" : (hands.left ? "LH" : "RH"));
                     const keySig = part.song?.keySignature || "C";
-                    metaMicroText = `${handTag} · Key ${keySig} · ${bpm} BPM`;
+                    metaMicroText = `${handTag} · Key ${keySig} · ${bpmText}`;
                 }
 
                 const accDisplay = pProg.bestAccuracy > 0
@@ -2808,6 +3161,8 @@ export class PianoApp {
                     }
                 }
 
+                const displayPartTitle = part.title || part.shortLabel || `Part ${part.partNumber}`;
+
                 return `
                     <div class="part-row" data-part-id="${escapeHtml(part.id)}">
                         <div class="part-row-left">
@@ -2815,13 +3170,13 @@ export class PianoApp {
                                 type="button"
                                 class="btn-complete-check${pProg.completed ? " checked" : ""}"
                                 data-toggle-part="${escapeHtml(part.id)}"
-                                aria-label="Mark ${escapeHtml(part.title)} complete"
+                                aria-label="Mark ${escapeHtml(displayPartTitle)} complete"
                                 title="${pProg.completed ? "Completed (Click to unmark)" : "Mark part as completed"}">✓</button>
                             <div class="part-text-group">
                                 <div class="part-title-row">
                                     <span class="part-index-label">Part ${part.partNumber}</span>
-                                    <span class="part-title-text">${escapeHtml(part.title)}</span>
-                                    <span class="part-type-pill ${pTypeClass}">${pTypeLabel}</span>
+                                    <span class="part-title-text">${escapeHtml(displayPartTitle)}</span>
+                                    <span class="part-type-pill ${pTypeClass}">${escapeHtml(pTypeLabel)}</span>
                                     <span class="meta-micro-pill">${escapeHtml(metaMicroText)}</span>
                                     ${patternChipHtml}
                                 </div>
@@ -2866,8 +3221,12 @@ export class PianoApp {
                 const ts = Array.isArray(sampleSong.timeSignature) && sampleSong.timeSignature.length === 2
                     ? `${sampleSong.timeSignature[0]}/${sampleSong.timeSignature[1]}`
                     : `${sampleSong.beatsPerMeasure || 4}/4`;
-                const chordPill = lesson.chordSummary
-                    ? `<span class="demo-badge badge-chords">${escapeHtml(lesson.chordSummary)}</span>`
+                const chordSummaryText = lesson.chordSummary
+                    || (Array.isArray(lesson.cumulativeChords) && lesson.cumulativeChords.length > 0 && typeBadge.cls !== "type-solo"
+                        ? `Chords: ${lesson.cumulativeChords.join(", ")}`
+                        : "");
+                const chordPill = chordSummaryText
+                    ? `<span class="demo-badge badge-chords">${escapeHtml(chordSummaryText)}</span>`
                     : "";
                 const bleedPill = lesson.bleedBadge
                     ? `<span class="demo-badge badge-bleed">${escapeHtml(lesson.bleedBadge)}</span>`
@@ -2890,7 +3249,9 @@ export class PianoApp {
                             <div class="lesson-title-wrap">
                                 <div class="lesson-title-line">
                                     <h3 class="lesson-title">${escapeHtml(lesson.title)}</h3>
-                                    <span class="part-type-pill ${focusClass}">${escapeHtml(focusLabel)}</span>
+                                    <span class="part-type-pill ${typeBadge.cls}">${escapeHtml(typeBadge.label)}</span>
+                                    ${spiralBadgeHtml}
+                                    ${newChordPillHtml}
                                 </div>
                                 <p class="lesson-desc">${escapeHtml(lesson.description || "")}</p>
                                 ${realSongBadgesHtml}
@@ -3536,6 +3897,7 @@ export class PianoApp {
         if (this.audioSyncModal && this.audioSyncModal.isOpen) this.audioSyncModal.close();
         if (this.trainer && this.trainer.isOpen) this.trainer.close();
         this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
         this.closeModal();
 
@@ -3810,7 +4172,7 @@ export class PianoApp {
             this.trainer.open();
         });
 
-        // Studio Real-Song Part Switcher & Vocal Toggle
+        // Studio Real-Song Part Switcher, Chord Guide Pill & Vocal Toggle
         this.dom.studioDemoPartSwitcher?.addEventListener("click", (e) => {
             const demoBtn = e.target.closest("[data-practice-demo-part]");
             if (!demoBtn) return;
@@ -3818,6 +4180,18 @@ export class PianoApp {
             if (partId && partId !== this.activeCurriculumPartId) {
                 this.startCurriculumPart(partId);
             }
+        });
+
+        this.dom.btnStudioChordGuide?.addEventListener("click", () => {
+            const sym = this.dom.btnStudioChordGuide?.dataset?.chordSymbol;
+            if (!sym || this.isVocalMode()) return;
+            const lv = Number(this.dom.btnStudioChordGuide?.dataset?.chordLevel) || null;
+            const lo = Number(this.dom.btnStudioChordGuide?.dataset?.chordLesson) || null;
+            this.openChordUnlockModal(this.activeInstrument, sym, {
+                levelNum: lv,
+                lessonOrder: lo,
+                autoTriggered: false
+            });
         });
 
         this.dom.btnStudioVocalToggle?.addEventListener("click", () => {
@@ -3833,6 +4207,42 @@ export class PianoApp {
         });
 
         this.dom.lessonsListContainer?.addEventListener("click", (e) => {
+            const chordGuideBtn = e.target.closest("[data-open-chord-guide]");
+            if (chordGuideBtn) {
+                e.stopPropagation();
+                const sym = chordGuideBtn.dataset.openChordGuide;
+                if (sym && !this.isVocalMode()) {
+                    const lv = Number(chordGuideBtn.dataset.chordLevel) || null;
+                    const lo = Number(chordGuideBtn.dataset.chordLesson) || null;
+                    this.openChordUnlockModal(this.activeInstrument, sym, {
+                        levelNum: lv,
+                        lessonOrder: lo,
+                        autoTriggered: false
+                    });
+                }
+                return;
+            }
+
+            const jumpActiveBtn = e.target.closest("[data-jump-active-levels]");
+            if (jumpActiveBtn) {
+                e.stopPropagation();
+                const activeProgress = this.getActiveProgress();
+                const lv1Prog = activeProgress?.getLevelProgress ? activeProgress.getLevelProgress(1) : null;
+                const targetLv = (lv1Prog && lv1Prog.completed) ? 2 : 1;
+                this.selectedLevelNumber = targetLv;
+                this.selectedLevelByInstrument[this.activeInstrument] = targetLv;
+                this.renderLearnView();
+                if (this.dom.viewLearn) this.dom.viewLearn.scrollTop = 0;
+                return;
+            }
+
+            const openFeedbackBtn = e.target.closest("[data-open-feedback-modal]");
+            if (openFeedbackBtn) {
+                e.stopPropagation();
+                this.openSessionFeedbackModal();
+                return;
+            }
+
             const togglePartBtn = e.target.closest("[data-toggle-part]");
             if (togglePartBtn) {
                 e.stopPropagation();
@@ -4539,6 +4949,7 @@ export class PianoApp {
     openModal() {
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
         this.clearToasts();
         if (this.dom.importModal) this.dom.importModal.style.display = "flex";
     }
@@ -5524,6 +5935,586 @@ export class PianoApp {
     }
 
     /* ======================================================================
+       New Chord Unlocked Conservatory Modal (Piano, Ukulele & Acoustic Guitar)
+       ====================================================================== */
+
+    _loadSeenChords() {
+        const empty = { piano: [], ukulele: [], guitar: [] };
+        try {
+            if (typeof localStorage === "undefined" || !localStorage || typeof localStorage.getItem !== "function") {
+                return empty;
+            }
+            const raw = localStorage.getItem(SEEN_CHORDS_STORAGE_KEY);
+            if (!raw) return empty;
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== "object") return empty;
+            return {
+                piano: Array.isArray(parsed.piano) ? parsed.piano.map(String) : [],
+                ukulele: Array.isArray(parsed.ukulele) ? parsed.ukulele.map(String) : [],
+                guitar: Array.isArray(parsed.guitar) ? parsed.guitar.map(String) : []
+            };
+        } catch (_err) {
+            return empty;
+        }
+    }
+
+    _hasSeenChord(instrument, chordSymbol) {
+        const inst = (instrument === "ukulele" || instrument === "guitar") ? instrument : "piano";
+        const sym = String(chordSymbol || "").trim();
+        if (!sym) return true;
+        const store = this._loadSeenChords();
+        return store[inst].includes(sym);
+    }
+
+    _markChordSeen(instrument, chordSymbol) {
+        const inst = (instrument === "ukulele" || instrument === "guitar") ? instrument : "piano";
+        const sym = String(chordSymbol || "").trim();
+        if (!sym) return;
+        try {
+            if (typeof localStorage === "undefined" || !localStorage || typeof localStorage.setItem !== "function") {
+                return;
+            }
+            const store = this._loadSeenChords();
+            if (!store[inst].includes(sym)) {
+                store[inst].push(sym);
+                localStorage.setItem(SEEN_CHORDS_STORAGE_KEY, JSON.stringify(store));
+            }
+        } catch (_err) {}
+    }
+
+    _renderPianoChordSvg(pianoGuide) {
+        const rhMidis = Array.isArray(pianoGuide?.rhMidis)
+            ? pianoGuide.rhMidis.map(Number).filter(Number.isFinite)
+            : [60, 64, 67];
+        const rhFingers = Array.isArray(pianoGuide?.rhFingers)
+            ? pianoGuide.rhFingers.map(Number)
+            : [1, 3, 5];
+        const rhKeys = Array.isArray(pianoGuide?.rhKeys) ? pianoGuide.rhKeys : [];
+        const lhMidis = Array.isArray(pianoGuide?.lhMidis)
+            ? pianoGuide.lhMidis.map(Number).filter(Number.isFinite)
+            : [];
+        const lhFingers = Array.isArray(pianoGuide?.lhFingers)
+            ? pianoGuide.lhFingers.map(Number)
+            : [];
+        const lhKeys = Array.isArray(pianoGuide?.lhKeys) ? pianoGuide.lhKeys : [];
+
+        // Choose a clean 15-white-key (2 full octaves + top tonic) window that keeps all RH keys comfortably centered
+        const minRh = rhMidis.length ? Math.min(...rhMidis) : 60;
+        const maxRh = rhMidis.length ? Math.max(...rhMidis) : 67;
+        let startMidi = 48; // C3..C5 (MIDI 48..72)
+        let endMidi = 72;
+        if (maxRh > 72 && maxRh <= 77 && minRh >= 53) {
+            startMidi = 53; // F3..F5
+            endMidi = 77;
+        } else if (maxRh > 72) {
+            startMidi = 60; // C4..C6
+            endMidi = 84;
+        } else if (minRh < 48) {
+            startMidi = 36; // C2..C4
+            endMidi = 60;
+        }
+
+        // Canonical 5-finger palette (1=T #48A870, 2=1 #F0C830, 3=2 #6848F8, 4=3 #4090F8, 5=4 #E86078)
+        const getFingerStyle = (fNum) => {
+            const clamped = Math.max(1, Math.min(5, Number.isInteger(fNum) ? fNum : 1));
+            const entry = FINGER_PALETTE[clamped] || FINGER_PALETTE[1];
+            return {
+                label: entry.diagramLabel || (clamped === 1 ? "T" : String(clamped - 1)),
+                fill: entry.primary,
+                text: clamped === 2 ? "#1A1506" : "#FFFFFF"
+            };
+        };
+
+        const rhMap = new Map();
+        rhMidis.forEach((m, idx) => {
+            const fNum = Number.isFinite(rhFingers[idx]) ? rhFingers[idx] : ([1, 3, 5, 2, 4][idx] || 1);
+            const keyName = rhKeys[idx] || midiToNoteName(m);
+            rhMap.set(m, { hand: "RH", finger: fNum, style: getFingerStyle(fNum), keyName });
+        });
+
+        const lhMap = new Map();
+        lhMidis.forEach((m, idx) => {
+            if (rhMap.has(m)) return;
+            const fNum = Number.isFinite(lhFingers[idx]) ? lhFingers[idx] : (idx === 0 ? 5 : 1);
+            const keyName = lhKeys[idx] || midiToNoteName(m);
+            lhMap.set(m, { hand: "LH", finger: fNum, style: getFingerStyle(fNum), keyName });
+        });
+
+        const isBlackPc = (pc) => pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10;
+        const blackOffsetMap = { 1: -0.9, 3: 0.9, 6: -1.1, 8: 0, 10: 1.1 };
+
+        const padX = 7.5;
+        const whiteW = 21;
+        const whiteH = 92;
+        const blackW = 13.4;
+        const blackH = 56;
+        const keyTop = 14;
+
+        const whiteKeyRects = [];
+        const blackKeyRects = [];
+        let whiteIdx = 0;
+        for (let m = startMidi; m <= endMidi; m++) {
+            const pc = ((m % 12) + 12) % 12;
+            if (!isBlackPc(pc)) {
+                whiteKeyRects.push({ midi: m, x: padX + whiteIdx * whiteW });
+                whiteIdx++;
+            } else {
+                const prevWhiteX = padX + Math.max(0, whiteIdx - 1) * whiteW;
+                const bx = prevWhiteX + whiteW - (blackW / 2) + (blackOffsetMap[pc] || 0);
+                blackKeyRects.push({ midi: m, x: bx });
+            }
+        }
+
+        const totalW = padX * 2 + whiteKeyRects.length * whiteW;
+        const viewH = 130;
+        const parts = [];
+
+        parts.push(`<svg class="piano-chord-svg" viewBox="0 0 ${totalW.toFixed(1)} ${viewH}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeHtml(pianoGuide?.symbol || "Piano")} chord keyboard diagram">`);
+        parts.push(
+            `<defs>` +
+            `<linearGradient id="mlIvoryKey" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#FAF7F0"/><stop offset="100%" stop-color="#E5DFD3"/></linearGradient>` +
+            `<linearGradient id="mlEbonyKey" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#273041"/><stop offset="100%" stop-color="#0E121B"/></linearGradient>` +
+            `</defs>`
+        );
+
+        // Obsidian piano case bezel & subtle burgundy felt rail
+        parts.push(`<rect x="2" y="6" width="${(totalW - 4).toFixed(1)}" height="${(whiteH + 13).toFixed(1)}" rx="7" fill="#0B0F17" stroke="rgba(255,255,255,0.12)" stroke-width="1" />`);
+        parts.push(`<rect x="${padX.toFixed(1)}" y="${(keyTop - 3).toFixed(1)}" width="${(whiteKeyRects.length * whiteW).toFixed(1)}" height="3" fill="#6D2839" />`);
+
+        // Render White Keys
+        for (const wk of whiteKeyRects) {
+            const rh = rhMap.get(wk.midi);
+            const lh = lhMap.get(wk.midi);
+            const active = rh || lh;
+            const cx = wk.x + whiteW / 2;
+            const noteLbl = active ? active.keyName : midiToNoteName(wk.midi);
+            const isMiddleC = wk.midi === 60;
+
+            parts.push(`<g class="chord-svg-interactive" data-audition-midi="${wk.midi}">`);
+            parts.push(`<title>${escapeHtml(noteLbl)}${active ? ` (${active.hand} · Finger ${active.style.label})` : ""} — tap to hear</title>`);
+            parts.push(`<rect x="${(wk.x + 0.6).toFixed(1)}" y="${keyTop}" width="${(whiteW - 1.2).toFixed(1)}" height="${whiteH}" rx="2.5" fill="url(#mlIvoryKey)" stroke="rgba(15, 23, 42, 0.32)" stroke-width="0.9" />`);
+
+            if (rh) {
+                parts.push(`<rect x="${(wk.x + 1.2).toFixed(1)}" y="${keyTop}" width="${(whiteW - 2.4).toFixed(1)}" height="${whiteH - 0.8}" rx="2.2" fill="${rh.style.fill}" fill-opacity="0.28" />`);
+                parts.push(`<circle cx="${cx.toFixed(1)}" cy="${(keyTop + whiteH - 17).toFixed(1)}" r="7.8" fill="${rh.style.fill}" stroke="rgba(255,255,255,0.68)" stroke-width="1.2" />`);
+                parts.push(`<text x="${cx.toFixed(1)}" y="${(keyTop + whiteH - 13.6).toFixed(1)}" text-anchor="middle" fill="${rh.style.text}" font-size="9.2" font-weight="800" font-family="Inter, -apple-system, sans-serif">${escapeHtml(rh.style.label)}</text>`);
+                parts.push(`<text x="${cx.toFixed(1)}" y="${(keyTop + whiteH + 17).toFixed(1)}" text-anchor="middle" fill="#EEF2F6" font-size="9.5" font-weight="700" font-family="Inter, -apple-system, sans-serif">${escapeHtml(rh.keyName)}</text>`);
+            } else if (lh) {
+                parts.push(`<rect x="${(wk.x + 1.2).toFixed(1)}" y="${keyTop}" width="${(whiteW - 2.4).toFixed(1)}" height="${whiteH - 0.8}" rx="2.2" fill="${lh.style.fill}" fill-opacity="0.16" />`);
+                parts.push(`<circle cx="${cx.toFixed(1)}" cy="${(keyTop + whiteH - 17).toFixed(1)}" r="7.2" fill="rgba(15, 23, 42, 0.85)" stroke="${lh.style.fill}" stroke-width="1.8" />`);
+                parts.push(`<text x="${cx.toFixed(1)}" y="${(keyTop + whiteH - 13.8).toFixed(1)}" text-anchor="middle" fill="${lh.style.fill}" font-size="8.6" font-weight="800" font-family="Inter, -apple-system, sans-serif">${escapeHtml(lh.style.label)}</text>`);
+                parts.push(`<text x="${cx.toFixed(1)}" y="${(keyTop + whiteH + 17).toFixed(1)}" text-anchor="middle" fill="#94A3B8" font-size="9" font-weight="600" font-family="Inter, -apple-system, sans-serif">${escapeHtml(lh.keyName)}</text>`);
+            }
+
+            if (isMiddleC) {
+                if (!active) {
+                    parts.push(`<circle cx="${cx.toFixed(1)}" cy="${(keyTop + whiteH - 9).toFixed(1)}" r="2.6" fill="#C9A85C" />`);
+                    parts.push(`<text x="${cx.toFixed(1)}" y="${(keyTop + whiteH + 17).toFixed(1)}" text-anchor="middle" fill="#E2C98A" font-size="9" font-weight="700" font-family="Inter, -apple-system, sans-serif">C4</text>`);
+                } else {
+                    parts.push(`<circle cx="${cx.toFixed(1)}" cy="${(keyTop + whiteH - 31).toFixed(1)}" r="2.3" fill="#E2C98A" />`);
+                }
+            }
+            parts.push("</g>");
+        }
+
+        // Render Black Keys on top
+        for (const bk of blackKeyRects) {
+            const rh = rhMap.get(bk.midi);
+            const lh = lhMap.get(bk.midi);
+            const active = rh || lh;
+            const cx = bk.x + blackW / 2;
+            const noteLbl = active ? active.keyName : midiToNoteName(bk.midi);
+
+            parts.push(`<g class="chord-svg-interactive" data-audition-midi="${bk.midi}">`);
+            parts.push(`<title>${escapeHtml(noteLbl)}${active ? ` (${active.hand} · Finger ${active.style.label})` : ""} — tap to hear</title>`);
+            parts.push(`<rect x="${bk.x.toFixed(1)}" y="${keyTop}" width="${blackW.toFixed(1)}" height="${blackH}" rx="2.2" fill="url(#mlEbonyKey)" stroke="rgba(255,255,255,0.12)" stroke-width="0.7" />`);
+
+            if (rh) {
+                parts.push(`<rect x="${(bk.x + 0.8).toFixed(1)}" y="${keyTop}" width="${(blackW - 1.6).toFixed(1)}" height="${blackH - 1}" rx="1.8" fill="${rh.style.fill}" fill-opacity="0.45" />`);
+                parts.push(`<circle cx="${cx.toFixed(1)}" cy="${(keyTop + blackH - 11.5).toFixed(1)}" r="6.2" fill="${rh.style.fill}" stroke="rgba(255,255,255,0.75)" stroke-width="1.1" />`);
+                parts.push(`<text x="${cx.toFixed(1)}" y="${(keyTop + blackH - 8.4).toFixed(1)}" text-anchor="middle" fill="${rh.style.text}" font-size="8.2" font-weight="800" font-family="Inter, -apple-system, sans-serif">${escapeHtml(rh.style.label)}</text>`);
+                parts.push(`<text x="${cx.toFixed(1)}" y="${(keyTop - 5).toFixed(1)}" text-anchor="middle" fill="#EEF2F6" font-size="8.4" font-weight="700" font-family="Inter, -apple-system, sans-serif">${escapeHtml(rh.keyName)}</text>`);
+            } else if (lh) {
+                parts.push(`<rect x="${(bk.x + 0.8).toFixed(1)}" y="${keyTop}" width="${(blackW - 1.6).toFixed(1)}" height="${blackH - 1}" rx="1.8" fill="${lh.style.fill}" fill-opacity="0.24" />`);
+                parts.push(`<circle cx="${cx.toFixed(1)}" cy="${(keyTop + blackH - 11.5).toFixed(1)}" r="5.8" fill="rgba(15,23,42,0.88)" stroke="${lh.style.fill}" stroke-width="1.5" />`);
+                parts.push(`<text x="${cx.toFixed(1)}" y="${(keyTop + blackH - 8.5).toFixed(1)}" text-anchor="middle" fill="${lh.style.fill}" font-size="7.8" font-weight="800" font-family="Inter, -apple-system, sans-serif">${escapeHtml(lh.style.label)}</text>`);
+            }
+            parts.push("</g>");
+        }
+
+        parts.push("</svg>");
+
+        const fingerShortNames = { 1: "Thumb", 2: "Index", 3: "Middle", 4: "Ring", 5: "Pinky" };
+        const rhLabelList = rhMidis.map((m, i) => {
+            const kName = rhKeys[i] || midiToNoteName(m);
+            const fNum = Number.isFinite(rhFingers[i]) ? rhFingers[i] : ([1, 3, 5, 2, 4][i] || 1);
+            const fStyle = getFingerStyle(fNum);
+            const fWord = fingerShortNames[fNum] || `F${fNum}`;
+            return `${kName} (${fWord} · ${fStyle.label})`;
+        }).join(" · ");
+        const lhLabelList = lhMidis.map((m, i) => lhKeys[i] || midiToNoteName(m)).join(" + ");
+        const caption = lhLabelList
+            ? `Right Hand: ${rhLabelList}  |  LH Bass: ${lhLabelList}`
+            : `Right Hand: ${rhLabelList}`;
+        return (
+            `${parts.join("")}` +
+            `<div class="piano-chord-caption">${escapeHtml(caption)}</div>` +
+            `<div class="piano-chord-legend-note">Studio key badges: T = Thumb (1) · 1 = Index (2) · 2 = Middle (3) · 3 = Ring (4) · 4 = Pinky (5)</div>`
+        );
+    }
+
+    openChordUnlockModal(instrument, chordSymbol, { levelNum = null, lessonOrder = null, autoTriggered = false } = {}) {
+        const modal = this.dom?.chordUnlockModal;
+        const inst = (instrument === "ukulele" || instrument === "guitar") ? instrument : "piano";
+        const sym = String(chordSymbol || "").trim();
+        if (!modal || !sym || this.isVocalMode()) return;
+
+        if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
+            this.game.pause();
+            this.updatePlayLoadingUI(false);
+            if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+        }
+        this.closeChordHelpPopover();
+        this.closeFingerLegendPopover();
+
+        const info = typeof getChordUnlockInfo === "function"
+            ? getChordUnlockInfo(inst, sym)
+            : null;
+        let guide = null;
+        let diagramHtml = "";
+
+        const cardEl = modal.querySelector ? modal.querySelector(".chord-unlock-card") : null;
+        if (inst === "piano") {
+            const pGuide = (typeof getPianoChordGuide === "function" ? getPianoChordGuide(sym) : null) || info || {
+                instrument: "piano",
+                symbol: sym,
+                displayName: sym,
+                rhMidis: [60, 64, 67],
+                rhKeys: ["C4", "E4", "G4"],
+                rhFingers: [1, 3, 5],
+                lhMidis: [48],
+                lhKeys: ["C3"],
+                lhFingers: [5]
+            };
+            guide = pGuide;
+            diagramHtml = this._renderPianoChordSvg(pGuide);
+            cardEl?.classList?.add("is-piano-chord");
+            if (this.dom.chordUnlockDiagramHint) {
+                this.dom.chordUnlockDiagramHint.textContent = "Tap any key on the keyboard or press Hear Chord";
+            }
+        } else {
+            const rawFretGuide = inst === "guitar"
+                ? getGuitarChordGuide(sym, "down")
+                : getUkuleleChordGuide(sym, "down");
+            const fallbackFrets = Array.isArray(info?.frets)
+                ? info.frets
+                : (inst === "guitar" ? [0, 0, 0, 0, 0, 0] : [0, 0, 0, 0]);
+            const fallbackFingers = Array.isArray(info?.fingers)
+                ? info.fingers
+                : fallbackFrets.map((f) => (f > 0 ? 1 : 0));
+            guide = {
+                instrument: inst,
+                symbol: info?.symbol || rawFretGuide?.symbol || sym,
+                displayName: info?.displayName || rawFretGuide?.displayName || sym,
+                strumDirection: "down",
+                ...(rawFretGuide || {}),
+                frets: Array.isArray(rawFretGuide?.frets) ? rawFretGuide.frets : fallbackFrets,
+                fingers: Array.isArray(rawFretGuide?.fingers) ? rawFretGuide.fingers : fallbackFingers,
+                barre: rawFretGuide?.barre || info?.barre || null
+            };
+            diagramHtml = this._renderChordHelpSvg(guide);
+            cardEl?.classList?.remove("is-piano-chord");
+            if (this.dom.chordUnlockDiagramHint) {
+                this.dom.chordUnlockDiagramHint.textContent = "Tap any finger dot or open string, or press Hear Chord";
+            }
+        }
+
+        const resolvedLevel = Number(levelNum) || Number(info?.unlockedAtLevel) || null;
+        const resolvedLesson = Number(lessonOrder) || Number(info?.unlockedAtLesson) || null;
+        const displaySymbol = info?.symbol || guide?.symbol || sym;
+        const displayName = info?.displayName || guide?.displayName || displaySymbol;
+
+        if (this.dom.chordUnlockLevelBadge) {
+            if (resolvedLevel && resolvedLesson) {
+                this.dom.chordUnlockLevelBadge.textContent = `New Chord Unlocked · Level ${resolvedLevel} Lesson ${resolvedLesson}`;
+            } else if (resolvedLevel) {
+                this.dom.chordUnlockLevelBadge.textContent = `Chord Guide · Level ${resolvedLevel}`;
+            } else {
+                this.dom.chordUnlockLevelBadge.textContent = "Chord Guide";
+            }
+        }
+        if (this.dom.chordUnlockDifficultyBadge) {
+            const diffText = info?.difficultyBadge || "";
+            this.dom.chordUnlockDifficultyBadge.textContent = diffText;
+            this.dom.chordUnlockDifficultyBadge.style.display = diffText ? "inline-flex" : "none";
+        }
+        if (this.dom.chordUnlockSymbol) {
+            this.dom.chordUnlockSymbol.textContent = displaySymbol;
+        }
+        if (this.dom.chordUnlockDisplayName) {
+            this.dom.chordUnlockDisplayName.textContent = displayName;
+        }
+        if (this.dom.chordUnlockDiagramWrap) {
+            this.dom.chordUnlockDiagramWrap.innerHTML = diagramHtml;
+        }
+        if (this.dom.chordUnlockHearLabel) {
+            this.dom.chordUnlockHearLabel.textContent = "Hear Chord";
+        }
+
+        // Numbered finger steps
+        const steps = (Array.isArray(info?.fingerSteps) && info.fingerSteps.length > 0)
+            ? info.fingerSteps
+            : (Array.isArray(guide?.fingerSteps) && guide.fingerSteps.length > 0
+                ? guide.fingerSteps
+                : ["Place your fingers gently behind the fret wires (or keys) and let every note ring clearly."]);
+        if (this.dom.chordUnlockFingerSteps) {
+            this.dom.chordUnlockFingerSteps.innerHTML = steps.map((stepText, idx) => `
+                <li class="chord-unlock-step-row">
+                    <span class="chord-unlock-step-num">${idx + 1}</span>
+                    <span>${escapeHtml(stepText)}</span>
+                </li>
+            `).join("");
+        }
+
+        // Highlighted Anchor / Transition Tip
+        const anchorTip = info?.anchorTip || guide?.anchorTip || guide?.tip || "";
+        if (this.dom.chordUnlockAnchorTip) {
+            if (anchorTip) {
+                this.dom.chordUnlockAnchorTip.textContent = anchorTip;
+                this.dom.chordUnlockAnchorTip.style.display = "block";
+            } else {
+                this.dom.chordUnlockAnchorTip.textContent = "";
+                this.dom.chordUnlockAnchorTip.style.display = "none";
+            }
+        }
+
+        // Music Theory Box
+        if (this.dom.chordUnlockTheoryHeadline) {
+            this.dom.chordUnlockTheoryHeadline.textContent =
+                info?.theoryHeadline || `Why is it called ${displayName}?`;
+        }
+        if (this.dom.chordUnlockFormulaStrip) {
+            const formula = info?.intervalFormula || "";
+            this.dom.chordUnlockFormulaStrip.textContent = formula;
+            this.dom.chordUnlockFormulaStrip.style.display = formula ? "block" : "none";
+        }
+        if (this.dom.chordUnlockNotesRow) {
+            const notesList = Array.isArray(info?.notesInChord) && info.notesInChord.length > 0
+                ? info.notesInChord
+                : [];
+            this.dom.chordUnlockNotesRow.innerHTML = notesList
+                .map((n) => `<span class="chord-unlock-note-pill">${escapeHtml(n)}</span>`)
+                .join("");
+            this.dom.chordUnlockNotesRow.style.display = notesList.length > 0 ? "flex" : "none";
+        }
+        if (this.dom.chordUnlockTheoryBody) {
+            this.dom.chordUnlockTheoryBody.textContent = info?.theoryBody || "";
+        }
+        if (this.dom.chordUnlockFooterNote) {
+            this.dom.chordUnlockFooterNote.textContent = autoTriggered
+                ? "Take a moment to hear and try the shape — press Play whenever you're ready."
+                : "Re-open anytime from the Studio toolbar or Learn view.";
+        }
+
+        if (this._chordUnlockState?.auditionTimer) {
+            clearTimeout(this._chordUnlockState.auditionTimer);
+        }
+        this._chordUnlockState = {
+            open: true,
+            instrument: inst,
+            chordSymbol: displaySymbol,
+            levelNum: resolvedLevel,
+            lessonOrder: resolvedLesson,
+            autoTriggered: Boolean(autoTriggered),
+            info,
+            guide,
+            auditionTimer: null
+        };
+
+        modal.classList?.remove("hidden");
+        modal.setAttribute?.("aria-hidden", "false");
+        modal.style.display = "flex";
+    }
+
+    _auditionChordUnlockModal() {
+        const st = this._chordUnlockState;
+        if (!st || !st.open) return;
+
+        if (this.pianoSynth && typeof this.pianoSynth.init === "function") {
+            this.pianoSynth.init();
+            if (typeof this.pianoSynth.resume === "function") this.pianoSynth.resume();
+        }
+        if (this.pianoSynth?.ctx) {
+            if (this.ukuleleSynth && typeof this.ukuleleSynth.attachContext === "function") {
+                this.ukuleleSynth.attachContext(this.pianoSynth.ctx);
+            }
+            if (this.guitarSynth && typeof this.guitarSynth.attachContext === "function") {
+                this.guitarSynth.attachContext(this.pianoSynth.ctx);
+            }
+        }
+
+        if (st.instrument === "piano") {
+            const rhMidis = Array.isArray(st.guide?.rhMidis) && st.guide.rhMidis.length > 0
+                ? st.guide.rhMidis
+                : (Array.isArray(st.info?.rhMidis) && st.info.rhMidis.length > 0 ? st.info.rhMidis : [60, 64, 67]);
+            const lhMidis = Array.isArray(st.guide?.lhMidis)
+                ? st.guide.lhMidis
+                : (Array.isArray(st.info?.lhMidis) ? st.info.lhMidis : []);
+            const now = (this.pianoSynth?.ctx && typeof this.pianoSynth.ctx.currentTime === "number")
+                ? this.pianoSynth.ctx.currentTime
+                : 0;
+
+            if (lhMidis.length > 0 && Number.isFinite(Number(lhMidis[0])) && typeof this.pianoSynth?.playNote === "function") {
+                this.pianoSynth.playNote(Number(lhMidis[0]), 1.45, 0.56, { startTime: now, ignoreMute: true });
+            }
+            if (typeof this.pianoSynth?.playChord === "function") {
+                this.pianoSynth.playChord(rhMidis, 1.4, {
+                    startTime: now + (lhMidis.length > 0 ? 0.02 : 0),
+                    velocity: 0.84,
+                    ignoreMute: true
+                });
+            } else if (typeof this.pianoSynth?.playNote === "function") {
+                rhMidis.forEach((m, idx) => {
+                    this.pianoSynth.playNote(Number(m), 1.4, 0.84, {
+                        startTime: now + 0.02 + idx * 0.018,
+                        ignoreMute: true
+                    });
+                });
+            }
+        } else {
+            const isGuitar = st.instrument === "guitar";
+            const dur = isGuitar ? 1.25 : 1.05;
+            const targetSynth = isGuitar ? this.guitarSynth : this.ukuleleSynth;
+            let notes = Array.isArray(st.guide?.notes) && st.guide.notes.length > 0
+                ? st.guide.notes
+                : null;
+            if (!notes && Array.isArray(st.guide?.frets)) {
+                const openMidis = isGuitar ? [40, 45, 50, 55, 59, 64] : [67, 60, 64, 69];
+                const nStr = openMidis.length;
+                notes = [];
+                st.guide.frets.forEach((f, idx) => {
+                    if (f >= 0) {
+                        notes.push({
+                            pitch: openMidis[idx] + f,
+                            string: (nStr - 1) - idx,
+                            fret: f,
+                            chordSymbol: st.chordSymbol,
+                            strumDirection: "down"
+                        });
+                    }
+                });
+            }
+
+            if (st.instrument === this.activeInstrument && this.game && typeof this.game.auditionChordStrum === "function") {
+                this.game.auditionChordStrum(notes || st.chordSymbol, "down", {
+                    duration: dur,
+                    highlightFretboard: this.currentView === "studio"
+                });
+            } else if (targetSynth) {
+                if (typeof targetSynth.init === "function") targetSynth.init();
+                if (typeof targetSynth.resume === "function") targetSynth.resume();
+                if (typeof targetSynth.playStrum === "function" && Array.isArray(notes) && notes.length > 0) {
+                    targetSynth.playStrum(notes, dur, "down", { velocity: 0.86, ignoreMute: true });
+                } else if (typeof targetSynth.playNote === "function" && Array.isArray(notes)) {
+                    const now = (targetSynth.ctx && typeof targetSynth.ctx.currentTime === "number")
+                        ? targetSynth.ctx.currentTime
+                        : 0;
+                    notes.forEach((n, idx) => {
+                        targetSynth.playNote(n.pitch, dur, 0.84, {
+                            startTime: now + idx * 0.016,
+                            string: n.string,
+                            fret: n.fret,
+                            ignoreMute: true
+                        });
+                    });
+                }
+            }
+        }
+
+        const btn = this.dom?.btnChordUnlockHear;
+        if (btn && btn.classList) {
+            btn.classList.add("is-auditioning");
+            if (st.auditionTimer) clearTimeout(st.auditionTimer);
+            st.auditionTimer = setTimeout(() => {
+                btn.classList.remove("is-auditioning");
+                if (this._chordUnlockState) this._chordUnlockState.auditionTimer = null;
+            }, 340);
+        }
+    }
+
+    closeChordUnlockModal({ markSeen = false } = {}) {
+        const st = this._chordUnlockState;
+        if (!st) return;
+        if (st.open && (markSeen || st.autoTriggered) && st.chordSymbol) {
+            this._markChordSeen(st.instrument, st.chordSymbol);
+        }
+        if (st.auditionTimer) {
+            clearTimeout(st.auditionTimer);
+            st.auditionTimer = null;
+        }
+        st.open = false;
+        st.autoTriggered = false;
+        const modal = this.dom?.chordUnlockModal;
+        if (modal) {
+            modal.classList?.add("hidden");
+            modal.setAttribute?.("aria-hidden", "true");
+            modal.style.display = "none";
+        }
+        this.dom?.btnChordUnlockHear?.classList?.remove("is-auditioning");
+    }
+
+    bindChordUnlockEvents() {
+        this.dom.btnCloseChordUnlock?.addEventListener("click", () => {
+            this.closeChordUnlockModal();
+        });
+
+        this.dom.btnChordUnlockContinue?.addEventListener("click", () => {
+            this.closeChordUnlockModal({ markSeen: true });
+        });
+
+        this.dom.chordUnlockModal?.addEventListener("click", (e) => {
+            if (e.target === this.dom.chordUnlockModal) {
+                this.closeChordUnlockModal();
+            }
+        });
+
+        this.dom.btnChordUnlockHear?.addEventListener("click", () => {
+            this._auditionChordUnlockModal();
+        });
+
+        // Allow tapping individual keys (Piano) or finger dots / open strings (Ukulele & Guitar) inside the modal diagram
+        this.dom.chordUnlockDiagramWrap?.addEventListener("click", (e) => {
+            const target = e.target?.closest ? e.target.closest("[data-audition-midi]") : null;
+            if (!target) return;
+            const midi = Number(target.dataset.auditionMidi);
+            if (!Number.isFinite(midi)) return;
+
+            const st = this._chordUnlockState;
+            const inst = st?.instrument || this.activeInstrument || "piano";
+            if (this.pianoSynth && typeof this.pianoSynth.init === "function") {
+                this.pianoSynth.init();
+                if (typeof this.pianoSynth.resume === "function") this.pianoSynth.resume();
+            }
+            if (inst === "piano") {
+                this.pianoSynth?.playNote?.(midi, 0.9, 0.86, { ignoreMute: true });
+            } else {
+                const targetSynth = inst === "guitar" ? this.guitarSynth : this.ukuleleSynth;
+                if (this.pianoSynth?.ctx && typeof targetSynth?.attachContext === "function") {
+                    targetSynth.attachContext(this.pianoSynth.ctx);
+                }
+                const tabString = Number(target.dataset.auditionTabString);
+                const fret = Number(target.dataset.auditionFret);
+                targetSynth?.init?.();
+                targetSynth?.playNote?.(midi, 0.9, 0.86, {
+                    string: Number.isInteger(tabString) ? tabString : 0,
+                    fret: Number.isInteger(fret) ? fret : 0,
+                    ignoreMute: true
+                });
+            }
+        });
+    }
+
+    /* ======================================================================
        Interactive Finger Color Guide Popover (Piano / Ukulele / Guitar)
        ====================================================================== */
 
@@ -6067,6 +7058,7 @@ export class PianoApp {
         this.dom.btnOpenTrainer?.addEventListener("click", () => {
             this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
+            this.closeChordUnlockModal();
             this.closeSessionFeedbackModal();
             if (this.audioSyncModal && this.audioSyncModal.isOpen) {
                 this.audioSyncModal.close();
@@ -6123,7 +7115,7 @@ export class PianoApp {
         this.dom.btnSaveApiKey?.addEventListener("click", () => {
             const key = this.dom.geminiApiKeyInput?.value.trim() || "";
             try {
-                localStorage.setItem("yousician_gemini_key", key);
+                localStorage.setItem(GEMINI_API_KEY_STORAGE_KEY, key);
             } catch (_err) {}
             this.showToast("API key saved locally.", "success");
         });
@@ -6131,7 +7123,7 @@ export class PianoApp {
             if (!this.stagedSheetDataUrl) return;
             let savedKey = null;
             try {
-                savedKey = localStorage.getItem("yousician_gemini_key");
+                savedKey = localStorage.getItem(GEMINI_API_KEY_STORAGE_KEY);
             } catch (_err) {}
             const key = this.dom.geminiApiKeyInput?.value.trim() || savedKey;
             if (!key) {
@@ -6324,6 +7316,7 @@ export class PianoApp {
         } else {
             this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
+            this.closeChordUnlockModal();
             const playResult = this.game.play();
             if (!this._isAudioLoading && !this.game.isLoadingPlayback && this.dom.playIcon) {
                 this.dom.playIcon.textContent = this.game.isPlaying ? "⏸" : "▶";
@@ -6350,6 +7343,10 @@ export class PianoApp {
                     this.closeChordHelpPopover();
                     return;
                 }
+                if (this._chordUnlockState && this._chordUnlockState.open) {
+                    this.closeChordUnlockModal();
+                    return;
+                }
                 if (this._sessionFeedbackModalOpen) {
                     this.closeSessionFeedbackModal();
                     return;
@@ -6371,6 +7368,7 @@ export class PianoApp {
             if (this.ukuleleTuner && this.ukuleleTuner.isOpen) return;
             if (this.guitarTuner && this.guitarTuner.isOpen) return;
             if (this.audioSyncModal && this.audioSyncModal.isOpen) return;
+            if (this._chordUnlockState && this._chordUnlockState.open) return;
             if (this._sessionFeedbackModalOpen) return;
             if (this.trainer && this.trainer.isOpen) return;
             if (this.dom.importModal && this.dom.importModal.style.display !== "none") return;

@@ -3,11 +3,11 @@
  *
  * Persists optional user ratings (1–5 stars), quick tags, written comments, and
  * structured lesson/part/session metadata via `POST /api/feedback` with an
- * automatic `localStorage["yousician_session_feedback_v1"]` fallback (and an
+ * automatic `localStorage["music_learner_session_feedback_v1"]` fallback (and an
  * in-memory fallback for headless JavaScriptCore `jsc` verification).
  */
 
-export const FEEDBACK_STORAGE_KEY = "yousician_session_feedback_v1";
+export const FEEDBACK_STORAGE_KEY = "music_learner_session_feedback_v1";
 
 export const FEEDBACK_QUICK_TAGS = [
     "Great song",
@@ -33,7 +33,7 @@ function resolveStorageBackend(customStorage = null) {
             typeof localStorage.getItem === "function" &&
             typeof localStorage.setItem === "function"
         ) {
-            const probeKey = "__yousician_feedback_probe__";
+            const probeKey = "__music_learner_feedback_probe__";
             localStorage.setItem(probeKey, "1");
             const ok = localStorage.getItem(probeKey) === "1";
             if (typeof localStorage.removeItem === "function") {

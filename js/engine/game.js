@@ -1,5 +1,5 @@
 /**
- * Yousician Game & Play-Along Controller
+ * Music Learner Game & Play-Along Controller
  * Manages song timeline, precision audio scheduling, stereo headphone backing accompaniment,
  * keyboard synchronization, tempo scaling, scoring, and end-of-piece completion lifecycle.
  *

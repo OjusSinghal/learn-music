@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Yousician Piano App - Local Server
+Music Learner - Local Server
 Serves static web files, manages song library, and provides MIDI/Sheet parsing endpoints.
 """
 
@@ -2693,7 +2693,7 @@ def run_server():
     socketserver.ThreadingTCPServer.daemon_threads = True
     socketserver.ThreadingTCPServer.request_queue_size = 128
     with socketserver.ThreadingTCPServer(("0.0.0.0", PORT), PianoAppRequestHandler) as httpd:
-        print(f"🎵 Yousician Piano App Server running at:")
+        print(f"🎵 Music Learner Server running at:")
         print(f"   Local:   http://localhost:{PORT}")
         print(f"   Network: http://127.0.0.1:{PORT}")
         try:

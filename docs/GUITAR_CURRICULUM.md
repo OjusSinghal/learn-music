@@ -339,7 +339,7 @@ Mirrors `UkuleleSynthesizer` / `PianoSynthesizer`'s public API (`playNote`, `pla
 - **Strict Headphone Split**: `setMuted(true)` silences ONLY guide guitar playback while `BackingTrackEngine` (`game.backingAudioEnabled`, default `true`) and metronome clicks always play cleanly.
 
 ### 4.2 Isolated Guitar Progress & Conservatory Ranks (`js/gamification/progress.js`)
-- Storage key: **`localStorage["yousician_guitar_progress_v1"]`** (100% isolated from Piano, Ukulele, and Vocal stores).
+- Storage key: **`localStorage["music_learner_guitar_progress_v1"]`** (100% isolated from Piano, Ukulele, and Vocal stores).
 - **`GUITAR_RANKS`** (6 tiers): *Open-String Novice* (`0 XP`) → *Campfire Strummer* (`500 XP`) → *Folk Balladeer* (`1,500 XP`) → *Fingerstyle Artisan* (`3,200 XP`) → *Fretboard Virtuoso* (`5,800 XP`) → *Acoustic Conservatory Master* (`9,500 XP`).
 - **`GUITAR_ACHIEVEMENT_DEFINITIONS`** (8 milestones): *First Six-String Resonance*, *Muted-Bass Discipline*, *Campfire Groove*, *Travis Picker*, *Barre Breaker*, *Pentatonic Explorer*, *Full-Neck Voyager*, *Guitar Conservatory Graduate*.
 

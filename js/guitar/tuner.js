@@ -26,7 +26,7 @@ import {
     GUITAR_TUNING_PRESETS
 } from "./tuner_dsp.js";
 
-const TUNER_SETTINGS_STORAGE_KEY = "yousician_guitar_tuner_settings_v1";
+const TUNER_SETTINGS_STORAGE_KEY = "music_learner_guitar_tuner_settings_v1";
 const EXTRA_STYLE_ID = "gtr-tuner-extra-styles";
 
 // Calm Studio Obsidian & Acoustic Ivory status palette (zero harsh red hexes)

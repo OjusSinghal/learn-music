@@ -7,7 +7,7 @@
 import { PianoFingeringEngine } from "../engine/fingering.js";
 
 export class SongStorage {
-    static STORAGE_KEY = "yousician_custom_songs";
+    static STORAGE_KEY = "music_learner_custom_songs";
 
     static getLocalSongs() {
         try {

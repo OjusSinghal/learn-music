@@ -1,17 +1,17 @@
 /**
- * Yousician Piano — Gamification & Curriculum Progress Manager
+ * Music Learner — Gamification & Curriculum Progress Manager
  * Tracks mastery across Lesson Parts, Lessons, Levels (1–9), and Repertoire Songs.
- * Persists in localStorage ("yousician_piano_progress_v1") with an automatic
+ * Persists in localStorage ("music_learner_piano_progress_v1") with an automatic
  * in-memory fallback for headless JavaScriptCore (jsc) verification.
  */
 
 import { PIANO_CURRICULUM } from "../curriculum/index.js";
 
-const DEFAULT_STORAGE_KEY = "yousician_piano_progress_v1";
-const UKULELE_STORAGE_KEY = "yousician_ukulele_progress_v1";
-export const GUITAR_STORAGE_KEY = "yousician_guitar_progress_v1";
-export const VOCAL_STORAGE_KEY = "yousician_vocal_progress_v1";
-export const CURRENT_CURRICULUM_VERSION = 2;
+const DEFAULT_STORAGE_KEY = "music_learner_piano_progress_v1";
+export const UKULELE_STORAGE_KEY = "music_learner_ukulele_progress_v1";
+export const GUITAR_STORAGE_KEY = "music_learner_guitar_progress_v1";
+export const VOCAL_STORAGE_KEY = "music_learner_vocal_progress_v1";
+export const CURRENT_CURRICULUM_VERSION = 3;
 export const VOCAL_CURRICULUM_VERSION = 1;
 const IN_MEMORY_FALLBACK_STORE = new Map();
 
@@ -270,7 +270,7 @@ function resolveStorageBackend(customStorage = null) {
             typeof localStorage.getItem === "function" &&
             typeof localStorage.setItem === "function"
         ) {
-            const probeKey = "__yousician_progress_probe__";
+            const probeKey = "__music_learner_progress_probe__";
             localStorage.setItem(probeKey, "1");
             const works = localStorage.getItem(probeKey) === "1";
             if (typeof localStorage.removeItem === "function") {
@@ -386,9 +386,10 @@ export class ProgressManager {
         const sortedLevels = [...this.curriculum].sort((a, b) => (a.level || 0) - (b.level || 0));
         for (const levelObj of sortedLevels) {
             if (!levelObj || typeof levelObj.level !== "number") continue;
+            const lessons = Array.isArray(levelObj.lessons) ? levelObj.lessons : [];
+            if (levelObj.comingSoon === true || lessons.length === 0) continue;
             this._levelIndex.set(levelObj.level, levelObj);
 
-            const lessons = Array.isArray(levelObj.lessons) ? levelObj.lessons : [];
             for (const lessonObj of lessons) {
                 if (!lessonObj || !lessonObj.id) continue;
                 this._lessonIndex.set(lessonObj.id, { level: levelObj, lesson: lessonObj });
@@ -760,7 +761,9 @@ export class ProgressManager {
                 entry.part.partType === "chords" ||
                 entry.part.partType === "alankar" ||
                 entry.part.partType === "raga" ||
-                entry.part.focus === "alankar_pakad"
+                entry.part.focus === "alankar_pakad" ||
+                entry.lesson?.lessonType === "chords" ||
+                (Array.isArray(entry.lesson?.newChords) && entry.lesson.newChords.length > 0)
             );
         });
         if (hasCompletedChordPart || (context.completed && context.hasChords)) {
@@ -774,6 +777,7 @@ export class ProgressManager {
                 entry.part.partType === "combined" ||
                 entry.part.partType === "bandish" ||
                 entry.part.focus === "bandish" ||
+                entry.lesson?.lessonType === "combined" ||
                 (entry.part.targetHands?.left && entry.part.targetHands?.right)
             );
         });
@@ -890,9 +894,12 @@ export class ProgressManager {
         const hierarchyDelta = this._recomputeHierarchy(true, playedAt);
         const totalXpEarned = playXp + hierarchyDelta.milestoneXp;
 
+        const lessonMeta = entry ? entry.lesson : null;
         const bothHandsActive = Boolean(
             (stats.activeHands?.left && stats.activeHands?.right) ||
             (partMeta?.targetHands?.left && partMeta?.targetHands?.right) ||
+            partMeta?.partType === "combined" ||
+            lessonMeta?.lessonType === "combined" ||
             partMeta?.partType === "bandish" ||
             partMeta?.focus === "bandish"
         );
@@ -901,6 +908,9 @@ export class ProgressManager {
             accuracy,
             hasChords: partMeta?.partType === "chords" ||
                 partMeta?.partType === "combined" ||
+                lessonMeta?.lessonType === "chords" ||
+                lessonMeta?.lessonType === "combined" ||
+                (Array.isArray(lessonMeta?.newChords) && lessonMeta.newChords.length > 0) ||
                 partMeta?.partType === "alankar" ||
                 partMeta?.partType === "raga" ||
                 partMeta?.focus === "alankar_pakad",

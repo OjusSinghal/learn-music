@@ -1,6 +1,6 @@
 # Ukulele Acoustic Physics, Polyphonic DSP Research & Calibration Protocol
 
-This research document establishes the acoustic foundations, polyphonic detection architecture, comparative ablation benchmarks, and 28-step WAV data collection protocol for the **Ukulele learning section** of the Yousician Piano & Ukulele app. It targets **Standard Re-Entrant High-G Ukulele (`G4–C4–E4–A4`, MIDI `67, 60, 64, 69`, frets `0..12` spanning `C4 [60]` to `A5 [81]` / `C6 [84]`)** with built-in extensibility for **Linear Low-G (`G3 = 55`)**.
+This research document establishes the acoustic foundations, polyphonic detection architecture, comparative ablation benchmarks, and 28-step WAV data collection protocol for the **Ukulele learning section** of the Music Learner Piano & Ukulele app. It targets **Standard Re-Entrant High-G Ukulele (`G4–C4–E4–A4`, MIDI `67, 60, 64, 69`, frets `0..12` spanning `C4 [60]` to `A5 [81]` / `C6 [84]`)** with built-in extensibility for **Linear Low-G (`G3 = 55`)**.
 
 ---
 

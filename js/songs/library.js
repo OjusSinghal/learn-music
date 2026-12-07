@@ -2,7 +2,7 @@
  * Preloaded Song Library
  * Includes:
  * 1. "Wise Men Say (Can't Help Falling in Love)" (Elvis Presley — Exact PHianonize YouTube Tutorial Arrangement)
- * 2. "Yousician D-Major Groove" (Exact song from screenshot: G - A - Bm - G)
+ * 2. "D-Major Groove" (G - A - Bm - G studio play-along exercise)
  * 3. "Für Elise" (Ludwig van Beethoven)
  * 4. "Ode to Joy" (Ludwig van Beethoven)
  * 5. "Canon in D" (Johann Pachelbel)
@@ -352,9 +352,9 @@ const RAW_SONG_LIBRARY = [
         ]
     },
     {
-        id: "yousician_groove",
-        title: "Yousician Groove (Screenshot)",
-        artist: "Yousician Exercise",
+        id: "d_major_groove",
+        title: "D-Major Groove",
+        artist: "Music Learner Exercise",
         bpm: 100,
         beatsPerMeasure: 4,
         timeSignature: [4, 4],

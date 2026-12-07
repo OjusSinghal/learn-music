@@ -2,7 +2,7 @@
 
 ## 1. Objective & Finger Color Scheme Alignment
 
-To transform any built-in or newly imported song (`.mid`, `.musicxml`, Gemini Vision sheet scan, or Quick Composer score) into an intuitive Yousician-style play-along experience, every note on both the **scrolling 60 FPS dual-staff canvas** and the **bottom 61-key 3D keyboard (`C2–C7`)** must be color-coded by **which finger plays that key**.
+To transform any built-in or newly imported song (`.mid`, `.musicxml`, Gemini Vision sheet scan, or Quick Composer score) into an intuitive interactive play-along experience, every note on both the **scrolling 60 FPS dual-staff canvas** and the **bottom 61-key 3D keyboard (`C2–C7`)** must be color-coded by **which finger plays that key**.
 
 ### Canonical 5-Finger Color Palette
 
@@ -38,7 +38,7 @@ Automatic Piano Fingering (APF) frames physical hand biomechanics and conservato
 ## 3. Conservatory Piano Pedagogy Best Practices
 
 ### 3.1 Five-Finger Positions & Economy of Lateral Motion
-- Beginners and concert pianists alike minimize unnecessary lateral hand shifts (`ΔanchorX = 0`). When a melodic passage spans $\le 5$ diatonic white keys (e.g., *Ode to Joy* `C4–G4` in Right Hand, or *Yousician Groove* `G2–A2–B2–D3` in Left Hand), fingers `1–2–3–4–5` stay anchored over five adjacent keys without thumb tucks or finger hops.
+- Beginners and concert pianists alike minimize unnecessary lateral hand shifts (`ΔanchorX = 0`). When a melodic passage spans $\le 5$ diatonic white keys (e.g., *Ode to Joy* `C4–G4` in Right Hand, or *D-Major Groove* `G2–A2–B2–D3` in Left Hand), fingers `1–2–3–4–5` stay anchored over five adjacent keys without thumb tucks or finger hops.
 
 ### 3.2 Scales & Chopin's Terrain-Matching Principle
 - Diatonic scales alternate **3-finger groups (`1–2–3`)** and **4-finger groups (`1–2–3–4`)**, reserving finger `5` for phrase turnarounds or octave endpoints (e.g., Right Hand C Major: `1–2–3–1–2–3–4–5`; Left Hand C Major: `5–4–3–2–1–3–2–1`).

@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="color-scheme" content="dark">
-    <title>Learn Music — Piano, Ukulele, Guitar &amp; Hindustani Vocal Conservatory</title>
+    <title>Music Learner — Piano, Ukulele, Guitar &amp; Vocal Studio</title>
     <link rel="stylesheet" href="style.css">
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23E2E8F0%22 stroke-width=%221.6%22><rect x=%222%22 y=%224%22 width=%2220%22 height=%2216%22 rx=%223%22/><path d=%22M8 4v10M12 4v16M16 4v10M6 14h4M14 14h4%22/></svg>">
 </head>
@@ -24,7 +24,7 @@
                         <line x1="14" y1="13.5" x2="17" y2="13.5"></line>
                     </svg>
                 </span>
-                <span class="brand-title">Yousician <span id="brandInstrumentLabel" class="brand-title-light">Piano</span></span>
+                <span class="brand-title">Music Learner <span id="brandInstrumentLabel" class="brand-title-light">Piano</span></span>
                 <span id="brandStageBadge" class="stage-badge" title="Calibrated from your 28 WAV samples for 61-key polyphonic chord &amp; single-note detection (Key #1 C2 to Key #61 C7)">61-Key</span>
             </button>
 
@@ -130,7 +130,7 @@
                     <div class="hero-card-body">
                         <h1 class="hero-title">Learn</h1>
                         <p id="homeLearnDesc" class="hero-desc">
-                            Step-by-step conservatory progression from Middle C foundations to chord inversions, Alberti bass, 7th grooves, and two-hand mastery — pairing Solo &amp; Chords in every lesson.
+                            Step-by-step conservatory progression from first-touch foundations and real songs to chord mastery, inversions, and expressive performance — with dedicated Solo, Chord, and Combined lessons.
                         </p>
                     </div>
 
@@ -228,7 +228,7 @@
                 <div>
                     <span id="learnEyebrow" class="conservatory-eyebrow">Structured Piano Syllabus · 61 Keys (C2–C7)</span>
                     <h1 id="learnTitle" class="catalog-title">Learn Piano · Levels 1–9</h1>
-                    <p id="learnSubtitle" class="catalog-subtitle">Every lesson builds Solo melody fluency, Harmonic Chords, and Bimanual Performance with headphone backing tracks.</p>
+                    <p id="learnSubtitle" class="catalog-subtitle">Build real-song fluency through dedicated Solo, Chord, and Combined lessons split into progressive musical sections with stereo headphone backing tracks.</p>
                 </div>
                 <div class="catalog-header-right">
                     <span id="learnOverallSummary" class="catalog-summary-pill">0 / 9 Levels · 0 Parts</span>
@@ -329,11 +329,15 @@
                         <span>← Learn</span>
                     </button>
                     <span id="studioContextLabel" class="studio-context-label">Lv 1 · Lesson 1 · Part 1/3</span>
-                    <div id="studioDemoPartSwitcher" class="studio-demo-part-switcher" role="group" aria-label="Demo Song Parts" style="display: none;">
-                        <!-- Dynamically populated Solo / Chords / Combined pills when practicing a Real-Song Demo -->
+                    <div id="studioDemoPartSwitcher" class="studio-demo-part-switcher" role="group" aria-label="Lesson Song Parts" style="display: none;">
+                        <!-- Dynamically populated musical-section part pills (3 or 4 parts) -->
                     </div>
+                    <button id="btnStudioChordGuide" type="button" class="btn-studio-chord-guide" style="display: none;" title="Open New Chord Guide, Fingering &amp; Audio Preview">
+                        <span class="studio-chord-dot" aria-hidden="true"></span>
+                        <span id="studioChordGuideLabel">Chord: C</span>
+                    </button>
                     <button id="btnStudioNextPart" type="button" class="btn-crumb-nav btn-crumb-next" title="Advance to Next Lesson Part">
-                        <span>Next Part →</span>
+                        <span>Next →</span>
                     </button>
                     <button id="btnStudioFreeMode" type="button" class="btn-crumb-subtle" title="Exit Lesson Mode to Free Studio &amp; Song Library">
                         <span>Free Mode</span>
@@ -461,7 +465,7 @@
 
         <!-- Main Visual Stage (Canvas) -->
         <main class="main-stage">
-            <canvas id="yousicianCanvas"></canvas>
+            <canvas id="stageCanvas"></canvas>
 
             <!-- Compact Speaker-Safe Headphones / Vocal Stem Control Pill (Real-Song Demos only) -->
             <div id="studioSpeakerSafePill" class="studio-speaker-safe-pill" role="status" aria-live="polite" style="display: none;">
@@ -1288,6 +1292,69 @@ Bass: B2:0.5, G2:0.5, B2:0.5, D3:1 | A2:1.5, B2:0.5 | B2:1, G2:0.5, B2:0.5 | D3:
                 <div id="feedbackRecentList" class="feedback-recent-list">
                     <!-- Populated dynamically -->
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- New Chord Unlocked Conservatory Modal (Piano, Ukulele & Guitar — Outside .app-header & .studio-toolbar) -->
+    <div id="chordUnlockModal" class="modal-overlay chord-unlock-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="chordUnlockTitle" aria-hidden="true" style="display: none;">
+        <div class="chord-unlock-card">
+            <div class="chord-unlock-header">
+                <div class="chord-unlock-title-block">
+                    <div class="chord-unlock-badges-row">
+                        <span id="chordUnlockLevelBadge" class="chord-unlock-eyebrow-pill">New Chord Unlocked · Level 1 Lesson 2</span>
+                        <span id="chordUnlockDifficultyBadge" class="chord-unlock-diff-pill">1 Finger · First Chord</span>
+                    </div>
+                    <h2 id="chordUnlockTitle" class="chord-unlock-title">
+                        <span id="chordUnlockSymbol" class="chord-unlock-symbol">C</span>
+                        <span class="chord-unlock-title-dash" aria-hidden="true">—</span>
+                        <span id="chordUnlockDisplayName" class="chord-unlock-display-name">C Major</span>
+                    </h2>
+                </div>
+                <button id="btnCloseChordUnlock" type="button" class="btn-close-modal" title="Close Chord Guide (Esc)" aria-label="Close Chord Guide">✕</button>
+            </div>
+
+            <div class="chord-unlock-body">
+                <!-- Interactive Visual Diagram + Mute-Safe Hear Chord -->
+                <div class="chord-unlock-visual-col">
+                    <div id="chordUnlockDiagramWrap" class="chord-unlock-diagram-wrap" aria-label="Interactive Chord Diagram">
+                        <!-- Crisp inline SVG fretboard (Ukulele/Guitar) or 2-octave mini-keyboard (Piano) -->
+                    </div>
+                    <p id="chordUnlockDiagramHint" class="chord-unlock-diagram-hint">Tap any highlighted note or press Hear Chord</p>
+                    <button id="btnChordUnlockHear" type="button" class="btn-chord-unlock-hear">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                        </svg>
+                        <span id="chordUnlockHearLabel">Hear Chord</span>
+                    </button>
+                </div>
+
+                <!-- Coaching & Music Theory -->
+                <div class="chord-unlock-info-col">
+                    <div class="chord-unlock-section">
+                        <h3 class="chord-unlock-section-title">How to Play (Fingers)</h3>
+                        <ol id="chordUnlockFingerSteps" class="chord-unlock-steps-list">
+                            <!-- Numbered finger placement steps -->
+                        </ol>
+                        <div id="chordUnlockAnchorTip" class="chord-unlock-anchor-tip" style="display: none;">
+                            <!-- Highlighted anchor/transition tip -->
+                        </div>
+                    </div>
+
+                    <div class="chord-unlock-section chord-unlock-theory-box">
+                        <h3 id="chordUnlockTheoryHeadline" class="chord-unlock-section-title">Why is it called C Major?</h3>
+                        <div id="chordUnlockFormulaStrip" class="chord-unlock-formula-strip"></div>
+                        <div id="chordUnlockNotesRow" class="chord-unlock-notes-row" aria-label="Notes in this chord"></div>
+                        <p id="chordUnlockTheoryBody" class="chord-unlock-theory-body"></p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="chord-unlock-footer">
+                <span id="chordUnlockFooterNote" class="chord-unlock-footer-note">Re-open anytime from the Studio toolbar or Learn view.</span>
+                <button id="btnChordUnlockContinue" type="button" class="btn-chord-unlock-continue">Got it — Let's Play</button>
             </div>
         </div>
     </div>

@@ -1,6 +1,6 @@
 /**
  * Sheet Music Image & Vision Transcription Engine
- * Converts sheet music images/PDFs into playable Yousician tracks via Gemini Vision API or quick score notation,
+ * Converts sheet music images/PDFs into playable Music Learner tracks via Gemini Vision API or quick score notation,
  * with automatic ergonomic finger & color assignment via PianoFingeringEngine.
  */
 

@@ -1,6 +1,6 @@
 # Hindustani Classical Vocal — Conservatory Pedagogy, Curriculum & Repertoire Architecture
 
-> **Scope & Purpose**: Implementation-ready specification for the **Vocal (Hindustani Classical)** third instrument in the Learn Music conservatory app (`/Users/ojus/official/piano-app`), mirroring Piano and Ukulele in structural rigor, visual polish, and headless verification. Covers the tonic-relative 12-swara / 3-saptak Bhatkhande notation system (`js/vocal/swaras.js`), calm Studio Obsidian & Acoustic Ivory color mapping, 7 authentic Tanpura & Tabla backing styles (`js/audio/backing_track.js`), the complete **Levels 1–9 Hindustani Vocal Curriculum** (`36` lessons · `108` playable parts in `js/vocal/curriculum.js`), **8 traditional Vocal Repertoire pieces** (`js/vocal/songs.js`), the universal **Piano/MIDI/MusicXML/OMR → Vocal Sargam Arranger** (`js/vocal/arranger.js`), and isolated Vocal gamification (`yousician_vocal_progress_v1`).
+> **Scope & Purpose**: Implementation-ready specification for the **Vocal (Hindustani Classical)** third instrument in the Music Learner conservatory app (`/Users/ojus/official/piano-app`), mirroring Piano and Ukulele in structural rigor, visual polish, and headless verification. Covers the tonic-relative 12-swara / 3-saptak Bhatkhande notation system (`js/vocal/swaras.js`), calm Studio Obsidian & Acoustic Ivory color mapping, 7 authentic Tanpura & Tabla backing styles (`js/audio/backing_track.js`), the complete **Levels 1–9 Hindustani Vocal Curriculum** (`36` lessons · `108` playable parts in `js/vocal/curriculum.js`), **8 traditional Vocal Repertoire pieces** (`js/vocal/songs.js`), the universal **Piano/MIDI/MusicXML/OMR → Vocal Sargam Arranger** (`js/vocal/arranger.js`), and isolated Vocal gamification (`music_learner_vocal_progress_v1`).
 
 ---
 
@@ -104,7 +104,7 @@ targetFreqHz = intonation === "just"
 | **`"male"`** | **`49`** | **`C#3`** | **Kali 1** *(Pahli Kali)* | `138.59 Hz` | `F#2 (42, 92.5 Hz)` / `G#2 (44)` – `G#4 (68, 415.3 Hz)` | `A#2 (46)` – `C#4 (61)` | `B2(47)`, `C3(48, Safed 1)`, **`C#3(49, Kali 1)`**, `D3(50, Safed 2)`, `D#3(51, Kali 2)`, `E3(52, Safed 3)`, `F3(53, Safed 4)` |
 | **`"female"`** | **`56`** | **`G#3`** | **Kali 4** *(Chauthi Kali)* | `207.65 Hz` | `C#3 (49, 138.6 Hz)` / `D#3 (51)` – `D#5 (75, 622.3 Hz)` | `F3 (53)` – `G#4 (68)` | `F#3(54, Kali 3)`, `G3(55, Safed 5)`, **`G#3(56, Kali 4)`**, `A3(57, Safed 6)`, `A#3(58, Kali 5)`, `B3(59, Safed 7)`, `C4(60, Safed 1)` |
 
-- Switching Male ↔ Female updates `saMidi` (`49` ↔ `56`), persists `localStorage["yousician_vocal_settings_v1"]` (`{ voiceType, saMidi, intonation, notationScript }`), retunes the Tanpura & Tabla Dayan instantaneously, re-resolves every note in the active song via `transposeVocalSong()`, and re-centers the vocal pitch canvas and `#vocalSwaraBoard`!
+- Switching Male ↔ Female updates `saMidi` (`49` ↔ `56`), persists `localStorage["music_learner_vocal_settings_v1"]` (`{ voiceType, saMidi, intonation, notationScript }`), retunes the Tanpura & Tabla Dayan instantaneously, re-resolves every note in the active song via `transposeVocalSong()`, and re-centers the vocal pitch canvas and `#vocalSwaraBoard`!
 
 ---
 
@@ -484,7 +484,7 @@ These 8 dedicated conservatory vocal pieces appear alongside the auto-arranged l
 
 ## 8. Universal `VocalArranger` (`js/vocal/arranger.js`)
 
-Mirrors `UkuleleArranger` (`js/ukulele/arranger.js`) so **all 8 existing Piano songs** (`wise_men_say`, `yousician_groove`, `fur_elise`, `ode_to_joy`, `canon_in_d`, `imported_amazing_grace`, `imported_happy_birthday`, `imported_minuet_in_g`) AND **every user-imported MIDI, MusicXML, Gemini OMR Sheet Scan, or QuickComposer piece** automatically becomes a singable, tonic-transposable Hindustani Sargam score!
+Mirrors `UkuleleArranger` (`js/ukulele/arranger.js`) so **all 8 existing Piano songs** (`wise_men_say`, `d_major_groove`, `fur_elise`, `ode_to_joy`, `canon_in_d`, `imported_amazing_grace`, `imported_happy_birthday`, `imported_minuet_in_g`) AND **every user-imported MIDI, MusicXML, Gemini OMR Sheet Scan, or QuickComposer piece** automatically becomes a singable, tonic-transposable Hindustani Sargam score!
 
 ### 8.1 Arrangement Pipeline (`arrangeSongForVocal(sourceSong, options = {})`)
 
@@ -526,7 +526,7 @@ options = {
 | :--- | :--- | :--- | :--- | :--- |
 | **Ode to Joy** (`ode_to_joy`) | `C` · `4/4` | Bilawal | `G G m P P m G R S S R G G R R` | `tanpura_teentaal` |
 | **Wise Men Say** (`wise_men_say`) | `D` · `6/8` | Bilawal / Mishra | `S P S R G m G R P̣ Ṇ S R G m G R S` | `tanpura_dadra` |
-| **Yousician Groove** (`yousician_groove`) | `D` · `4/4` | Bilawal | `G R S Ḍ S R G P` | `tanpura_keherwa` |
+| **D-Major Groove** (`d_major_groove`) | `D` · `4/4` | Bilawal | `G R S Ḍ S R G P` | `tanpura_keherwa` |
 | **Canon in D** (`canon_in_d`) | `D` · `2/4` | Bilawal | `G R S Ṇ Ḍ P̣ Ḍ Ṇ` | `tanpura_keherwa` |
 | **Für Elise** (`fur_elise`) | `Am` · `3/8` | Asavari / Mishra | `P M P M P R m G S` *(relative to `Am` Sa)* | `tanpura_dadra` |
 | **Amazing Grace** (`imported_amazing_grace`) | `G` · `3/4` | Bhupali / Bilawal | `P̣ S G S G R S Ḍ P̣` *(pure pentatonic!)* | `tanpura_dadra` |
@@ -537,7 +537,7 @@ options = {
 
 ## 9. Isolated Vocal Gamification (`js/gamification/progress.js`)
 
-Vocal progression is strictly isolated under **`localStorage["yousician_vocal_progress_v1"]`** (`VOCAL_STORAGE_KEY`), mirroring Piano (`"yousician_piano_progress_v1"`) and Ukulele (`"yousician_ukulele_progress_v1"`).
+Vocal progression is strictly isolated under **`localStorage["music_learner_vocal_progress_v1"]`** (`VOCAL_STORAGE_KEY`), mirroring Piano (`"music_learner_piano_progress_v1"`) and Ukulele (`"music_learner_ukulele_progress_v1"`).
 
 ### 9.1 `VOCAL_RANKS` (6 Hindustani Conservatory Ranks)
 
@@ -603,7 +603,7 @@ export const VOCAL_ACHIEVEMENT_DEFINITIONS = [
 
 In `js/gamification/progress.js`:
 - Accept `options.instrument` in `"piano" | "ukulele" | "vocal"` (default `"piano"`).
-- Default `storageKey` → `VOCAL_STORAGE_KEY` (`"yousician_vocal_progress_v1"`), `ranks` → `VOCAL_RANKS`, `achievementDefinitions` → `VOCAL_ACHIEVEMENT_DEFINITIONS` when `instrument === "vocal"`.
+- Default `storageKey` → `VOCAL_STORAGE_KEY` (`"music_learner_vocal_progress_v1"`), `ranks` → `VOCAL_RANKS`, `achievementDefinitions` → `VOCAL_ACHIEVEMENT_DEFINITIONS` when `instrument === "vocal"`.
 - In `_evaluateAchievements()`, match:
   - `chord_explorer` on `part.partType === "chords" || part.partType === "alankar" || part.focus === "alankar_pakad"`.
   - `two_hand_harmony` on `part.partType === "combined" || part.partType === "bandish" || part.focus === "bandish"`.

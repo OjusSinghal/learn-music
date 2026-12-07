@@ -17,7 +17,7 @@
 
 import { isLikelyBluetoothDeviceLabel } from "./mic.js";
 
-export const LATENCY_STORAGE_KEY = "yousician_audio_latency_v1";
+export const LATENCY_STORAGE_KEY = "music_learner_audio_latency_v1";
 
 export const DEFAULT_PLATFORM_BASELINES = Object.freeze({
     desktopInputPlusDisplayMs: 38,

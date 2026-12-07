@@ -1,6 +1,6 @@
 /**
- * Yousician Canvas Visualizer Engine
- * 60 FPS Canvas renderer matching Yousician Piano UI:
+ * Music Learner Piano Stage Canvas Visualizer Engine
+ * 60 FPS Canvas renderer for Music Learner Piano:
  * - Dual staves (Treble & Bass) with clefs, key signatures, and measure lines
  * - Horizontal scrolling note pills color-coded by Finger Color Scheme (T=Green, 1=Yellow, 2=Purple, 3=Blue, 4=Red)
  * - Top chords row (G, A, Bm, etc.) and multiplier badge
@@ -80,7 +80,7 @@ function _normalizeFeedbackKind(text, meta = null) {
     return "good";
 }
 
-export class YousicianRenderer {
+export class PianoStageRenderer {
     constructor(canvas, options = {}) {
         this.canvas = canvas;
         this.ctx = canvas.getContext("2d");

@@ -580,7 +580,7 @@ export class UkuleleTabRenderer {
     }
 
     /* ======================================================================
-       Non-Punitive Feedback & Effect APIs (YousicianRenderer compatible + Ukulele native)
+       Non-Punitive Feedback & Effect APIs (PianoStageRenderer compatible + Ukulele native)
        ====================================================================== */
 
     resetEffects() {
@@ -946,7 +946,7 @@ export class UkuleleTabRenderer {
      * Computes the physical 2D state of the jumping acoustic-ivory sphere at `currentTime`.
      * Supports BOTH calling signatures:
      *   1. `computeBallPosition(eventsOrNotes, currentTime, layout = {})`
-     *   2. `computeBallPosition(hand, notes, currentTime, layout = {})` (YousicianRenderer parity)
+     *   2. `computeBallPosition(hand, notes, currentTime, layout = {})` (PianoStageRenderer parity)
      */
     computeBallPosition(arg0, arg1, arg2, arg3) {
         let eventsInput;
@@ -1118,7 +1118,7 @@ export class UkuleleTabRenderer {
 
     /**
      * Renders a complete frame. Supports BOTH:
-     *   1. `render(gameState)` — exact `YousicianRenderer` / `GameEngine` interface
+     *   1. `render(gameState)` — exact `PianoStageRenderer` / `GameEngine` interface
      *   2. `render(currentTime, isPlaying, song, mode, evaluator, activeHands, opts)`
      */
     render(arg0, isPlayingArg, songArg, modeArg, evaluatorArg, activeHandsArg, optsArg) {

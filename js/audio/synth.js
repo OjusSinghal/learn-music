@@ -19,6 +19,7 @@ export class PianoSynthesizer {
         this.ctx = options.ctx || null;
         this.masterGain = null;
         this.bodyFilter = null;
+        this._auditionFallbackFilter = null;
         this.guideSampler = null;
         this.muted = false;
         this.volume = 0.8;
@@ -93,8 +94,19 @@ export class PianoSynthesizer {
             this._setParam(this.bodyFilter.frequency, 2900, now);
             this._setParam(this.bodyFilter.Q, 0.65, now);
             this.bodyFilter.connect(this.masterGain);
+
+            // Dedicated unmuted audition bus so interactive chord/key previews stay audible
+            // even when Play-Along guide audio (`masterGain`) is muted in Headphone Mode
+            this._auditionFallbackFilter = this.ctx.createBiquadFilter();
+            this._auditionFallbackFilter.type = "lowpass";
+            this._setParam(this._auditionFallbackFilter.frequency, 2900, now);
+            this._setParam(this._auditionFallbackFilter.Q, 0.65, now);
+            if (this.ctx.destination) {
+                this._auditionFallbackFilter.connect(this.ctx.destination);
+            }
         } else {
             this.bodyFilter = null;
+            this._auditionFallbackFilter = null;
         }
 
         // Bind shared stereo AcousticGuideSampler (GM 0 Grand Piano -> studio chain -> this.masterGain)
@@ -220,21 +232,39 @@ export class PianoSynthesizer {
     /**
      * Plays a soothing acoustic grand piano note (stereo SF3 via AcousticGuideSampler when ready,
      * with warm felt-piano Web Audio fallback during initial load or headless testing).
+     *
+     * @param {number} midi
+     * @param {number} duration
+     * @param {number} velocity
+     * @param {number|{startTime?: number|null, ignoreMute?: boolean}|null} startTimeOrOpts
      */
-    playNote(midi, duration = 0.5, velocity = 0.8, startTime = null) {
-        if (!this.ctx || this.muted) return;
+    playNote(midi, duration = 0.5, velocity = 0.8, startTimeOrOpts = null) {
+        let startTime = null;
+        let ignoreMute = false;
+        if (startTimeOrOpts && typeof startTimeOrOpts === "object") {
+            startTime = startTimeOrOpts.startTime ?? null;
+            ignoreMute = Boolean(startTimeOrOpts.ignoreMute);
+        } else {
+            startTime = startTimeOrOpts;
+        }
+
+        if (!this.ctx || (this.muted && !ignoreMute)) return false;
         if (!this.masterGain) this._setupPianoBus();
 
         const now = this.ctx.currentTime || 0;
         const t0 = (typeof startTime === "number" && Number.isFinite(startTime)) ? Math.max(now, startTime) : now;
         const dur = Math.max(0.16, Number(duration) || 0.5);
         const vel = Math.max(0.05, Math.min(1.0, Number(velocity) || 0.8));
+        const useAuditionBypass = Boolean(ignoreMute && this.muted);
 
         // Primary path: Stereo MIT MuseScore_General Grand Piano + warm conservatory room reverb
         if (this.guideSampler && this.guideSampler.isReady()) {
-            if (this.guideSampler.playGuideNote("piano", midi, dur, vel, t0)) {
+            const sf3Opts = useAuditionBypass
+                ? { useAuditionChannel: true, auditionVolume: Math.max(0.45, this.volume) }
+                : undefined;
+            if (this.guideSampler.playGuideNote("piano", midi, dur, vel, t0, sf3Opts)) {
                 this.playNoteCount++;
-                return;
+                return true;
             }
         }
 
@@ -264,9 +294,12 @@ export class PianoSynthesizer {
             this.activeVoices.delete(midi);
         }
 
-        const fallbackDest = this.bodyFilter || this.masterGain;
+        const fallbackDest = useAuditionBypass
+            ? (this._auditionFallbackFilter || this.ctx.destination || this.masterGain)
+            : (this.bodyFilter || this.masterGain);
         const voiceGain = this.ctx.createGain();
-        this._setParam(voiceGain.gain, 0.58, t0);
+        const voiceLevel = useAuditionBypass ? 0.58 * Math.max(0.45, this.volume) : 0.58;
+        this._setParam(voiceGain.gain, voiceLevel, t0);
 
         // Subtle player-perspective stereo spread (bass slightly left, treble slightly right)
         const panVal = Math.max(-0.28, Math.min(0.28, ((midi - 60) / 36) * 0.24));
@@ -330,6 +363,64 @@ export class PianoSynthesizer {
                 }
             };
         }
+        return true;
+    }
+
+    /**
+     * Auditions a piano chord with a natural subtle low-to-high roll (default 18 ms stagger).
+     * Supports `{ ignoreMute: true }` so chord preview popups stay audible in Headphone Mode.
+     *
+     * @param {Array<number|{pitch?: number, midi?: number}>} midis
+     * @param {number} duration
+     * @param {{ ignoreMute?: boolean, staggerSec?: number, velocity?: number, startTime?: number|null }} options
+     */
+    playChord(midis, duration = 1.3, options = {}) {
+        if (!this.ctx) this.init();
+        const ignoreMute = Boolean(options && options.ignoreMute);
+        if (!this.ctx || (this.muted && !ignoreMute)) {
+            return { played: false, noteCount: 0 };
+        }
+        this.resume();
+        if (!this.masterGain) this._setupPianoBus();
+
+        const rawList = Array.isArray(midis) ? midis : [];
+        const uniqueSet = new Set();
+        for (let i = 0; i < rawList.length; i++) {
+            const item = rawList[i];
+            const val = typeof item === "number"
+                ? item
+                : (item && typeof item === "object" ? Number(item.pitch ?? item.midi) : NaN);
+            const rounded = Math.round(val);
+            if (Number.isFinite(rounded) && rounded >= 0 && rounded <= 127) {
+                uniqueSet.add(rounded);
+            }
+        }
+        const pitches = Array.from(uniqueSet).sort((a, b) => a - b);
+        if (pitches.length === 0) {
+            return { played: false, noteCount: 0 };
+        }
+
+        const dur = Math.max(0.25, Number(duration) || 1.3);
+        const staggerSec = Number.isFinite(Number(options?.staggerSec))
+            ? Math.max(0, Math.min(0.06, Number(options.staggerSec)))
+            : 0.018;
+        const baseVel = Number.isFinite(Number(options?.velocity))
+            ? Math.max(0.1, Math.min(1.0, Number(options.velocity)))
+            : 0.78;
+        const noteVel = Math.max(0.42, baseVel * Math.min(1.0, 3.2 / Math.max(3, pitches.length)));
+
+        const now = this.ctx.currentTime || 0;
+        const startBase = (typeof options?.startTime === "number" && Number.isFinite(options.startTime))
+            ? Math.max(now, options.startTime)
+            : now;
+
+        let playedCount = 0;
+        for (let i = 0; i < pitches.length; i++) {
+            if (this.playNote(pitches[i], dur, noteVel, { startTime: startBase + i * staggerSec, ignoreMute })) {
+                playedCount++;
+            }
+        }
+        return { played: playedCount > 0, noteCount: playedCount };
     }
 
     /**

@@ -1,5 +1,5 @@
 /**
- * Automated Verification Script for Yousician Parsers
+ * Automated Verification Script for Music Learner Parsers
  * Tests MIDI (.mid), MusicXML (.musicxml), and Quick Notation parsers.
  */
 
@@ -9,4 +9,4 @@ if (typeof DOMParser === "undefined") {
     // We'll test with a simple XML DOM wrapper using Python or XML string tests
 }
 
-print("=== Starting Yousician Ingestion Verification ===");
+print("=== Starting Music Learner Ingestion Verification ===");

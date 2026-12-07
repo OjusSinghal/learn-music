@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Yousician Piano — Studio Obsidian & Acoustic Ivory Design System
+   Music Learner — Studio Obsidian & Acoustic Ivory Design System
    Calm, understated conservatory aesthetics with zero harsh error flashes
    ========================================================================== */
 
@@ -542,7 +542,7 @@ body[data-instrument="guitar"] #fingerChip0 {
     overflow: hidden;
 }
 
-#yousicianCanvas {
+#stageCanvas {
     width: 100%;
     height: 100%;
     display: block;
@@ -1342,6 +1342,10 @@ body[data-instrument="guitar"] #fingerChip0 {
     justify-content: center;
     padding: 20px;
     animation: fadeIn 0.2s var(--ease-smooth);
+}
+
+.modal-overlay.hidden {
+    display: none !important;
 }
 
 @keyframes fadeIn {
@@ -2743,6 +2747,7 @@ body:has(.modal-overlay[style*="flex"]) .toast-container {
     flex: 0 1 auto;
     min-width: 0;
     max-width: 100%;
+    overflow: hidden;
 }
 
 .studio-context-label {
@@ -2751,9 +2756,9 @@ body:has(.modal-overlay[style*="flex"]) .toast-container {
     color: #E2C98A;
     padding: 0 4px;
     white-space: nowrap;
-    min-width: 0;
+    min-width: 76px;
     flex: 0 1 auto;
-    max-width: clamp(140px, 17vw, 248px);
+    max-width: clamp(110px, 15vw, 220px);
     overflow: hidden;
     text-overflow: ellipsis;
     font-variant-numeric: tabular-nums;
@@ -7166,7 +7171,7 @@ select {
    (Ukulele & Acoustic Guitar — Calm Studio Obsidian & Acoustic Ivory)
    ========================================================================== */
 
-#yousicianCanvas.strum-brick-hover {
+#stageCanvas.strum-brick-hover {
     cursor: pointer !important;
 }
 
@@ -10173,5 +10178,1140 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
     }
     .btn-feedback-dock {
         padding: 5px 7px;
+    }
+}
+
+/* ==========================================================================
+   Music Learner — Levels 3–9 Coming Soon Roadmap, Upgraded L1–L2 Lesson Cards,
+   4-Part Studio Switcher & New Chord Unlocked Modal (Piano, Ukulele, Guitar)
+   ========================================================================== */
+
+/* Level Rail Coming Soon Tabs (Preserves 9-Tab Grid Symmetry) */
+.level-tab-btn.coming-soon {
+    background: rgba(13, 17, 26, 0.62);
+    border-style: dashed;
+    border-color: rgba(255, 255, 255, 0.10);
+    color: var(--text-muted);
+}
+
+.level-tab-btn.coming-soon:hover {
+    background: rgba(20, 26, 39, 0.84);
+    border-style: solid;
+    border-color: rgba(226, 201, 138, 0.30);
+    color: var(--text-secondary);
+}
+
+.level-tab-btn.coming-soon.active {
+    background: linear-gradient(180deg, rgba(25, 32, 46, 0.94) 0%, rgba(16, 21, 32, 0.94) 100%);
+    border-style: solid;
+    border-color: rgba(226, 201, 138, 0.44);
+    color: var(--accent-ivory);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+.level-tab-btn.coming-soon .level-tab-num {
+    color: var(--text-secondary);
+}
+
+.level-tab-btn.coming-soon.active .level-tab-num {
+    color: var(--accent-ivory);
+}
+
+.level-tab-ring.coming-soon-ring {
+    background: rgba(226, 201, 138, 0.08);
+    border-color: rgba(226, 201, 138, 0.24);
+    color: #D9C38C;
+    font-size: 8.5px;
+    letter-spacing: 0.02em;
+    padding: 0 5px;
+}
+
+.level-num-pill.coming-soon {
+    background: rgba(148, 163, 184, 0.12);
+    border-color: rgba(148, 163, 184, 0.28);
+    color: #CBD5E1;
+}
+
+/* Conservatory Coming Soon Roadmap Card (#lessonsListContainer) */
+.coming-soon-roadmap-card {
+    background: linear-gradient(180deg, rgba(16, 22, 33, 0.92) 0%, rgba(12, 16, 25, 0.94) 100%);
+    border: 1px solid rgba(226, 201, 138, 0.20);
+    border-radius: 16px;
+    padding: 22px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.roadmap-card-header {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-bottom: 1px solid var(--border-hairline);
+    padding-bottom: 14px;
+}
+
+.roadmap-header-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.roadmap-eyebrow {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.09em;
+    color: #E2C98A;
+}
+
+.roadmap-batch-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: rgba(147, 197, 253, 0.09);
+    border: 1px solid rgba(147, 197, 253, 0.24);
+    color: #BFDBFE;
+}
+
+.roadmap-card-title {
+    margin: 0;
+    font-size: 19px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--accent-ivory);
+}
+
+.roadmap-card-subtitle {
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--text-secondary);
+}
+
+.roadmap-focus-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 2px;
+}
+
+.roadmap-sections-grid {
+    display: grid;
+    grid-template-columns: minmax(250px, 1fr) minmax(300px, 1.35fr);
+    gap: 16px;
+    align-items: start;
+}
+
+.roadmap-left-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.roadmap-panel {
+    background: rgba(10, 14, 21, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    border-radius: 12px;
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.roadmap-panel-title {
+    margin: 0;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.roadmap-panel-hint {
+    font-size: 10px;
+    font-weight: 500;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--text-muted);
+}
+
+.roadmap-chords-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.roadmap-chord-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 11px;
+    border-radius: 10px;
+    background: rgba(226, 201, 138, 0.08);
+    border: 1px solid rgba(226, 201, 138, 0.26);
+    color: #F5F0E6;
+    cursor: pointer;
+    font-size: 12px;
+    transition: all 0.16s var(--ease-smooth);
+    touch-action: manipulation;
+}
+
+.roadmap-chord-pill:hover {
+    background: rgba(226, 201, 138, 0.16);
+    border-color: rgba(226, 201, 138, 0.48);
+    transform: translateY(-1px);
+}
+
+.roadmap-chord-sym {
+    font-weight: 700;
+    color: #E9D5A1;
+}
+
+.roadmap-chord-name {
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.roadmap-chord-slot {
+    font-size: 10px;
+    color: var(--text-muted);
+    padding-left: 4px;
+    border-left: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.roadmap-empty-note {
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.roadmap-techniques-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin: 0;
+    padding: 0;
+}
+
+.roadmap-technique-item {
+    position: relative;
+    padding-left: 14px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-primary);
+}
+
+.roadmap-technique-item::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 7px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: rgba(159, 214, 183, 0.72);
+}
+
+.roadmap-songs-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.roadmap-song-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.026);
+    border: 1px solid rgba(255, 255, 255, 0.065);
+}
+
+.roadmap-song-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.roadmap-song-slot {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    min-width: 24px;
+}
+
+.roadmap-song-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.roadmap-song-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+}
+
+.roadmap-song-chord-tag {
+    font-size: 10px;
+    font-weight: 650;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(226, 201, 138, 0.10);
+    border: 1px solid rgba(226, 201, 138, 0.28);
+    color: #E2C98A;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: all 0.15s var(--ease-smooth);
+}
+
+.roadmap-song-chord-tag:hover {
+    background: rgba(226, 201, 138, 0.20);
+    border-color: rgba(226, 201, 138, 0.50);
+    color: #F5F0E6;
+}
+
+.roadmap-spiral-badge,
+.lesson-spiral-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10px;
+    font-weight: 650;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(226, 201, 138, 0.13);
+    border: 1px solid rgba(226, 201, 138, 0.34);
+    color: #E9D5A1;
+    white-space: nowrap;
+}
+
+.roadmap-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--border-hairline);
+    padding-top: 14px;
+}
+
+.roadmap-footer-copy {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+    max-width: 480px;
+}
+
+.roadmap-footer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    flex-wrap: wrap;
+}
+
+.btn-roadmap-primary {
+    background: var(--accent-ivory);
+    color: #0B1018;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-radius: 10px;
+    padding: 9px 15px;
+    min-height: 40px;
+    font-size: 12.5px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: all 0.16s var(--ease-smooth);
+    touch-action: manipulation;
+}
+
+.btn-roadmap-primary:hover {
+    background: #FFFFFF;
+    transform: translateY(-1px);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.32);
+}
+
+.btn-roadmap-secondary {
+    background: rgba(255, 255, 255, 0.045);
+    color: var(--text-primary);
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    padding: 9px 14px;
+    min-height: 40px;
+    font-size: 12.5px;
+    font-weight: 550;
+    cursor: pointer;
+    transition: all 0.16s var(--ease-smooth);
+    touch-action: manipulation;
+}
+
+.btn-roadmap-secondary:hover {
+    background: rgba(255, 255, 255, 0.09);
+    border-color: var(--border-strong);
+}
+
+/* Upgraded Active L1–L2 Lesson Card Badges & Clickable New Chord Unlock Pill */
+.btn-lesson-chord-unlock {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2.5px 9px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 650;
+    letter-spacing: 0.015em;
+    color: #F5F0E6;
+    background: rgba(94, 184, 138, 0.14);
+    border: 1px solid rgba(94, 184, 138, 0.38);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.16s var(--ease-smooth);
+    touch-action: manipulation;
+}
+
+.btn-lesson-chord-unlock:hover {
+    background: rgba(94, 184, 138, 0.24);
+    border-color: rgba(159, 214, 183, 0.62);
+    color: #FFFFFF;
+}
+
+.btn-lesson-chord-unlock .chord-unlock-spark {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #5EB88A;
+    flex-shrink: 0;
+}
+
+.part-type-pill.type-section {
+    background: rgba(203, 213, 225, 0.08);
+    border-color: rgba(203, 213, 225, 0.22);
+    color: #CBD5E1;
+}
+
+.part-type-pill.type-full {
+    background: rgba(94, 184, 138, 0.12);
+    border-color: rgba(94, 184, 138, 0.30);
+    color: #9FD6B7;
+}
+
+/* Studio Toolbar Compact 4-Part Support & Clickable Chord Guide Pill */
+.studio-demo-part-switcher.is-four-parts {
+    gap: 1.5px;
+}
+
+.studio-demo-part-switcher.is-four-parts .btn-studio-demo-part {
+    font-size: 10px;
+    padding: 2px 6px;
+}
+
+.btn-studio-chord-guide {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: rgba(94, 184, 138, 0.13);
+    border: 1px solid rgba(94, 184, 138, 0.36);
+    color: #D9F2E4;
+    font-size: 10.5px;
+    font-weight: 650;
+    padding: 2.5px 8.5px;
+    border-radius: 999px;
+    cursor: pointer;
+    white-space: nowrap;
+    flex-shrink: 0;
+    transition: all 0.15s var(--ease-smooth);
+    touch-action: manipulation;
+}
+
+.btn-studio-chord-guide:hover {
+    background: rgba(94, 184, 138, 0.24);
+    border-color: rgba(159, 214, 183, 0.58);
+    color: #FFFFFF;
+}
+
+.studio-chord-dot {
+    width: 5.5px;
+    height: 5.5px;
+    border-radius: 50%;
+    background: #5EB88A;
+    flex-shrink: 0;
+}
+
+/* ==========================================================================
+   New Chord Unlocked Conservatory Modal (#chordUnlockModal)
+   ========================================================================== */
+
+.chord-unlock-overlay {
+    z-index: 1000;
+    padding: max(14px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+}
+
+.chord-unlock-card {
+    width: min(94vw, 740px);
+    max-height: 90dvh;
+    background: linear-gradient(180deg, #131925 0%, #0D1119 100%);
+    border: 1px solid rgba(226, 201, 138, 0.26);
+    border-radius: 18px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 30px 76px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.chord-unlock-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 18px 22px 14px;
+    border-bottom: 1px solid var(--border-hairline);
+    flex-shrink: 0;
+}
+
+.chord-unlock-title-block {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+}
+
+.chord-unlock-badges-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+}
+
+.chord-unlock-eyebrow-pill {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.07em;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(94, 184, 138, 0.14);
+    border: 1px solid rgba(94, 184, 138, 0.36);
+    color: #9FD6B7;
+}
+
+.chord-unlock-diff-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(226, 201, 138, 0.11);
+    border: 1px solid rgba(226, 201, 138, 0.30);
+    color: #E9D5A1;
+}
+
+.chord-unlock-title {
+    margin: 0;
+    display: flex;
+    align-items: baseline;
+    gap: 9px;
+    flex-wrap: wrap;
+    line-height: 1.2;
+}
+
+.chord-unlock-symbol {
+    font-size: 26px;
+    font-weight: 750;
+    letter-spacing: -0.025em;
+    color: var(--accent-ivory);
+}
+
+.chord-unlock-title-dash {
+    color: var(--text-muted);
+    font-weight: 400;
+    font-size: 20px;
+}
+
+.chord-unlock-display-name {
+    font-size: 18px;
+    font-weight: 550;
+    color: #CBD5E1;
+}
+
+.chord-unlock-body {
+    padding: 18px 22px;
+    display: grid;
+    grid-template-columns: minmax(210px, 248px) minmax(0, 1fr);
+    gap: 20px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    align-items: start;
+}
+
+.chord-unlock-card.is-piano-chord .chord-unlock-body {
+    grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
+}
+
+.chord-unlock-visual-col {
+    background: rgba(9, 13, 20, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 16px 14px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+}
+
+.chord-unlock-diagram-wrap {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+
+.chord-unlock-diagram-wrap .chord-help-svg {
+    width: 168px;
+    max-width: 100%;
+    height: auto;
+    display: block;
+}
+
+.chord-unlock-diagram-wrap .piano-chord-svg {
+    width: 100%;
+    max-width: 316px;
+    height: auto;
+    display: block;
+}
+
+.piano-chord-svg .chord-svg-interactive {
+    cursor: pointer;
+    transition: opacity 0.14s ease, filter 0.14s ease;
+}
+
+.piano-chord-svg .chord-svg-interactive:hover {
+    filter: brightness(1.12);
+}
+
+.piano-chord-caption {
+    font-size: 11px;
+    color: var(--text-secondary);
+    text-align: center;
+    line-height: 1.4;
+}
+
+.piano-chord-legend-note {
+    font-size: 10px;
+    color: var(--text-muted);
+    text-align: center;
+    line-height: 1.35;
+}
+
+.chord-unlock-diagram-hint {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text-muted);
+    text-align: center;
+    line-height: 1.35;
+}
+
+.btn-chord-unlock-hear {
+    width: 100%;
+    min-height: 42px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 9px 14px;
+    border-radius: 11px;
+    background: rgba(94, 184, 138, 0.14);
+    border: 1px solid rgba(94, 184, 138, 0.38);
+    color: #E5F7ED;
+    font-size: 13px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: all 0.16s var(--ease-smooth);
+    touch-action: manipulation;
+}
+
+.btn-chord-unlock-hear:hover {
+    background: rgba(94, 184, 138, 0.24);
+    border-color: rgba(159, 214, 183, 0.62);
+    color: #FFFFFF;
+}
+
+.btn-chord-unlock-hear.is-auditioning {
+    background: rgba(94, 184, 138, 0.30);
+    border-color: #9FD6B7;
+    box-shadow: 0 0 18px rgba(94, 184, 138, 0.26);
+}
+
+.chord-unlock-info-col {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+}
+
+.chord-unlock-section {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.chord-unlock-section-title {
+    margin: 0;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.065em;
+    color: #E2C98A;
+}
+
+.chord-unlock-steps-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.chord-unlock-step-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    font-size: 13px;
+    line-height: 1.48;
+    color: var(--text-primary);
+}
+
+.chord-unlock-step-num {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    color: #E2C98A;
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    margin-top: 1px;
+}
+
+.chord-unlock-anchor-tip {
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: rgba(217, 184, 108, 0.09);
+    border: 1px solid rgba(217, 184, 108, 0.28);
+    color: #F2E2B8;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.chord-unlock-theory-box {
+    background: rgba(15, 21, 33, 0.85);
+    border: 1px solid rgba(147, 197, 253, 0.18);
+    border-radius: 12px;
+    padding: 13px 14px;
+}
+
+.chord-unlock-formula-strip {
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: rgba(9, 13, 20, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #BFDBFE;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+}
+
+.chord-unlock-notes-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.chord-unlock-note-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 30px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: var(--accent-ivory);
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+.chord-unlock-theory-body {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.52;
+    color: var(--text-secondary);
+}
+
+.chord-unlock-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 22px;
+    border-top: 1px solid var(--border-hairline);
+    background: rgba(10, 14, 21, 0.56);
+    flex-shrink: 0;
+}
+
+.chord-unlock-footer-note {
+    font-size: 11.5px;
+    color: var(--text-muted);
+}
+
+.btn-chord-unlock-continue {
+    min-height: 42px;
+    padding: 10px 20px;
+    border-radius: 11px;
+    background: var(--accent-ivory);
+    color: #0B1018;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.16s var(--ease-smooth);
+    touch-action: manipulation;
+    white-space: nowrap;
+}
+
+.btn-chord-unlock-continue:hover {
+    background: #FFFFFF;
+    transform: translateY(-1px);
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.36);
+}
+
+/* Mobile Portrait (<= 900px) Parity for Coming Soon Roadmap & New Chord Modal */
+@media (max-width: 900px) {
+    .coming-soon-roadmap-card {
+        padding: 16px;
+        gap: 14px;
+    }
+
+    .roadmap-sections-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .roadmap-footer-actions {
+        width: 100%;
+    }
+
+    .btn-roadmap-primary,
+    .btn-roadmap-secondary {
+        flex: 1 1 auto;
+        min-height: 42px;
+    }
+
+    .chord-unlock-card {
+        width: 96vw;
+        max-height: 92dvh;
+    }
+
+    .chord-unlock-header {
+        padding: 14px 16px 12px;
+    }
+
+    .chord-unlock-header .btn-close-modal {
+        min-width: 40px;
+        min-height: 40px;
+    }
+
+    .chord-unlock-body,
+    .chord-unlock-card.is-piano-chord .chord-unlock-body {
+        grid-template-columns: 1fr;
+        padding: 14px 16px;
+        gap: 14px;
+    }
+
+    .chord-unlock-footer {
+        flex-direction: column;
+        align-items: stretch;
+        padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+        gap: 8px;
+    }
+
+    .chord-unlock-footer-note {
+        text-align: center;
+    }
+
+    .btn-chord-unlock-continue {
+        width: 100%;
+        min-height: 44px;
+    }
+
+    .btn-lesson-chord-unlock {
+        min-height: 32px;
+        padding: 4px 11px;
+    }
+}
+
+/* Short Phone Landscape (<= 520px height) Parity for New Chord Modal */
+@media (max-height: 520px) {
+    .chord-unlock-overlay {
+        padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    }
+
+    .chord-unlock-card {
+        max-height: 94dvh;
+        width: min(96vw, 760px);
+    }
+
+    .chord-unlock-header {
+        padding: 10px 16px 8px;
+    }
+
+    .chord-unlock-symbol {
+        font-size: 20px;
+    }
+
+    .chord-unlock-display-name {
+        font-size: 15px;
+    }
+
+    .chord-unlock-body {
+        grid-template-columns: minmax(195px, 230px) minmax(0, 1fr);
+        padding: 10px 16px;
+        gap: 14px;
+    }
+
+    .chord-unlock-card.is-piano-chord .chord-unlock-body {
+        grid-template-columns: minmax(250px, 300px) minmax(0, 1fr);
+    }
+
+    .chord-unlock-visual-col {
+        padding: 10px;
+        gap: 7px;
+    }
+
+    .chord-unlock-diagram-wrap .chord-help-svg {
+        width: 136px;
+    }
+
+    .btn-chord-unlock-hear {
+        min-height: 40px;
+        padding: 7px 12px;
+        font-size: 12px;
+    }
+
+    .chord-unlock-footer {
+        flex-direction: row;
+        align-items: center;
+        padding: 9px 16px;
+    }
+
+    .chord-unlock-footer-note {
+        font-size: 10.5px;
+    }
+
+    .btn-chord-unlock-continue {
+        width: auto;
+        min-height: 40px;
+        padding: 8px 16px;
+    }
+}
+
+/* ==========================================================================
+   Collision-Free Single-Row Desktop Studio Toolbar Budget (1181px – 1760px)
+   Guarantees zero bounding-box overlaps, scrollW <= w, and readable context
+   across Piano, Ukulele & Guitar L1–L2 (3-part Chord + 4-part Combined).
+   ========================================================================== */
+
+@media (max-width: 1760px) and (min-width: 1181px) {
+    .header-shortcuts-hint {
+        display: none;
+    }
+
+    .studio-toolbar {
+        padding: 4px 10px;
+        gap: 6px;
+    }
+
+    .studio-toolbar-left {
+        gap: 4px;
+        overflow: hidden;
+    }
+
+    .studio-toolbar-right {
+        gap: 5px;
+    }
+
+    .studio-curriculum-bar {
+        gap: 3px;
+        padding: 2px 3px;
+    }
+
+    .studio-context-label {
+        font-size: 10.5px;
+        min-width: 72px;
+        max-width: clamp(92px, 12vw, 175px);
+        padding: 0 3px;
+    }
+
+    .btn-crumb-nav {
+        font-size: 10px;
+        padding: 2px 6.5px;
+    }
+
+    .btn-crumb-subtle {
+        font-size: 10px;
+        padding: 2px 6.5px;
+    }
+
+    .btn-studio-demo-part {
+        font-size: 10px;
+        padding: 2px 6px;
+    }
+
+    .studio-demo-part-switcher.is-four-parts .btn-studio-demo-part {
+        font-size: 9.5px;
+        padding: 2px 5px;
+    }
+
+    .btn-studio-chord-guide {
+        font-size: 10px;
+        padding: 2px 6.5px;
+        gap: 4px;
+    }
+
+    .studio-strum-pattern-pill {
+        max-width: clamp(96px, 11vw, 142px);
+        padding: 2.5px 6.5px;
+        font-size: 10px;
+        gap: 3.5px;
+    }
+
+    .btn-trainer-header,
+    .btn-tuner-header {
+        padding: 3.5px 7px;
+        gap: 4px;
+        font-size: 10.5px;
+    }
+
+    /* Preset string tuning & dataset count already live in header/tuner/modal; free ~120px on 1280-1440px */
+    .btn-tuner-header .tuner-preset-pill,
+    .btn-trainer-header .trainer-progress-pill {
+        display: none;
+    }
+
+    .mic-control-bar {
+        padding: 2px 6px 2px 2.5px;
+        gap: 4px;
+    }
+
+    .btn-mic {
+        padding: 3px 7px;
+        font-size: 10.5px;
+        gap: 4px;
+    }
+
+    .tuner-display {
+        gap: 4px;
+        padding: 2px 3px;
+    }
+
+    .vu-meter {
+        width: 24px;
+    }
+
+    .tuner-cents {
+        min-width: 34px;
+        max-width: 58px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .mic-sens-wrap .sens-label {
+        display: none;
+    }
+
+    .sens-slider {
+        width: 36px;
+    }
+
+    .finger-legend-title {
+        display: none;
+    }
+
+    .finger-legend-pill {
+        padding: 2.5px 6px;
+        gap: 2.5px;
+    }
+}
+
+@media (max-width: 1360px) and (min-width: 1181px) {
+    .studio-context-label {
+        min-width: 64px;
+        max-width: clamp(78px, 10vw, 132px);
+    }
+
+    .studio-strum-pattern-pill {
+        max-width: 92px;
+        padding: 2.5px 6px;
+    }
+
+    .studio-strum-pattern-pill .strum-pattern-name,
+    .studio-strum-pattern-pill .strum-pattern-sep {
+        display: none;
+    }
+
+    .btn-studio-demo-part {
+        font-size: 9.5px;
+        padding: 2px 5px;
+    }
+
+    .studio-demo-part-switcher.is-four-parts .btn-studio-demo-part {
+        font-size: 9px;
+        padding: 1.5px 4.5px;
+    }
+
+    .btn-trainer-header,
+    .btn-tuner-header {
+        padding: 3px 6px;
+        font-size: 10px;
+    }
+
+    .btn-studio-chord-guide {
+        font-size: 9.5px;
+        padding: 2px 6px;
+    }
+
+    .btn-crumb-nav,
+    .btn-crumb-subtle {
+        font-size: 9.5px;
+        padding: 2px 5.5px;
+    }
+
+    .tuner-cents {
+        display: none;
+    }
+
+    .sens-slider {
+        width: 32px;
     }
 }

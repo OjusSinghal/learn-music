@@ -1,14 +1,14 @@
 # 🎹 Acoustic Piano Note Detection & Polyphonic Accuracy Research
 
 **Document Version**: 1.0  
-**Target Application**: Yousician Piano Learner (`/Users/ojus/official/piano-app`)  
+**Target Application**: Music Learner Piano Studio (`/Users/ojus/official/piano-app`)  
 **Status**: Research & In-App Sound Collection Trainer Active (`js/trainer/`)
 
 ---
 
 ## Executive Summary
 
-The Yousician Piano application currently implements an acoustic listener using the **YIN pitch tracking algorithm** in [pitch.js](file:///Users/ojus/official/piano-app/js/audio/pitch.js) coupled with short-time RMS energy onset detection. While YIN is an industry-standard algorithm for **monophonic** audio (such as singing, flute, or single-note guitar leads), it is mathematically constrained to detecting a **single dominant periodicity**. 
+The Music Learner Piano application currently implements an acoustic listener using the **YIN pitch tracking algorithm** in [pitch.js](file:///Users/ojus/official/piano-app/js/audio/pitch.js) coupled with short-time RMS energy onset detection. While YIN is an industry-standard algorithm for **monophonic** audio (such as singing, flute, or single-note guitar leads), it is mathematically constrained to detecting a **single dominant periodicity**. 
 
 When applied to an acoustic piano playing multiple notes simultaneously (chords, intervals, or two-handed staves), the superposition of complex harmonic series destroys the single periodic dip in the autocorrelation difference function. As a result, the current implementation exhibits:
 1. **Total failure on chords / polyphony**: Drops into unpitched mode, misses notes, or arbitrarily latches onto whichever harmonic happens to dominate the frame.
@@ -88,7 +88,7 @@ if (playedMidi === target.pitch) {
     this.currentWaitNote = this.notes.find(n => n.state === "pending") || null;
 }
 ```
-In the preloaded song `"Yousician Groove"` in [library.js](file:///Users/ojus/official/piano-app/js/songs/library.js#L23-L26), both $B_4$ (MIDI 71) and $B_2$ (MIDI 47) have `time: 0.0`. In Wait Mode, the engine only selects the first pending note ($B_4$). Even if a polyphonic detector detected both notes, the engine would only accept $B_4$, immediately freeze on $B_2$, and demand the user strike them sequentially rather than as a unified chord.
+In the preloaded song `"D-Major Groove"` in [library.js](file:///Users/ojus/official/piano-app/js/songs/library.js#L23-L26), both $B_4$ (MIDI 71) and $B_2$ (MIDI 47) have `time: 0.0`. In Wait Mode, the engine only selects the first pending note ($B_4$). Even if a polyphonic detector detected both notes, the engine would only accept $B_4$, immediately freeze on $B_2$, and demand the user strike them sequentially rather than as a unified chord.
 
 ---
 
@@ -152,10 +152,10 @@ Spotify's [Basic Pitch](https://github.com/spotify/basic-pitch) (Bittner et al.,
 * Model size: ~15MB (quantized ONNX model: < 5MB).
 * Inference time: 5–12ms per frame on modern Apple Silicon / WebGPU, easily running within a dedicated Web Worker without impacting the 60fps visualizer.
 
-### Approach 2: Score-Informed Harmonic Hypothesis Testing (The "Yousician/Simply Piano" Method)
+### Approach 2: Score-Informed Harmonic Hypothesis Testing (The Guided Play-Along Method)
 
 **How it Works**:  
-Commercial applications like Yousician and Simply Piano (JoyTunes) do not perform unconstrained blind audio-to-sheet transcription during interactive play-along. Instead, **the application already knows the exact ground-truth score at timestamp $t$**.
+Interactive music-learning platforms do not perform unconstrained blind audio-to-sheet transcription during interactive play-along. Instead, **the application already knows the exact ground-truth score at timestamp $t$**.
 
 Rather than asking the computationally hard question:
 > *"Out of all $2^{88}$ possible key combinations, which subset is sounding right now?"*
@@ -286,7 +286,7 @@ If you choose to record your piano, following this standardized format will prov
 | **3. Dynamic Variations** | Strike Middle $C_4$ (Key #25) and representative keys ($C_2, C_3, C_4, C_5, C_6$) at Soft ($p$), Medium ($mf$), and Loud ($f$) dynamic levels. | Calibrates the RMS onset attack derivative across dynamic ranges. |
 | **4. Two-Note Intervals (Dyads)** | Play common intervals around Middle C ($C_4$):<br>• Octave: $C_3 + C_4$<br>• Fifth: $C_4 + G_4$<br>• Major Third: $C_4 + E_4$ | Tests harmonic separation and verifies that octave partial collisions do not suppress root detection. |
 | **5. Standard Chords (Triads & 4-Note)** | Play clean block chords:<br>• $C$ Major ($C_4 - E_4 - G_4$)<br>• $G$ Major ($G_3 - B_3 - D_4$)<br>• $A$ Minor ($A_3 - C_4 - E_4$)<br>• $F$ Major ($F_3 - A_3 - C_4$) | Serves as the primary benchmark dataset for polyphonic chord transcription. |
-| **6. The Yousician Groove Motif** | Play the first 4 measures of the preloaded app song (Treble $B_4/D_5$ with Bass $B_2/G_2/D_3$). | Direct end-to-end regression test for the existing song library. |
+| **6. The D-Major Groove Motif** | Play the first 4 measures of the preloaded app song (Treble $B_4/D_5$ with Bass $B_2/G_2/D_3$). | Direct end-to-end regression test for the existing song library. |
 
 ---
 

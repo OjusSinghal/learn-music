@@ -170,6 +170,7 @@ export class StemTrackPlayer {
         this._vocalUrl = null;
         this._bandUrl = null;
         this._audioOffsetSec = 0.0;
+        this._clipEndSec = null;
         this._baseVocalGain = 0.90;
         this._baseBandGain = 0.80;
         this._decodePromise = null;
@@ -340,6 +341,8 @@ export class StemTrackPlayer {
             this.backingConfig = null;
             this._vocalUrl = null;
             this._bandUrl = null;
+            this._audioOffsetSec = 0.0;
+            this._clipEndSec = null;
             this.status = "idle";
             this.lastError = null;
             this._emitStateChange();
@@ -355,6 +358,13 @@ export class StemTrackPlayer {
         const nextAudioOffset = Number.isFinite(Number(backingConfig.audioOffsetSec))
             ? Number(backingConfig.audioOffsetSec)
             : 0.0;
+        const rawClipEnd = backingConfig.clipEndSec;
+        const parsedClipEnd = (rawClipEnd !== null && rawClipEnd !== undefined && rawClipEnd !== "")
+            ? Number(rawClipEnd)
+            : NaN;
+        const nextClipEndSec = (Number.isFinite(parsedClipEnd) && parsedClipEnd > 0)
+            ? parsedClipEnd
+            : null;
         const nextVocalGain = Number.isFinite(Number(backingConfig.vocalGain))
             ? Math.max(0, Math.min(1.5, Number(backingConfig.vocalGain)))
             : 0.90;
@@ -362,7 +372,7 @@ export class StemTrackPlayer {
             ? Math.max(0, Math.min(1.5, Number(backingConfig.bandGain)))
             : 0.80;
 
-        // Instant zero-latency reuse when switching parts of the exact same Demo song (Solo <-> Chords <-> Combined)!
+        // Instant zero-latency reuse when switching parts of the exact same song (Part 1 <-> Part 2 <-> Part 3)!
         const sameStems = (
             nextVocalUrl === this._vocalUrl &&
             nextBandUrl === this._bandUrl &&
@@ -371,6 +381,7 @@ export class StemTrackPlayer {
         if (sameStems && (this._hasAllExpectedBuffers() || (this._decodePromise && this._decodePromiseToken === this._loadToken))) {
             this.backingConfig = backingConfig;
             this._audioOffsetSec = nextAudioOffset;
+            this._clipEndSec = nextClipEndSec;
             this._baseVocalGain = nextVocalGain;
             this._baseBandGain = nextBandGain;
             this._applyVocalGain(0.02);
@@ -390,6 +401,7 @@ export class StemTrackPlayer {
         this._vocalUrl = nextVocalUrl;
         this._bandUrl = nextBandUrl;
         this._audioOffsetSec = nextAudioOffset;
+        this._clipEndSec = nextClipEndSec;
         this._baseVocalGain = nextVocalGain;
         this._baseBandGain = nextBandGain;
 
@@ -430,6 +442,8 @@ export class StemTrackPlayer {
         this.backingConfig = null;
         this._vocalUrl = null;
         this._bandUrl = null;
+        this._audioOffsetSec = 0.0;
+        this._clipEndSec = null;
         this.status = "idle";
         this.lastError = null;
         this._emitStateChange();
@@ -853,6 +867,20 @@ export class StemTrackPlayer {
         return Math.max(vDur, bDur);
     }
 
+    _getEffectiveEndSec(rawDur) {
+        const dur = Math.max(0, Number(rawDur) || 0);
+        if (this._clipEndSec === null) return dur;
+        return Math.min(dur, Math.max(this._audioOffsetSec, this._clipEndSec));
+    }
+
+    _scheduleClipFadeOut(envGain, stopAt, minStartAt) {
+        if (!envGain || !envGain.gain || !Number.isFinite(stopAt)) return;
+        const fadeStart = Math.max((Number.isFinite(minStartAt) ? minStartAt : 0) + 0.014, stopAt - 0.03);
+        if (stopAt <= fadeStart + 0.002) return;
+        this._setParam(envGain.gain, 1.0, fadeStart);
+        this._expRamp(envGain.gain, 0.0001, stopAt);
+    }
+
     /**
      * Real-time tick invoked from `BackingTrackEngine` at 60 FPS with `backingAudioTime`
      * (already shifted by `audioVisualOffsetSec * tempoMultiplier` for Bluetooth dual-clock sync).
@@ -878,10 +906,10 @@ export class StemTrackPlayer {
         this._pruneFinishedSources();
 
         const safeMult = Math.max(0.5, Math.min(1.5, tempoMultiplier || 1.0));
-        const maxDur = this.getMaxStemDurationSec();
+        const effectiveEndSec = this._getEffectiveEndSec(this.getMaxStemDurationSec());
 
-        // Past end of audio stems -> cleanly done
-        if (backingAudioTime + this._audioOffsetSec >= maxDur - 0.02) {
+        // Past end of active audio slice (`clipEndSec` or full stem duration) -> cleanly done
+        if (backingAudioTime + this._audioOffsetSec >= effectiveEndSec - 0.02) {
             if (this._isActive || this._activeSources.size > 0) {
                 this.stopAll();
             }
@@ -967,6 +995,14 @@ export class StemTrackPlayer {
                 let updatedAll = true;
                 for (const rec of this._activeSources) {
                     try {
+                        const effectiveEnd = Number.isFinite(rec.effectiveEndSec)
+                            ? rec.effectiveEndSec
+                            : this._getEffectiveEndSec(rec.bufferDur);
+                        const curBufOff = Math.max(0, curSongTime + this._audioOffsetSec);
+                        if (curBufOff >= effectiveEnd - 0.01) {
+                            updatedAll = false;
+                            break;
+                        }
                         rec.stretchNode.schedule({
                             outputTime: nowAudio,
                             output: nowAudio,
@@ -974,10 +1010,28 @@ export class StemTrackPlayer {
                             rate: newTempo,
                             semitones: 0
                         });
-                        // Recompute stopAtAudioTime for the new playback rate so slowing down never prunes early!
-                        if (Number.isFinite(rec.bufferDur)) {
-                            const curBufOff = Math.max(0, curSongTime + this._audioOffsetSec);
-                            rec.stopAtAudioTime = nowAudio + Math.max(0.05, (rec.bufferDur - curBufOff) / newTempo);
+                        // Recompute stopAtAudioTime for the new playback rate so slowing down never prunes early
+                        // and clipped sections re-queue their exact `{ active: false }` boundary + 30ms fade-out!
+                        const remAudioDur = Math.max(0.05, (effectiveEnd - curBufOff) / newTempo);
+                        const newStopAt = nowAudio + remAudioDur;
+                        rec.stopAtAudioTime = newStopAt;
+                        if (rec.isClipped) {
+                            rec.stretchNode.schedule({
+                                outputTime: newStopAt,
+                                output: newStopAt,
+                                active: false
+                            });
+                            if (rec.envGain && rec.envGain.gain) {
+                                this._cancelParam(rec.envGain.gain, nowAudio);
+                                const curGain = typeof rec.envGain.gain.value === "number"
+                                    ? Math.max(0.0001, Math.min(1.0, rec.envGain.gain.value))
+                                    : 1.0;
+                                this._setParam(rec.envGain.gain, curGain, nowAudio);
+                                if (curGain < 0.99) {
+                                    this._linRamp(rec.envGain.gain, 1.0, nowAudio + 0.01);
+                                }
+                                this._scheduleClipFadeOut(rec.envGain, newStopAt, nowAudio);
+                            }
                         }
                     } catch (_) {
                         updatedAll = false;
@@ -1043,8 +1097,16 @@ export class StemTrackPlayer {
     _startNativeBypassForStem(kind, buffer, dest, startAudioAt, bufferOffsetSec, fallbackRate = 1.0, playGen = this._playGeneration) {
         if (!this.ctx || !buffer || !dest) return false;
         const dur = buffer.duration || 0;
-        if (bufferOffsetSec >= dur - 0.01) return false;
+        const effectiveEnd = this._getEffectiveEndSec(dur);
+        if (bufferOffsetSec >= effectiveEnd - 0.01) return false;
         if (typeof this.ctx.createBufferSource !== "function") return false;
+
+        const isClipped = this._clipEndSec !== null && effectiveEnd < dur - 0.05;
+        const safeRate = Math.max(0.25, fallbackRate);
+        const sliceRawDur = Math.max(0.02, effectiveEnd - bufferOffsetSec);
+        const audioSliceDur = sliceRawDur / safeRate;
+        const remAudioDur = Math.max(0.05, audioSliceDur);
+        const stopAt = startAudioAt + remAudioDur;
 
         const src = this.ctx.createBufferSource();
         src.buffer = buffer;
@@ -1052,19 +1114,23 @@ export class StemTrackPlayer {
             this._setParam(src.playbackRate, fallbackRate, startAudioAt);
         }
 
-        // Dedicated envelope GainNode with 12ms click-free fade-in
+        // Dedicated envelope GainNode with 12ms click-free fade-in (+ 30ms fade-out when section-clipped)
         const envGain = this.ctx.createGain();
         this._setParam(envGain.gain, 0.0001, startAudioAt);
         this._linRamp(envGain.gain, 1.0, startAudioAt + 0.012);
+        if (isClipped) {
+            this._scheduleClipFadeOut(envGain, stopAt, startAudioAt);
+        }
 
         src.connect(envGain);
         envGain.connect(dest);
 
-        const remAudioDur = Math.max(0.05, (dur - bufferOffsetSec) / Math.max(0.25, fallbackRate));
-        const stopAt = startAudioAt + remAudioDur;
-
         try {
-            src.start(startAudioAt, bufferOffsetSec);
+            if (isClipped) {
+                src.start(startAudioAt, bufferOffsetSec, audioSliceDur);
+            } else {
+                src.start(startAudioAt, bufferOffsetSec);
+            }
         } catch (_) {
             try { envGain.disconnect(); } catch (__) {}
             return false;
@@ -1078,6 +1144,8 @@ export class StemTrackPlayer {
             stretchNode: null,
             stopAtAudioTime: stopAt,
             bufferDur: dur,
+            effectiveEndSec: effectiveEnd,
+            isClipped,
             started: true,
             cancelled: false,
             playGeneration: playGen
@@ -1098,14 +1166,16 @@ export class StemTrackPlayer {
             const { kind, buffer, dest } = stems[i];
             if (!buffer || !dest) continue;
             const dur = buffer.duration || 0;
-            if (bufferOffsetSec >= dur - 0.01) continue;
+            const effectiveEnd = this._getEffectiveEndSec(dur);
+            if (bufferOffsetSec >= effectiveEnd - 0.01) continue;
 
+            const isClipped = this._clipEndSec !== null && effectiveEnd < dur - 0.05;
             const envGain = this.ctx.createGain();
             this._setParam(envGain.gain, 0.0001, startAudioAt);
             this._linRamp(envGain.gain, 1.0, startAudioAt + 0.012);
             envGain.connect(dest);
 
-            const remAudioDur = Math.max(0.05, (dur - bufferOffsetSec) / tempoMultiplier);
+            const remAudioDur = Math.max(0.05, (effectiveEnd - bufferOffsetSec) / tempoMultiplier);
             const rec = {
                 kind,
                 dest,
@@ -1116,6 +1186,8 @@ export class StemTrackPlayer {
                 stretchNode: null,
                 stopAtAudioTime: startAudioAt + remAudioDur,
                 bufferDur: dur,
+                effectiveEndSec: effectiveEnd,
+                isClipped,
                 started: false,
                 cancelled: false,
                 playGeneration: playGen
@@ -1312,11 +1384,24 @@ export class StemTrackPlayer {
         // any async worklet initialization delay.
         const scheduleAt = Math.max(now, startAudioAt);
         const actualOffset = Math.max(0, bufferOffsetSec + Math.max(0, scheduleAt - startAudioAt) * tempoMultiplier);
+        const dur = buffer.duration || 0;
+        const effectiveEnd = this._getEffectiveEndSec(dur);
+        if (actualOffset >= effectiveEnd - 0.01) {
+            rec.cancelled = true;
+            this._activeSources.delete(rec);
+            try { if (rec.envGain) rec.envGain.disconnect(); } catch (_) {}
+            return;
+        }
+        const isClipped = this._clipEndSec !== null && effectiveEnd < dur - 0.05;
+        const stopAt = scheduleAt + Math.max(0.05, (effectiveEnd - actualOffset) / tempoMultiplier);
 
         if (now > startAudioAt + 0.005 && rec.envGain && rec.envGain.gain) {
             this._cancelParam(rec.envGain.gain, now);
             this._setParam(rec.envGain.gain, 0.0001, now);
             this._linRamp(rec.envGain.gain, 1.0, now + 0.012);
+        }
+        if (isClipped) {
+            this._scheduleClipFadeOut(rec.envGain, stopAt, scheduleAt);
         }
 
         if (typeof stretch.schedule === "function") {
@@ -1328,12 +1413,24 @@ export class StemTrackPlayer {
                 rate: tempoMultiplier,
                 semitones: 0
             });
+            if (isClipped) {
+                stretch.schedule({
+                    outputTime: stopAt,
+                    output: stopAt,
+                    active: false
+                });
+            }
         } else if (typeof stretch.start === "function") {
             stretch.start(scheduleAt, actualOffset, undefined, tempoMultiplier, 0);
+            if (isClipped && typeof stretch.stop === "function") {
+                stretch.stop(stopAt);
+            }
         }
 
         rec.started = true;
-        rec.stopAtAudioTime = scheduleAt + Math.max(0.05, ((buffer.duration || 0) - actualOffset) / tempoMultiplier);
+        rec.effectiveEndSec = effectiveEnd;
+        rec.isClipped = isClipped;
+        rec.stopAtAudioTime = stopAt;
 
         if (scheduleAt > startAudioAt + 0.004 && playGen === this._playGeneration) {
             this._anchorAudioTime = scheduleAt;
@@ -1407,6 +1504,8 @@ export class StemTrackPlayer {
             bandReady: Boolean(this._bandBuffer),
             vocalDurationSec: this._vocalBuffer ? (this._vocalBuffer.duration || 0) : 0,
             bandDurationSec: this._bandBuffer ? (this._bandBuffer.duration || 0) : 0,
+            audioOffsetSec: this._audioOffsetSec,
+            clipEndSec: this._clipEndSec,
             vocalUserEnabled: this._vocalUserEnabled,
             vocalWaitDuck: this._vocalWaitDuck,
             vocalSpeakerSafeDuck: this._vocalSpeakerSafeDuck,

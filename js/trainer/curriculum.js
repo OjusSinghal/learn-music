@@ -64,7 +64,7 @@ export const DATASET_STEPS = [
         instruction: "Strike G2 (the 5th white key from the left, in the C2–B2 octave) firmly and let it ring.",
         targetNotes: [{ midi: 43, key61: 8, whiteKey: 5, name: "G2", freq: 98.00, clef: "bass" }],
         recordDurationSec: 2.2,
-        tip: "Primary bass root used in Yousician Groove and Canon in D.",
+        tip: "Primary bass root used in D-Major Groove and Canon in D.",
         quickEssential: false
     },
     {
@@ -76,7 +76,7 @@ export const DATASET_STEPS = [
         instruction: "Strike B2 (the 7th white key from the left, immediately left of the 2nd C) firmly and let it ring.",
         targetNotes: [{ midi: 47, key61: 12, whiteKey: 7, name: "B2", freq: 123.47, clef: "bass" }],
         recordDurationSec: 2.2,
-        tip: "Opening bass note for Yousician Groove measure 1. (Octave changes from 2 to 3 on the next key, C3).",
+        tip: "Opening bass note for D-Major Groove measure 1. (Octave changes from 2 to 3 on the next key, C3).",
         quickEssential: false
     },
     {
@@ -204,7 +204,7 @@ export const DATASET_STEPS = [
         instruction: "Strike B4 (six white keys right of Middle C4; 21st white key from left) firmly and hold.",
         targetNotes: [{ midi: 71, key61: 36, whiteKey: 21, name: "B4", freq: 493.88, clef: "treble" }],
         recordDurationSec: 2.2,
-        tip: "Opening treble note for Yousician Groove measure 1.",
+        tip: "Opening treble note for D-Major Groove measure 1.",
         quickEssential: false
     },
     {
@@ -228,7 +228,7 @@ export const DATASET_STEPS = [
         instruction: "Strike D5 (one white key right of C5; 23rd white key from left) firmly and hold.",
         targetNotes: [{ midi: 74, key61: 39, whiteKey: 23, name: "D5", freq: 587.33, clef: "treble" }],
         recordDurationSec: 2.0,
-        tip: "High melodic note in Yousician Groove measure 1.",
+        tip: "High melodic note in D-Major Groove measure 1.",
         quickEssential: false
     },
     {
@@ -357,7 +357,7 @@ export const DATASET_STEPS = [
             { midi: 62, key61: 27, whiteKey: 16, name: "D4", freq: 293.66, clef: "treble" }
         ],
         recordDurationSec: 2.5,
-        tip: "Harmonic foundation for Measure 1 of Yousician Groove (G3 and B3 are just below C4; D4 is just above C4).",
+        tip: "Harmonic foundation for Measure 1 of D-Major Groove (G3 and B3 are just below C4; D4 is just above C4).",
         quickEssential: false
     },
     {
@@ -379,10 +379,10 @@ export const DATASET_STEPS = [
 
     // ⚡ Category: Real-World Play-Along Phrase
     {
-        id: "step_28_playalong_yousician",
+        id: "step_28_playalong_groove",
         category: "playalong",
         categoryLabel: "Play-Along Motif",
-        title: "Yousician Groove Measure 1",
+        title: "D-Major Groove Measure 1",
         subtitle: "Key #12 (B2 • White #7, Left Hand) + Key #36 (B4 • White #21, Right Hand)",
         instruction: "Strike B2 (Key #12 / White #7) with your left hand and B4 (Key #36 / White #21) with your right hand together.",
         targetNotes: [

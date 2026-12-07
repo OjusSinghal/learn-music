@@ -355,7 +355,7 @@ Both Python (`scripts/calibrate_guitar.py`, pure stdlib — zero `numpy`/`scipy`
 
 ### 4.1 Four-Stage Sub-Cent Monophonic Tuner DSP (`GuitarTunerEngine`)
 
-Mirrors `UkuleleTunerEngine`'s exact public API (`detect`, `setPreset`, `setA4Hz`, `setMode`, `setSensitivity`, `setSampleRate`, `reset`, `resetTracking`, `resetTunedStrings`, `getPresetStringsWithFreqs`, `tunerMidiToFreq`, `tunerFreqToMidi`, `tunerCentsBetween`, `formatChromaticNote`), persisted at `localStorage["yousician_guitar_tuner_settings_v1"]`, with **critical low-bass adaptations** for steel-string guitar:
+Mirrors `UkuleleTunerEngine`'s exact public API (`detect`, `setPreset`, `setA4Hz`, `setMode`, `setSensitivity`, `setSampleRate`, `reset`, `resetTracking`, `resetTunedStrings`, `getPresetStringsWithFreqs`, `tunerMidiToFreq`, `tunerFreqToMidi`, `tunerCentsBetween`, `formatChromaticNote`), persisted at `localStorage["music_learner_guitar_tuner_settings_v1"]`, with **critical low-bass adaptations** for steel-string guitar:
 
 | Parameter | Ukulele Tuner (`js/ukulele/tuner_dsp.js`) | Guitar Tuner (`js/guitar/tuner_dsp.js`) | Physical Reason |
 | :--- | :--- | :--- | :--- |

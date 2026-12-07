@@ -890,11 +890,11 @@
       "detectedKey61": 5
     },
     {
-      "id": "step_28_playalong_yousician",
+      "id": "step_28_playalong_groove",
       "stepIndex": 27,
       "category": "playalong",
       "categoryLabel": "Play-Along Motif",
-      "title": "Yousician Groove Measure 1",
+      "title": "D-Major Groove Measure 1",
       "targetNotes": [
         {
           "midi": 47,
@@ -916,12 +916,12 @@
       "sampleRate": 48000,
       "rms": 0.047,
       "dominantFreq": 123.5,
-      "filename": "step_28_playalong_yousician.wav",
+      "filename": "step_28_playalong_groove.wav",
       "timestamp": "2026-11-11T13:41:11.580Z",
       "savedAt": "2026-11-11T13:41:11.580Z",
       "file_size_bytes": 286764,
       "saved_at": "2026-11-11T13:41:11Z",
-      "audio_url": "/audio_dataset/samples/step_28_playalong_yousician.wav",
+      "audio_url": "/audio_dataset/samples/step_28_playalong_groove.wav",
       "detectedMidi": 47,
       "detectedNote": "B2",
       "detectedKey61": 12

@@ -23,7 +23,7 @@ import {
     tunerMidiToFreq
 } from "./tuner_dsp.js";
 
-const TUNER_SETTINGS_STORAGE_KEY = "yousician_ukulele_tuner_settings_v1";
+const TUNER_SETTINGS_STORAGE_KEY = "music_learner_ukulele_tuner_settings_v1";
 
 // Calm Studio Obsidian & Acoustic Ivory status palette (zero harsh red hexes)
 const STATUS_COLORS = {

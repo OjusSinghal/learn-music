@@ -1,5 +1,5 @@
 /**
- * Yousician Style Interactive 61-Key Piano Keyboard (C2 to C7)
+ * Music Learner Interactive 61-Key Piano Keyboard (C2 to C7)
  * Renders all 61 keys (5 full octaves: MIDI 36 to MIDI 96, 36 white keys + 25 black keys)
  * with octave markers, Middle C indicator, and Finger Color Scheme highlights:
  *   Thumb (T / 1)  = Green  (#48A870)

@@ -1,7 +1,7 @@
 /**
  * Client-Side Binary MIDI (.mid / .midi) Parser
  * Reads Standard MIDI Files (SMF 0 and 1) directly in the browser via ArrayBuffer.
- * Converts MIDI tracks into Yousician-compatible note events with Bimanual Hand Splitting
+ * Converts MIDI tracks into Music Learner note events with Bimanual Hand Splitting
  * and Ergonomic Finger Color Coding.
  */
 

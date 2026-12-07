@@ -96,4 +96,4 @@ Following rigorous evaluation best practices:
 | `step_25_chord_c_maj` | `C4, E4, G4` | `C2` | `C4, E4, G4` | ✅ `C4, E4, G4` | ✅ `C4, E4, G4` |
 | `step_26_chord_g_maj` | `G3, B3, D4` | `G2` | `G3, B3, D4` | ✅ `G3, B3, D4` | ✅ `G3, B3, D4` |
 | `step_27_chord_a_min` | `A3, C4, E4` | `C2` | `A3, C4, E4` | ✅ `A3, C4, E4` | ✅ `A3, C4, E4` |
-| `step_28_playalong_yousician` | `B2, B4` | `B2` | `B2, B3` | ✅ `B2, B4` | ✅ `B2, B4` |
+| `step_28_playalong_groove` | `B2, B4` | `B2` | `B2, B3` | ✅ `B2, B4` | ✅ `B2, B4` |

@@ -2,21 +2,18 @@
  * Instrument-Scoped Dataset Storage & Synchronization Manager
  * ===========================================================
  * Manages acoustic sample metadata, local caching (localStorage), and server syncing:
- * - `"piano"`   -> key `"yousician_piano_dataset_manifest_v1"` (with legacy read fallback
- *                  `"yousician_dataset_manifest_v1"`), routes `/api/dataset/*`,
+ * - `"piano"`   -> key `"music_learner_piano_dataset_manifest_v1"`, routes `/api/dataset/*`,
  *                  audio URL `/audio_dataset/samples/<file>`
- * - `"ukulele"` -> key `"yousician_ukulele_dataset_manifest_v1"`, routes `/api/dataset/ukulele/*`,
+ * - `"ukulele"` -> key `"music_learner_ukulele_dataset_manifest_v1"`, routes `/api/dataset/ukulele/*`,
  *                  audio URL `/audio_dataset/ukulele/samples/<file>`
- * - `"guitar"`  -> key `"yousician_guitar_dataset_manifest_v1"`, routes `/api/dataset/guitar/*`,
+ * - `"guitar"`  -> key `"music_learner_guitar_dataset_manifest_v1"`, routes `/api/dataset/guitar/*`,
  *                  audio URL `/audio_dataset/guitar/samples/<file>`
- * - `"vocal"`   -> key `"yousician_vocal_dataset_v1"`, routes `/api/dataset/vocal/*`,
+ * - `"vocal"`   -> key `"music_learner_vocal_dataset_v1"`, routes `/api/dataset/vocal/*`,
  *                  audio URL `/audio_dataset/vocal/samples/<file>`
  *
  * Preserves full backward compatibility with legacy static `DatasetStorage.*` calls.
  * Headless-safe for macOS JavaScriptCore (`jsc -m`).
  */
-
-const LEGACY_PIANO_STORAGE_KEY = "yousician_dataset_manifest_v1";
 
 function _hasLocalStorage() {
     try {
@@ -27,11 +24,11 @@ function _hasLocalStorage() {
 }
 
 export class DatasetStorage {
-    static STORAGE_KEY = "yousician_piano_dataset_manifest_v1";
+    static STORAGE_KEY = "music_learner_piano_dataset_manifest_v1";
 
     constructor(instrument = "piano") {
         this.instrument = "piano";
-        this.storageKey = "yousician_piano_dataset_manifest_v1";
+        this.storageKey = "music_learner_piano_dataset_manifest_v1";
         this.apiBase = "/api/dataset";
         this.samplesUrlPrefix = "/audio_dataset/samples";
         this.zipFilename = "piano_acoustic_dataset.zip";
@@ -46,22 +43,22 @@ export class DatasetStorage {
                 : (instrument === "vocal" ? "vocal" : "piano"));
         this.instrument = mode;
         if (mode === "ukulele") {
-            this.storageKey = "yousician_ukulele_dataset_manifest_v1";
+            this.storageKey = "music_learner_ukulele_dataset_manifest_v1";
             this.apiBase = "/api/dataset/ukulele";
             this.samplesUrlPrefix = "/audio_dataset/ukulele/samples";
             this.zipFilename = "ukulele_acoustic_dataset.zip";
         } else if (mode === "guitar") {
-            this.storageKey = "yousician_guitar_dataset_manifest_v1";
+            this.storageKey = "music_learner_guitar_dataset_manifest_v1";
             this.apiBase = "/api/dataset/guitar";
             this.samplesUrlPrefix = "/audio_dataset/guitar/samples";
             this.zipFilename = "guitar_acoustic_dataset.zip";
         } else if (mode === "vocal") {
-            this.storageKey = "yousician_vocal_dataset_v1";
+            this.storageKey = "music_learner_vocal_dataset_v1";
             this.apiBase = "/api/dataset/vocal";
             this.samplesUrlPrefix = "/audio_dataset/vocal/samples";
             this.zipFilename = "vocal_acoustic_dataset.zip";
         } else {
-            this.storageKey = "yousician_piano_dataset_manifest_v1";
+            this.storageKey = "music_learner_piano_dataset_manifest_v1";
             this.apiBase = "/api/dataset";
             this.samplesUrlPrefix = "/audio_dataset/samples";
             this.zipFilename = "piano_acoustic_dataset.zip";
@@ -112,10 +109,7 @@ export class DatasetStorage {
             return { samples: {}, updatedAt: null };
         }
         try {
-            let raw = localStorage.getItem(this.storageKey);
-            if (!raw && this.instrument === "piano") {
-                raw = localStorage.getItem(LEGACY_PIANO_STORAGE_KEY);
-            }
+            const raw = localStorage.getItem(this.storageKey);
             if (raw) {
                 const parsed = JSON.parse(raw);
                 if (parsed && typeof parsed === "object" && parsed.samples) {
@@ -131,9 +125,6 @@ export class DatasetStorage {
         try {
             const payload = JSON.stringify(manifest);
             localStorage.setItem(this.storageKey, payload);
-            if (this.instrument === "piano") {
-                localStorage.setItem(LEGACY_PIANO_STORAGE_KEY, payload);
-            }
         } catch (e) {}
     }
 
@@ -205,9 +196,6 @@ export class DatasetStorage {
         if (_hasLocalStorage()) {
             try {
                 localStorage.removeItem(this.storageKey);
-                if (this.instrument === "piano") {
-                    localStorage.removeItem(LEGACY_PIANO_STORAGE_KEY);
-                }
             } catch (e) {}
         }
 

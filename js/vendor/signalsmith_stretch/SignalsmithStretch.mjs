@@ -85,7 +85,9 @@ function registerWorkletProcessor(Module, audioNodeKey) {
 					return result;
 				},
 				schedule: (objIn, adjustPrevious) => {
-					let outputTime = ('outputTime' in objIn) ? objIn.outputTime : currentTime;
+					let outputTime = ('outputTime' in objIn)
+						? objIn.outputTime
+						: (('output' in objIn) ? objIn.output : currentTime);
 
 					let latestSegment = this.timeMap[this.timeMap.length - 1];
 					while (this.timeMap.length && this.timeMap[this.timeMap.length - 1].output >= outputTime) {
@@ -98,6 +100,7 @@ function registerWorkletProcessor(Module, audioNodeKey) {
 						output: outputTime,
 					});
 					Object.assign(obj, objIn);
+					obj.output = outputTime;
 					if (obj.input === null) {
 						let rate = (latestSegment.active ? latestSegment.rate : 0);
 						obj.input = latestSegment.input + (obj.output - latestSegment.output)*rate;
@@ -114,13 +117,14 @@ function registerWorkletProcessor(Module, audioNodeKey) {
 						previous.rate = (obj.input - previous.input)/(obj.output - previous.output);
 					}
 	
+					let nowOut = currentTime + (this.outputLatencySeconds || 0);
 					let currentMapSegment = this.timeMap[0];
-					while (this.timeMap.length > 1 && this.timeMap[1].output <= outputTime) {
+					while (this.timeMap.length > 1 && this.timeMap[1].output <= nowOut) {
 						this.timeMap.shift();
 						currentMapSegment = this.timeMap[0];
 					}
 					let rate = (currentMapSegment.active ? currentMapSegment.rate : 0);
-					let inputTime = currentMapSegment.input + (outputTime - currentMapSegment.output)*rate;
+					let inputTime = currentMapSegment.input + (nowOut - currentMapSegment.output)*rate;
 					this.timeIntervalCounter = this.timeIntervalSamples;
 					this.port.postMessage(['time', inputTime]);
 					

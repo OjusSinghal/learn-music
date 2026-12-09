@@ -115,6 +115,18 @@ function sanitizeSessionMetrics(raw) {
     return out;
 }
 
+function sanitizeRound(raw) {
+    if (raw === null || raw === undefined || raw === "" || typeof raw === "boolean") return 1;
+    const n = Math.floor(Number(raw));
+    return Number.isFinite(n) && n >= 1 ? n : 1;
+}
+
+function sanitizeClearedAt(raw) {
+    if (typeof raw !== "string") return null;
+    const cleaned = raw.trim().slice(0, 64);
+    return cleaned || null;
+}
+
 function normalizeEntry(raw) {
     if (!raw || typeof raw !== "object") return null;
     const instrument = VALID_INSTRUMENTS.has(raw.instrument) ? raw.instrument : "piano";
@@ -128,8 +140,9 @@ function normalizeEntry(raw) {
     const ts = typeof raw.timestamp === "string" && raw.timestamp.trim()
         ? raw.timestamp.trim()
         : new Date().toISOString();
+    const roundNum = (raw.round !== undefined && raw.round !== null) ? sanitizeRound(raw.round) : null;
 
-    return {
+    const entry = {
         id: (typeof raw.id === "string" && raw.id.trim()) ? raw.id.trim().slice(0, 80) : generateFeedbackId(),
         timestamp: ts,
         instrument,
@@ -148,6 +161,10 @@ function normalizeEntry(raw) {
         sessionMetrics: sanitizeSessionMetrics(raw.sessionMetrics),
         pendingSync: Boolean(raw.pendingSync)
     };
+    if (roundNum !== null) {
+        entry.round = roundNum;
+    }
+    return entry;
 }
 
 function sortEntriesNewestFirst(entries) {
@@ -249,21 +266,34 @@ export class SessionFeedbackManager {
             : (typeof fetch === "function" ? fetch.bind(globalThis) : null);
         this.onChange = typeof options.onChange === "function" ? options.onChange : null;
 
-        this._entries = this._readLocalEntries();
+        const initialState = this._readLocalState();
+        this._round = initialState.round;
+        this._clearedAt = initialState.clearedAt;
+        this._entries = initialState.entries;
     }
 
-    _readLocalEntries() {
+    _readLocalState() {
         try {
             const raw = this.storage.getItem(this.storageKey);
-            if (!raw) return [];
+            if (!raw) return { round: 1, clearedAt: null, entries: [] };
             const parsed = JSON.parse(raw);
             const list = Array.isArray(parsed)
                 ? parsed
                 : (Array.isArray(parsed?.entries) ? parsed.entries : []);
-            return sortEntriesNewestFirst(list.map(normalizeEntry).filter(Boolean));
+            const round = Array.isArray(parsed) ? 1 : sanitizeRound(parsed?.round);
+            const clearedAt = Array.isArray(parsed) ? null : sanitizeClearedAt(parsed?.clearedAt);
+            return {
+                round,
+                clearedAt,
+                entries: sortEntriesNewestFirst(list.map(normalizeEntry).filter(Boolean))
+            };
         } catch (_err) {
-            return [];
+            return { round: 1, clearedAt: null, entries: [] };
         }
+    }
+
+    _readLocalEntries() {
+        return this._readLocalState().entries;
     }
 
     _writeLocalEntries(entries) {
@@ -271,12 +301,22 @@ export class SessionFeedbackManager {
         try {
             this.storage.setItem(this.storageKey, JSON.stringify({
                 version: 1,
+                round: this._round,
+                clearedAt: this._clearedAt,
                 updatedAt: new Date().toISOString(),
                 entries: this._entries
             }));
         } catch (_err) {
             // Safe ignore if storage quota exceeded
         }
+    }
+
+    getRound() {
+        return this._round;
+    }
+
+    getClearedAt() {
+        return this._clearedAt;
     }
 
     _upsertLocal(entry) {
@@ -354,6 +394,7 @@ export class SessionFeedbackManager {
             comment,
             tags: sanitizeTags(payload.tags),
             timestamp: payload.timestamp || new Date().toISOString(),
+            round: this._round,
             pendingSync: true
         });
 
@@ -393,9 +434,16 @@ export class SessionFeedbackManager {
                     const data = await resp.json();
                     if (data && data.ok && data.entry) {
                         savedRemote = true;
+                        if (data.round !== undefined && data.round !== null) {
+                            this._round = sanitizeRound(data.round);
+                        }
+                        if ("clearedAt" in data) {
+                            this._clearedAt = sanitizeClearedAt(data.clearedAt);
+                        }
                         finalEntry = this._upsertLocal({
                             ...entry,
                             ...data.entry,
+                            round: this._round,
                             pendingSync: false
                         }) || entry;
                         if (typeof data.totalCount === "number") {
@@ -440,6 +488,8 @@ export class SessionFeedbackManager {
 
         let fromServer = false;
         let serverEntries = null;
+        let serverRound = null;
+        let serverClearedAt = undefined;
 
         if (this.fetchImpl) {
             try {
@@ -451,8 +501,15 @@ export class SessionFeedbackManager {
                     const data = await resp.json();
                     if (data && data.ok && Array.isArray(data.entries)) {
                         fromServer = true;
+                        if (data.round !== undefined && data.round !== null) {
+                            serverRound = sanitizeRound(data.round);
+                        }
+                        if ("clearedAt" in data) {
+                            serverClearedAt = sanitizeClearedAt(data.clearedAt);
+                        }
+                        const effectiveRound = serverRound ?? this._round;
                         serverEntries = data.entries
-                            .map((e) => normalizeEntry({ ...e, pendingSync: false }))
+                            .map((e) => normalizeEntry({ ...e, round: effectiveRound, pendingSync: false }))
                             .filter(Boolean);
                     }
                 }
@@ -463,21 +520,39 @@ export class SessionFeedbackManager {
 
         if (fromServer && Array.isArray(serverEntries)) {
             if (isUnfiltered) {
+                const prevRound = this._round;
+                const nextRound = serverRound !== null ? serverRound : prevRound;
+                const nextClearedAt = serverClearedAt !== undefined ? serverClearedAt : this._clearedAt;
+                const clearedAtMs = nextClearedAt ? Date.parse(nextClearedAt) : NaN;
+                const hasClearedBoundary = Number.isFinite(clearedAtMs);
+
                 const byId = new Map();
-                // Keep unsynced local entries, then let authoritative server entries win
+                // Keep only genuinely post-clear / current-round unsynced local entries;
+                // purge all stale entries from prior rounds (even pendingSync) so cleared rounds never resurrect!
                 for (const loc of this._entries) {
-                    if (loc && loc.pendingSync) {
-                        byId.set(loc.id, loc);
+                    if (!loc || !loc.pendingSync) continue;
+                    const locRound = loc.round !== undefined && loc.round !== null
+                        ? sanitizeRound(loc.round)
+                        : prevRound;
+                    if (nextRound > locRound) continue;
+                    if (hasClearedBoundary) {
+                        const locTs = Date.parse(loc.timestamp || "");
+                        if (!Number.isFinite(locTs) || locTs <= clearedAtMs) continue;
                     }
+                    byId.set(loc.id, loc);
                 }
                 for (const srv of serverEntries) {
                     byId.set(srv.id, srv);
                 }
+                this._round = nextRound;
+                this._clearedAt = nextClearedAt;
                 this._writeLocalEntries(Array.from(byId.values()));
                 this._notifyChange();
                 return {
                     ok: true,
                     fromServer: true,
+                    round: this._round,
+                    clearedAt: this._clearedAt,
                     entries: [...this._entries],
                     count: this._entries.length,
                     totalCount: this._entries.length,
@@ -516,13 +591,32 @@ export class SessionFeedbackManager {
         };
     }
 
-    clearLocalCache() {
+    clearLocalCache(options = {}) {
         this._entries = [];
+        if (options && options.round !== undefined && options.round !== null) {
+            this._round = sanitizeRound(options.round);
+        }
+        if (options && "clearedAt" in options) {
+            this._clearedAt = sanitizeClearedAt(options.clearedAt);
+        }
         try {
-            if (typeof this.storage.removeItem === "function") {
+            if (options && (options.round !== undefined || "clearedAt" in options)) {
+                this.storage.setItem(this.storageKey, JSON.stringify({
+                    version: 1,
+                    round: this._round,
+                    clearedAt: this._clearedAt,
+                    updatedAt: new Date().toISOString(),
+                    entries: []
+                }));
+            } else if (typeof this.storage.removeItem === "function") {
                 this.storage.removeItem(this.storageKey);
             } else {
-                this.storage.setItem(this.storageKey, JSON.stringify({ version: 1, entries: [] }));
+                this.storage.setItem(this.storageKey, JSON.stringify({
+                    version: 1,
+                    round: this._round,
+                    clearedAt: this._clearedAt,
+                    entries: []
+                }));
             }
         } catch (_err) {}
         this._notifyChange();

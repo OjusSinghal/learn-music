@@ -15,6 +15,8 @@
  * `getFingerStyleForMidi`). Zero harsh red hexes anywhere.
  */
 
+import { getChordColorStyle } from "../curriculum/chord_theory.js";
+
 export const UKULELE_STRINGS = [
     { index: 0, name: "A", octave: 4, fullName: "A4", openMidi: 69 },
     { index: 1, name: "E", octave: 4, fullName: "E4", openMidi: 64 },
@@ -945,11 +947,22 @@ export class UkuleleFretboard {
         if (!this.chordBadgeEl) return;
         const clean = chordSymbol ? String(chordSymbol).trim() : "";
         if (clean) {
+            const cStyle = getChordColorStyle(clean);
             this.chordBadgeEl.textContent = clean;
             if (this.chordBadgeEl.classList) this.chordBadgeEl.classList.add("has-chord");
+            if (this.chordBadgeEl.style) {
+                this.chordBadgeEl.style.background = cStyle.badgeBg;
+                this.chordBadgeEl.style.borderColor = cStyle.badgeBorder;
+                this.chordBadgeEl.style.color = cStyle.badgeText;
+            }
         } else {
             this.chordBadgeEl.textContent = "G·C·E·A";
             if (this.chordBadgeEl.classList) this.chordBadgeEl.classList.remove("has-chord");
+            if (this.chordBadgeEl.style) {
+                this.chordBadgeEl.style.background = "";
+                this.chordBadgeEl.style.borderColor = "";
+                this.chordBadgeEl.style.color = "";
+            }
         }
     }
 

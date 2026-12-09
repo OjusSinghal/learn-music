@@ -332,7 +332,18 @@ export class GameEngine {
         this._vocalMutedBySpeakerSafe = false;
         this._normalizedLyrics = [];
         this._lastLyricKey = null;
-        this._activeLyricState = { activeIndex: -1, current: null, next: null, hasLyrics: false };
+        this._activeLyricState = {
+            activeIndex: -1,
+            displayIndex: -1,
+            current: null,
+            displayLine: null,
+            next: null,
+            hasLyrics: false,
+            phase: "hidden",
+            isSinging: false,
+            progress: 0,
+            songTime: 0
+        };
 
         this.mode = options.mode || "flow"; // "flow" | "wait"
         this.isWaiting = false;
@@ -1182,40 +1193,103 @@ export class GameEngine {
     _updateActiveLyrics(forceEmit = false) {
         const lines = this._normalizedLyrics;
         const hasLyrics = !this._isVocalMode() && Array.isArray(lines) && lines.length > 0;
+        const t = Number.isFinite(this.currentTime) ? this.currentTime : 0;
+
         let activeIndex = -1;
+        let displayIndex = -1;
         let current = null;
+        let displayLine = null;
         let next = null;
+        let phase = "hidden";
+        let isSinging = false;
+        let progress = 0;
 
         if (hasLyrics) {
-            const t = this.currentTime;
+            let nextIndex = -1;
+            let prevIndex = -1;
+
             for (let i = 0; i < lines.length; i++) {
                 const line = lines[i];
-                if (t >= line.time - 0.05 && t < line.endTime) {
+                const start = line.time;
+                const end = Math.max(start + 0.1, line.endTime);
+                if (t >= start && t <= end) {
                     activeIndex = i;
+                    displayIndex = i;
                     current = line;
-                    next = i + 1 < lines.length ? lines[i + 1] : null;
+                    displayLine = line;
+                    nextIndex = i + 1 < lines.length ? i + 1 : -1;
+                    next = nextIndex >= 0 ? lines[nextIndex] : null;
+                    phase = "singing";
+                    isSinging = true;
+                    progress = Math.max(0, Math.min(1, (t - start) / (end - start)));
                     break;
                 }
+                if (end < t) {
+                    prevIndex = i;
+                } else if (start > t && nextIndex === -1) {
+                    nextIndex = i;
+                }
             }
+
             if (activeIndex === -1) {
-                for (let i = 0; i < lines.length; i++) {
-                    if (lines[i].time >= t - 0.05) {
-                        next = lines[i];
-                        break;
+                let heldComplete = false;
+                if (prevIndex >= 0) {
+                    const prevLine = lines[prevIndex];
+                    const prevEnd = Math.max(prevLine.time + 0.1, prevLine.endTime);
+                    const upcoming = nextIndex >= 0 ? lines[nextIndex] : null;
+                    const gapToNext = upcoming ? Math.max(0, upcoming.time - prevEnd) : 1.2;
+                    const holdDur = upcoming ? Math.min(0.45, gapToNext * 0.5) : 0.60;
+                    if (t - prevEnd <= holdDur) {
+                        activeIndex = prevIndex;
+                        displayIndex = prevIndex;
+                        current = prevLine;
+                        displayLine = prevLine;
+                        next = upcoming;
+                        phase = "complete";
+                        isSinging = false;
+                        progress = 1;
+                        heldComplete = true;
+                    }
+                }
+
+                if (!heldComplete) {
+                    if (nextIndex >= 0) {
+                        displayIndex = nextIndex;
+                        displayLine = lines[nextIndex];
+                        next = lines[nextIndex];
+                        phase = "preview";
+                        isSinging = false;
+                        progress = 0;
+                    } else {
+                        phase = "outro";
+                        isSinging = false;
+                        progress = 0;
                     }
                 }
             }
         }
 
         const nextIdx = next ? next.index : -1;
-        const key = `${hasLyrics ? 1 : 0}:${activeIndex}:${nextIdx}`;
-        this._activeLyricState = { activeIndex, current, next, hasLyrics };
+        const key = `${hasLyrics ? 1 : 0}:${phase}:${activeIndex}:${displayIndex}:${nextIdx}`;
+        const state = {
+            activeIndex,
+            displayIndex,
+            current,
+            displayLine,
+            next,
+            hasLyrics,
+            phase,
+            isSinging,
+            progress,
+            songTime: t
+        };
+        this._activeLyricState = state;
 
         if (forceEmit || key !== this._lastLyricKey) {
             this._lastLyricKey = key;
             if (typeof this.onLyricChange === "function") {
                 try {
-                    this.onLyricChange({ activeIndex, current, next, hasLyrics });
+                    this.onLyricChange({ ...state });
                 } catch (_) {}
             }
         }
@@ -1925,7 +1999,8 @@ export class GameEngine {
         // or when both hands are toggled off (Piano/Ukulele only — in Vocal mode Tanpura/Tabla never mute scoring!)
         const bothHandsDisabled = !this._isVocalMode() && !this.activeHands.left && !this.activeHands.right;
         const inPreRoll = this.evaluator.isInLeadIn(evalTime);
-        if (bothHandsDisabled || (!this.isPlaying && !(this.mode === "wait" && !inPreRoll)) || inPreRoll) {
+        const inPostTail = typeof this.evaluator.isPostSongTail === "function" && this.evaluator.isPostSongTail();
+        if (bothHandsDisabled || (!this.isPlaying && !(this.mode === "wait" && !inPreRoll)) || inPreRoll || inPostTail) {
             if (this.keyboard) {
                 midis.forEach((midi) => {
                     const posMeta = this._buildInputPosMeta(midi, inputMetaByMidi);

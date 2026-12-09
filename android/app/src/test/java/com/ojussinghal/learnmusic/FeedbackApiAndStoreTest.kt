@@ -415,6 +415,57 @@ class FeedbackApiAndStoreTest {
     }
 
     @Test
+    fun preservesFeedbackRoundAndClearedAtAcrossQueriesAndSaves() {
+        val clearedIso = "2026-12-09T16:00:00.000Z"
+        dataStore.feedbackLogFile.writeText(
+            JSONObject()
+                .put("version", 1)
+                .put("round", 2)
+                .put("clearedAt", clearedIso)
+                .put("updatedAt", clearedIso)
+                .put("entries", JSONArray())
+                .toString(2),
+            Charsets.UTF_8
+        )
+
+        val emptyGet = httpGet("/api/feedback")
+        assertEquals(200, emptyGet.status)
+        val emptyJson = emptyGet.json()
+        assertEquals(2, emptyJson.getInt("round"))
+        assertEquals(clearedIso, emptyJson.getString("clearedAt"))
+        assertEquals(0, emptyJson.getInt("count"))
+        assertEquals(0, emptyJson.getInt("totalCount"))
+
+        val exportBefore = httpGet("/api/feedback/export").json()
+        assertEquals(2, exportBefore.getInt("round"))
+        assertEquals(clearedIso, exportBefore.getString("clearedAt"))
+
+        val postRes = httpPostJson(
+            "/api/feedback",
+            JSONObject()
+                .put("id", "fb_r2_1")
+                .put("instrument", "ukulele")
+                .put("levelNumber", 1)
+                .put("lessonId", "uku_l1_lesson_1")
+                .put("partId", "uku_l1_1_p1")
+                .put("rating", 5)
+                .put("comment", "Round 2 open strings feel great!")
+                .toString()
+        )
+        assertEquals(200, postRes.status)
+        val postJson = postRes.json()
+        assertEquals(2, postJson.getInt("round"))
+        assertEquals(clearedIso, postJson.getString("clearedAt"))
+        assertEquals(1, postJson.getInt("totalCount"))
+
+        val afterGet = httpGet("/api/feedback").json()
+        assertEquals(2, afterGet.getInt("round"))
+        assertEquals(clearedIso, afterGet.getString("clearedAt"))
+        assertEquals(1, afterGet.getInt("totalCount"))
+        assertEquals("fb_r2_1", afterGet.getJSONArray("entries").getJSONObject(0).getString("id"))
+    }
+
+    @Test
     fun inventoriesL1L2BackingTracksAndStreamsRange206() {
         val packsRes = httpGet("/api/backing/packs")
         assertEquals(200, packsRes.status)

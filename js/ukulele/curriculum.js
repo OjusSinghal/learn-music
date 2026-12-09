@@ -3,8 +3,10 @@
  *
  * Mirrors the exact conservatory schema & O(1) lookup API of `js/curriculum/index.js`:
  *   - Playable Levels 1–2 (`uku_level_1`, `uku_level_2`): 8 verified Worldwide-PD real-song
- *     lessons · 25 musical-form parts (3 Solo · 4 Chords · 1 Combined; frets 0–3, 0 skips;
- *     <= 1 new chord/lesson: C -> Am -> F -> G7) from `../curriculum/real_songs_l1_l2.js`.
+ *     lessons · 24 musical-form parts (3 Solo · 4 Chords · 1 Combined; 100% open-strings-only
+ *     L1.1 *Rain, Rain, Go Away*, streamlined 2-part non-repetitive L1.2 *Row, Row, Row Your Boat*,
+ *     frets 0–3, 0 skips on fretted solos, 0 identical parts; <= 1 new chord/lesson:
+ *     C -> Am -> F -> G7) from `../curriculum/real_songs_l1_l2.js`.
  *   - Levels 3–9 (`uku_level_3` .. `uku_level_9`): Structured Coming Soon roadmap stubs
  *     (`comingSoon: true, lessons: []`) sourced from `../curriculum/chord_theory.js`.
  *

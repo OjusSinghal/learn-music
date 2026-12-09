@@ -27,7 +27,14 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 run_js_module() {
     local script_path="$1"
     if [[ -x "$JSC" ]]; then
-        "$JSC" -m "$script_path"
+        local out_log="$TMP_DIR/jsc_out.log"
+        local rc=0
+        "$JSC" -m "$script_path" >"$out_log" 2>&1 || rc=$?
+        cat "$out_log"
+        if [[ "$rc" -ne 0 ]] || grep -q "^Exception:" "$out_log"; then
+            return 1
+        fi
+        return 0
     elif command -v node >/dev/null 2>&1; then
         node --experimental-default-type=module -e "globalThis.print = (...a) => console.log(...a); await import('file://' + process.argv[1]);" "$script_path"
     else
@@ -50,6 +57,7 @@ grep -q "GUITAR_PLAYER_VIEW_STRINGS" "$APP_DIR/js/trainer/trainer.js" || { echo 
 grep -q "top row / chin side" "$APP_DIR/js/trainer/guitar_curriculum.js" || { echo "FAIL: Guitar step 2 E2 instruction must reference the top (chin-side) row" >&2; exit 1; }
 
 python3 - "$APP_DIR" "$SKILL_DIR" << 'PYEOF'
+import json
 import re
 import sys
 from pathlib import Path
@@ -121,10 +129,12 @@ vocal_arch_doc = app_dir / "docs" / "VOCAL_ARCHITECTURE_PLAN.md"
 if not vocal_arch_doc.exists() or len(vocal_arch_doc.read_text(encoding="utf-8")) < 3000:
     raise RuntimeError("Missing or incomplete docs/VOCAL_ARCHITECTURE_PLAN.md")
 
-# 1b. Verify L1-L2 Real-Song stems (32 .m4a <= 12 MiB), chord_theory.js, stereo MIT SF3 SoundFont, AcousticGuideSampler, Feedback store docs, vendored licenses & ATTRIBUTIONS.md
+# 1b. Verify L1-L2 Real-Song stems (34 .m4a <= 12 MiB), chord_theory.js, stereo MIT SF3 SoundFont, AcousticGuideSampler, Feedback archive & store docs, vendored licenses & ATTRIBUTIONS.md
 for req_asset in (
     "ATTRIBUTIONS.md",
     "learning_feedback/README.md",
+    "feedback_data/README.md",
+    "feedback_data/round_1_ukulele_l1_l2_2026-12-09.json",
     "tools/import_byo_song.py",
     "js/curriculum/chord_theory.js",
     "js/curriculum/real_songs_l1_l2.js",
@@ -138,6 +148,10 @@ for req_asset in (
     p_req = app_dir / req_asset
     if not p_req.exists() or p_req.stat().st_size == 0:
         raise RuntimeError(f"Missing or empty required asset: {req_asset}")
+
+r1_archive = json.loads((app_dir / "feedback_data" / "round_1_ukulele_l1_l2_2026-12-09.json").read_text(encoding="utf-8"))
+if r1_archive.get("round") != 1 or not isinstance(r1_archive.get("entries"), list) or len(r1_archive["entries"]) != 20:
+    raise RuntimeError(f"Invalid Round 1 feedback archive: round={r1_archive.get('round')}, entries={len(r1_archive.get('entries') or [])}")
 
 expected_l1_l2_stems = [
     "aloha_oe_uku_band.m4a",
@@ -161,6 +175,8 @@ expected_l1_l2_stems = [
     "ode_to_joy_band.m4a",
     "oh_susanna_uku_band.m4a",
     "oh_susanna_vocal.m4a",
+    "rain_rain_go_away_uku_band.m4a",
+    "rain_rain_go_away_vocal.m4a",
     "row_your_boat_band.m4a",
     "row_your_boat_vocal.m4a",
     "sakura_sakura_uku_band.m4a",
@@ -487,18 +503,23 @@ for required_js in ("updateStudioCurriculumBar", "updateStudioStrumPatternIndica
     if required_js not in app_js_text:
         raise RuntimeError(f"Missing required UI lifecycle method '{required_js}' in js/app.js")
 
-# (c2) Ukulele Stage 5/6 octave/re-entry DSP JS <-> Python parity & session_recorder earlyLateCount parity
+# (c2) Ukulele Stage 1b/5/6 octave/re-attack/soft-voice DSP JS <-> Python parity & session_recorder earlyLateCount parity
 uku_det_js = (app_dir / "js" / "audio" / "ukulele_detector.js").read_text(encoding="utf-8")
 uku_cal_py = (app_dir / "scripts" / "calibrate_ukulele.py").read_text(encoding="utf-8")
 sess_rec_js = (app_dir / "js" / "audio" / "session_recorder.js").read_text(encoding="utf-8")
 for js_tok, py_tok in (
     ("highHasRealH1", "high_has_real_h1"),
     ("lowOddProvesParent", "low_odd_proves_parent"),
+    ("octH4Rescued", "oct_h4_rescued"),
+    ("fifthBlocksH4", "fifth_blocks_h4"),
+    ("expectedChordSoftVoice", "expected_chord_soft_voice"),
+    ("prev2KeyEnergy", "prev2_key_energy"),
+    ("strumActiveSeen", "strum_active_seen"),
 ):
     if js_tok not in uku_det_js:
-        raise RuntimeError(f"Missing Ukulele Stage 5 octave guard '{js_tok}' in js/audio/ukulele_detector.js")
+        raise RuntimeError(f"Missing Ukulele Stage 1b/5/6 DSP guard '{js_tok}' in js/audio/ukulele_detector.js")
     if py_tok not in uku_cal_py:
-        raise RuntimeError(f"Missing Ukulele Stage 5 octave guard mirror '{py_tok}' in scripts/calibrate_ukulele.py")
+        raise RuntimeError(f"Missing Ukulele Stage 1b/5/6 DSP guard mirror '{py_tok}' in scripts/calibrate_ukulele.py")
 if "earlyLateCount" not in sess_rec_js or "earlyLateCount * 0.55" not in sess_rec_js:
     raise RuntimeError("Missing earlyLateCount * 0.55 accuracyBreakdown parity in js/audio/session_recorder.js")
 
@@ -900,6 +921,8 @@ import {
 } from "${IMPORT_PREFIX}/js/curriculum/index.js";
 import {
     CHORD_THEORY_CATALOG,
+    CHORD_COLOR_PALETTE,
+    getChordColorStyle,
     getChordUnlockInfo,
     getPianoChordGuide,
     LEVELS_3_TO_9_ROADMAP,
@@ -1059,6 +1082,7 @@ import {
     createStudioRoomImpulseResponse,
     GUIDE_INSTRUMENT_PRESETS
 } from "${IMPORT_PREFIX}/js/audio/acoustic_guide_sampler.js";
+const SIGNALSMITH_MODULE_URL = "${IMPORT_PREFIX}/js/vendor/signalsmith_stretch/SignalsmithStretch.mjs";
 EOF
 cat << 'EOF' >> "$TMP_DIR/regression_suite.mjs"
 
@@ -1920,9 +1944,18 @@ for (let lvNum = 1; lvNum <= 9; lvNum++) {
         }
         if (lesson.newChordUnlocked) ukuUnlockedChords.push(lesson.newChordUnlocked);
 
-        const expParts = (lvNum === 2 && li === 3) ? 4 : 3;
+        const expParts = (lvNum === 2 && li === 3) ? 4 : (lesson.id === "uku_l1_lesson_2" ? 2 : 3);
         if (!Array.isArray(lesson.parts) || lesson.parts.length !== expParts) {
             throw new Error(`Ukulele lesson ${lesson.id} expected ${expParts} parts, got ${lesson.parts?.length}`);
+        }
+        const openLessonStringsCovered = new Set();
+        if (lesson.id === "uku_l1_lesson_1") {
+            if (lesson.openStringsOnly !== true || lesson.songSlug !== "rain_rain_go_away") {
+                throw new Error(`Ukulele L1.1 must be openStringsOnly Rain, Rain, Go Away, got slug=${lesson.songSlug}, openStringsOnly=${lesson.openStringsOnly}`);
+            }
+            if (!lv.subtitle.includes("Rain, Rain, Go Away") || lv.subtitle.includes("Mary Had a Little Lamb")) {
+                throw new Error(`Ukulele Level 1 banner subtitle stale: ${lv.subtitle}`);
+            }
         }
         for (const part of lesson.parts) {
             ukuPartsTotal++;
@@ -1944,6 +1977,12 @@ for (let lvNum = 1; lvNum <= 9; lvNum++) {
                 if (n.fret > 3) {
                     throw new Error(`Ukulele L1-L2 ${part.id} exceeded max fret 3: fret=${n.fret}`);
                 }
+                if (lesson.openStringsOnly === true) {
+                    if (n.fret !== 0 || n.finger !== 0) {
+                        throw new Error(`Ukulele open-strings-only ${part.id} contains fretted note: pitch=${n.pitch}, string=${n.string}, fret=${n.fret}, finger=${n.finger}`);
+                    }
+                    openLessonStringsCovered.add(n.string);
+                }
                 if (lesson.songSlug === "ode_to_joy" && n.pitch === 67) {
                     if (n.string !== 1 || n.fret !== 3) {
                         throw new Error(`Ukulele Ode to Joy G4 (67) must be pinned to E-3 (string 1, fret 3), got string=${n.string} fret=${n.fret} on ${part.id}`);
@@ -1951,7 +1990,7 @@ for (let lvNum = 1; lvNum <= 9; lvNum++) {
                     ukuOdeE3Count++;
                 }
             }
-            if (lesson.lessonType === "solo") {
+            if (lesson.lessonType === "solo" && lesson.openStringsOnly !== true) {
                 const mel = part.song.notes.filter((n) => n.playStyle !== "strum").sort((a, b) => a.time - b.time);
                 for (let k = 1; k < mel.length; k++) {
                     if (Math.abs(mel[k].string - mel[k - 1].string) > 1) {
@@ -1987,6 +2026,9 @@ for (let lvNum = 1; lvNum <= 9; lvNum++) {
                 throw new Error(`Ukulele Wait stats mismatch on ${part.id}: ${JSON.stringify(evUkuWait.noteStats)} vs ${activeNotes.length}`);
             }
         }
+        if (lesson.openStringsOnly === true && openLessonStringsCovered.size !== 4) {
+            throw new Error(`Ukulele open-strings-only ${lesson.id} must cover all 4 open strings (G/C/E/A), got ${JSON.stringify([...openLessonStringsCovered])}`);
+        }
     }
     if (lvNum === 1 && (!types.has("solo") || !types.has("chords") || types.has("combined"))) {
         throw new Error(`Ukulele Level 1 must contain solo + chords and 0 combined`);
@@ -2007,11 +2049,11 @@ if (
     ukuTypeCounts.solo !== 3 || ukuTypeCounts.chords !== 4 || ukuTypeCounts.combined !== 1 ||
     JSON.stringify(ukuUnlockedChords) !== '["C","Am","F","G7"]' ||
     ukuOdeE3Count < 12 ||
-    ukuChain !== 25 || ukuPartsTotal !== 25 || ukuLessonsTotal !== 8 || ukuCurrNotesTotal !== 2018
+    ukuChain !== 24 || ukuPartsTotal !== 24 || ukuLessonsTotal !== 8 || ukuCurrNotesTotal !== 1934
 ) {
     throw new Error(`Ukulele L1-L2 curriculum mismatch: active=${ukuActiveLevels}/${ukuSoonLevels}, types=${JSON.stringify(ukuTypeCounts)}, chords=${JSON.stringify(ukuUnlockedChords)}, odeE3=${ukuOdeE3Count}, chain=${ukuChain}, parts=${ukuPartsTotal}, lessons=${ukuLessonsTotal}, notes=${ukuCurrNotesTotal}`);
 }
-print(`PASS Ukulele Curriculum (${ukuActiveLevels} active L1-L2 + ${ukuSoonLevels} Coming Soon stubs, ${ukuLessonsTotal} lessons [3S/4C/1Comb], ${ukuPartsTotal} parts, ${ukuCurrNotesTotal} notes, frets 0-3, 0 solo skips, Ode E-3 pinned ${ukuOdeE3Count}x).`);
+print(`PASS Ukulele Curriculum (${ukuActiveLevels} active L1-L2 + ${ukuSoonLevels} Coming Soon stubs, ${ukuLessonsTotal} lessons [3S/4C/1Comb], ${ukuPartsTotal} parts, ${ukuCurrNotesTotal} notes, L1.1 100% open-strings, L1.2 2-part non-repetitive, frets 0-3, 0 fretted solo skips, Ode E-3 pinned ${ukuOdeE3Count}x).`);
 
 // 11c. UkulelePolyphonicDetector DSP Smoke Test (Silence, A4 +6.5c Tuner, Staggered C Strum)
 const ukuDet = new UkulelePolyphonicDetector({ sampleRate: 48000, tuning: "high-g" });
@@ -4206,7 +4248,7 @@ for (const entry of allUkuFlat) {
 }
 const ukuDownBricks = [...ukuBrickGroups.values()].filter((d) => d === "down").length;
 const ukuUpBricks = [...ukuBrickGroups.values()].filter((d) => d === "up").length;
-if (ukuP2Patterns.size < 4 || ukuBrickGroups.size !== 415 || ukuDownBricks !== 396 || ukuUpBricks !== 19 || ukuStrumNoteCount !== 1660) {
+if (ukuP2Patterns.size < 4 || ukuBrickGroups.size !== 400 || ukuDownBricks !== 381 || ukuUpBricks !== 19 || ukuStrumNoteCount !== 1600) {
     throw new Error(`Ukulele L1-L2 strumming distribution mismatch: patterns=${ukuP2Patterns.size}, bricks=${ukuBrickGroups.size} (${ukuDownBricks}D/${ukuUpBricks}U), strumNotes=${ukuStrumNoteCount}`);
 }
 
@@ -4799,15 +4841,15 @@ if (typeof AudioSyncModal !== "function") {
 print("PASS Audio Sync, Acoustic Loopback Calibrator (<1ms err, 0 FP), Worklet/Mic SCO Guard, Dual-Clock GameEngine (0.5x-1.25x, Wait clamp, Mic vs MIDI/UI, Flow miss guard) & Session Latency Provenance.");
 
 // ============================================================================
-// LEVELS 1 & 2 PEDAGOGICAL REAL-SONG CURRICULUM (24 LESSONS · 75 MUSICAL-FORM PARTS · 32 STEMS · 0% BLEED · 0.000ms SYNC)
-// + 4-INSTRUMENT ACTIVE TOTALS (60 LESSONS · 183 PARTS · 9,208 NOTES) + CURRICULUM VERSION 3 RESET + SESSION FEEDBACK
+// LEVELS 1 & 2 PEDAGOGICAL REAL-SONG CURRICULUM (24 LESSONS · 74 MUSICAL-FORM PARTS · 34 STEMS · 0% BLEED · 0.000ms SYNC)
+// + 4-INSTRUMENT ACTIVE TOTALS (60 LESSONS · 182 PARTS · 9,124 NOTES) + ANTI-REPETITION + CURRICULUM VERSION 3 RESET + SESSION FEEDBACK
 // + STEM SECTION-CLIP (clipEndSec) + PIANO AUDITION (playChord/ignoreMute) + CHORD_THEORY.JS
 // ============================================================================
 const totalFourInstLessons = curriculumLessonsTotal + ukuLessonsTotal + gtrLessonsTotal + vocLessonsTotal;
 const totalFourInstParts = curriculumPartsTotal + ukuPartsTotal + gtrPartsTotal + vocPartsTotal;
 const totalFourInstNotes = curriculumNotesTotal + ukuCurrNotesTotal + gtrCurrNotesTotal + vocCurrNotesTotal;
-if (totalFourInstLessons !== 60 || totalFourInstParts !== 183 || totalFourInstNotes !== 9208) {
-    throw new Error(`4-instrument active totals mismatch: lessons=${totalFourInstLessons} (60), parts=${totalFourInstParts} (183), notes=${totalFourInstNotes} (9208)`);
+if (totalFourInstLessons !== 60 || totalFourInstParts !== 182 || totalFourInstNotes !== 9124) {
+    throw new Error(`4-instrument active totals mismatch: lessons=${totalFourInstLessons} (60), parts=${totalFourInstParts} (182), notes=${totalFourInstNotes} (9124)`);
 }
 if (
     PIANO_REAL_SONG_LEVELS_1_2.length !== 2 ||
@@ -4833,16 +4875,28 @@ for (const [instKey, currArr] of [["piano", PIANO_CURRICULUM], ["ukulele", UKULE
             }
             if (les.isInstrumental === true) instInstrumental += 1;
             else instLyrical += 1;
-            const expectedParts = (lv.level === 2 && li === 3) ? 4 : 3;
+            const expectedParts = (lv.level === 2 && li === 3) ? 4 : (les.id === "uku_l1_lesson_2" ? 2 : 3);
             if (!Array.isArray(les.parts) || les.parts.length !== expectedParts) {
                 throw new Error(`L1-L2 real-song lesson ${les.id} must have ${expectedParts} parts`);
             }
             const seenCfgObjects = new Set();
+            const partFullFingerprints = new Map();
+            const partNoteFingerprints = new Map();
             for (let pi = 0; pi < les.parts.length; pi++) {
                 const part = les.parts[pi];
                 l12Parts += 1;
                 const song = part.song;
                 l12Notes += song.notes.length;
+                const noteFp = song.notes.map((n) => `${n.pitch}@${n.time.toFixed(3)}:${(n.duration || 0).toFixed(3)}:${n.playStyle || ""}:${n.strumDirection || ""}:${n.chordSymbol || ""}:${n.string ?? ""}:${n.fret ?? ""}`).join("|");
+                const fullFp = `${part.defaultTempoMultiplier || 1}|${JSON.stringify(part.targetHands || {})}|${noteFp}`;
+                if (partFullFingerprints.has(fullFp)) {
+                    throw new Error(`Repetitive identical parts detected in ${les.id}: ${partFullFingerprints.get(fullFp)} === ${part.id}`);
+                }
+                partFullFingerprints.set(fullFp, part.id);
+                if ((instKey === "ukulele" || pi <= 1) && partNoteFingerprints.has(noteFp)) {
+                    throw new Error(`Identical note arrays detected in ${les.id}: ${partNoteFingerprints.get(noteFp)} === ${part.id}`);
+                }
+                partNoteFingerprints.set(noteFp, part.id);
                 const cfg = song.backingConfig;
                 if (!cfg || cfg.mode !== "two_stem_audio" || cfg.excludeInstrument !== instKey) {
                     throw new Error(`Invalid L1-L2 backingConfig on ${part.id}: ${JSON.stringify(cfg)}`);
@@ -4854,7 +4908,7 @@ for (const [instKey, currArr] of [["piano", PIANO_CURRICULUM], ["ukulele", UKULE
                 if (pi === 0 && !(cfg.audioOffsetSec === 0 && typeof cfg.clipEndSec === "number" && cfg.clipEndSec > 0)) {
                     throw new Error(`L1-L2 Part 1 ${part.id} must slice from 0..clipEndSec, got offset=${cfg.audioOffsetSec}, clipEndSec=${cfg.clipEndSec}`);
                 }
-                if (pi === 1 && !(typeof cfg.audioOffsetSec === "number" && cfg.audioOffsetSec > 0)) {
+                if (pi === 1 && pi < les.parts.length - 1 && !(typeof cfg.audioOffsetSec === "number" && cfg.audioOffsetSec > 0)) {
                     throw new Error(`L1-L2 Part 2 ${part.id} must start at audioOffsetSec > 0, got ${cfg.audioOffsetSec}`);
                 }
                 if (pi === les.parts.length - 1 && !(cfg.audioOffsetSec === 0 && (cfg.clipEndSec === null || cfg.clipEndSec === undefined))) {
@@ -4884,8 +4938,8 @@ for (const [instKey, currArr] of [["piano", PIANO_CURRICULUM], ["ukulele", UKULE
         throw new Error(`Unexpected L1-L2 lyrical/instrumental split for ${instKey}: ${instLyrical} Lyrical + ${instInstrumental} Instrumental (expected 6 + 2)`);
     }
 }
-if (l12Lessons !== 24 || l12Parts !== 75 || l12Notes !== 5695 || l12StemsReferenced.size !== 32) {
-    throw new Error(`L1-L2 Real-Song summary mismatch: lessons=${l12Lessons} (24), parts=${l12Parts} (75), notes=${l12Notes} (5695), stems=${l12StemsReferenced.size} (32)`);
+if (l12Lessons !== 24 || l12Parts !== 74 || l12Notes !== 5611 || l12StemsReferenced.size !== 34) {
+    throw new Error(`L1-L2 Real-Song summary mismatch: lessons=${l12Lessons} (24), parts=${l12Parts} (74), notes=${l12Notes} (5611), stems=${l12StemsReferenced.size} (34)`);
 }
 
 // Verify ProgressManager CURRENT_CURRICULUM_VERSION = 3 auto-reset & comingSoon L3-L9 exclusion
@@ -4996,7 +5050,50 @@ if (
 ) {
     throw new Error(`SessionFeedbackManager headless round-trip failed: ${JSON.stringify(fbSum)}`);
 }
-print(`PASS Levels 1-2 Real-Song Overhaul (${l12Lessons} lessons, ${l12Parts} parts, ${l12Notes} notes, ${l12StemsReferenced.size} stems, 0% bleed, 0.000ms sync), 4-Instrument Active Totals (${totalFourInstLessons}/${totalFourInstParts}/${totalFourInstNotes}), Curriculum v3 Reset (Vocal v1 preserved) & SessionFeedbackManager.`);
+// Verify SessionFeedbackManager round/clearedAt anti-resurrection (purges stale synced + pendingSync Round 1 entries, preserves post-clear Round 2 offline draft)
+{
+    const arMap = new Map();
+    const arStorage = {
+        getItem: (k) => (arMap.has(k) ? arMap.get(k) : null),
+        setItem: (k, v) => { arMap.set(k, String(v)); },
+        removeItem: (k) => { arMap.delete(k); }
+    };
+    arStorage.setItem(FEEDBACK_STORAGE_KEY, JSON.stringify({
+        version: 1,
+        round: 1,
+        clearedAt: null,
+        entries: [
+            { id: "fb_r1_synced", instrument: "ukulele", rating: 4, comment: "old synced", timestamp: "2026-12-09T10:00:00.000Z", round: 1, pendingSync: false },
+            { id: "fb_r1_pending", instrument: "ukulele", rating: 5, comment: "old offline pending", timestamp: "2026-12-09T11:00:00.000Z", round: 1, pendingSync: true },
+            { id: "fb_r2_preclear", instrument: "ukulele", rating: 3, comment: "stale pre-clear timestamp", timestamp: "2026-12-09T17:55:00.000Z", round: 2, pendingSync: true },
+            { id: "fb_r2_postclear", instrument: "ukulele", rating: 5, comment: "new post-clear offline", timestamp: "2026-12-09T18:05:00.000Z", round: 2, pendingSync: true }
+        ]
+    }));
+    const mockFetchR2 = async () => ({
+        ok: true,
+        async json() {
+            return {
+                ok: true,
+                round: 2,
+                clearedAt: "2026-12-09T18:00:00.000Z",
+                entries: [],
+                summary: { totalCount: 0, ratedCount: 0, averageRating: null, byInstrument: {}, tagCounts: {} }
+            };
+        }
+    });
+    const arMgr = new SessionFeedbackManager({ storage: arStorage, fetchImpl: mockFetchR2 });
+    await arMgr.loadFeedback();
+    const remainingIds = arMgr.getEntries().map((e) => e.id);
+    if (
+        arMgr.getRound() !== 2 ||
+        arMgr.getClearedAt() !== "2026-12-09T18:00:00.000Z" ||
+        remainingIds.length !== 1 ||
+        remainingIds[0] !== "fb_r2_postclear"
+    ) {
+        throw new Error(`SessionFeedbackManager round/clearedAt anti-resurrection failed: round=${arMgr.getRound()}, clearedAt=${arMgr.getClearedAt()}, ids=${JSON.stringify(remainingIds)}`);
+    }
+}
+print(`PASS Levels 1-2 Real-Song Overhaul (${l12Lessons} lessons, ${l12Parts} parts, ${l12Notes} notes, ${l12StemsReferenced.size} stems, 0% bleed, 0.000ms sync, 0 repetitive parts), 4-Instrument Active Totals (${totalFourInstLessons}/${totalFourInstParts}/${totalFourInstNotes}), Curriculum v3 Reset (Vocal v1 preserved) & SessionFeedbackManager (round/clearedAt anti-resurrection).`);
 
 // 19. StemTrackPlayer Section-Clip (clipEndSec), PianoSynthesizer Audition/playChord & chord_theory.js Verification
 {
@@ -5121,6 +5218,213 @@ print(`PASS Levels 1-2 Real-Song Overhaul (${l12Lessons} lessons, ${l12Parts} pa
         throw new Error(`getPianoChordGuide('C') violated Low-Interval Limit: ${JSON.stringify(pnoCGuide)}`);
     }
     print("PASS StemTrackPlayer clipEndSec slicing (Native + Stretch Tempo Re-Anchor), PianoSynthesizer ignoreMute/playChord & chord_theory.js (64 Chords + 21 Coming Soon Roadmap Levels).");
+}
+
+// 19b. Round 1 Permanent Regressions: Real-WASM SignalsmithStretch Clipped 0.85x Part 1, Karaoke Lyric Sweep + Clean Cues,
+// Per-Chord CHORD_COLOR_PALETTE + Enlarged Sentence-Case Feedback Pills (4 Renderers), and NoteEvaluator #5a/#5b/#5c Guards
+{
+    // (d) Real embedded-WASM SignalsmithStretch.mjs WasmProcessor clipped 0.85x Part 1 test
+    const prevAWP = globalThis.AudioWorkletProcessor;
+    const prevReg = globalThis.registerProcessor;
+    const prevSR = globalThis.sampleRate;
+    const prevCT = globalThis.currentTime;
+    try {
+        let RegisteredWasmProc = null;
+        let wasmReadyResolve = null;
+        const wasmReadyPromise = new Promise((resolve) => { wasmReadyResolve = resolve; });
+        globalThis.sampleRate = 44100;
+        globalThis.currentTime = 10.0;
+        globalThis.AudioWorkletProcessor = class MockAudioWorkletProcessor {
+            constructor() {
+                this.port = {
+                    onmessage: null,
+                    posted: [],
+                    postMessage(msg) {
+                        this.posted.push(msg);
+                        if (Array.isArray(msg) && msg[0] === "ready" && wasmReadyResolve) {
+                            wasmReadyResolve(msg[1]);
+                        }
+                    }
+                };
+            }
+        };
+        globalThis.registerProcessor = (_key, cls) => { RegisteredWasmProc = cls; };
+        await import(SIGNALSMITH_MODULE_URL);
+        if (typeof RegisteredWasmProc !== "function") {
+            throw new Error("SignalsmithStretch.mjs failed to register WasmProcessor in mock worklet scope");
+        }
+        const proc = new RegisteredWasmProc({ numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
+        await wasmReadyPromise;
+        if (!proc.wasmReady) {
+            throw new Error("SignalsmithStretch WasmProcessor failed to become wasmReady");
+        }
+        const sr = 44100;
+        const bufLen = sr * 4;
+        const chL = new Float32Array(bufLen);
+        const chR = new Float32Array(bufLen);
+        for (let i = 0; i < bufLen; i++) {
+            const v = 0.65 * Math.sin(2 * Math.PI * 440 * i / sr);
+            chL[i] = v;
+            chR[i] = v;
+        }
+        proc.port.onmessage({ data: [1, "addBuffers", [chL, chR]] });
+        const scheduleAt = 10.05;
+        const rate = 0.85;
+        const clipDurInput = 1.2;
+        const stopAt = scheduleAt + clipDurInput / rate;
+        proc.port.onmessage({ data: [2, "schedule", { active: true, input: 0.0, outputTime: scheduleAt, rate, semitones: 0 }] });
+        proc.port.onmessage({ data: [3, "schedule", { active: false, outputTime: stopAt }] });
+        let peakActive = 0;
+        let peakPostStop = 0;
+        const outL = new Float32Array(128);
+        const outR = new Float32Array(128);
+        for (let block = 0; block < 650; block++) {
+            globalThis.currentTime = 10.0 + (block * 128) / sr;
+            proc.process([[]], [[outL, outR]], {});
+            let blkPeak = 0;
+            for (let k = 0; k < 128; k++) {
+                const a = Math.max(Math.abs(outL[k]), Math.abs(outR[k]));
+                if (a > blkPeak) blkPeak = a;
+            }
+            if (globalThis.currentTime >= scheduleAt + 0.15 && globalThis.currentTime <= stopAt - 0.10) {
+                if (blkPeak > peakActive) peakActive = blkPeak;
+            } else if (globalThis.currentTime >= stopAt + 0.18) {
+                if (blkPeak > peakPostStop) peakPostStop = blkPeak;
+            }
+        }
+        if (peakActive < 0.40) {
+            throw new Error(`SignalsmithStretch clipped 0.85x Part 1 produced silence (peakActive=${peakActive.toFixed(5)}) — regression of timeMap pruning bug!`);
+        }
+        if (peakPostStop > 0.005) {
+            throw new Error(`SignalsmithStretch clipped 0.85x Part 1 failed to stop after stopAt (peakPostStop=${peakPostStop.toFixed(5)})`);
+        }
+    } finally {
+        if (prevAWP === undefined) delete globalThis.AudioWorkletProcessor; else globalThis.AudioWorkletProcessor = prevAWP;
+        if (prevReg === undefined) delete globalThis.registerProcessor; else globalThis.registerProcessor = prevReg;
+        if (prevSR === undefined) delete globalThis.sampleRate; else globalThis.sampleRate = prevSR;
+        if (prevCT === undefined) delete globalThis.currentTime; else globalThis.currentTime = prevCT;
+    }
+
+    // (e) Continuous karaoke lyric sweep & clean lyric cues (uku_l2_4_p2 single cue, uku_l1_1_p1/p3 Rain Rain cues)
+    const ohSusP2 = getUkulelePartById("uku_l2_4_p2")?.part?.song;
+    const rainP1 = getUkulelePartById("uku_l1_1_p1")?.part?.song;
+    const rainP3 = getUkulelePartById("uku_l1_1_p3")?.part?.song;
+    if (!ohSusP2 || ohSusP2.lyrics.length !== 1) {
+        throw new Error(`uku_l2_4_p2 must have exactly 1 clean lyric cue (no Bar-14 stub), got ${ohSusP2?.lyrics?.length}`);
+    }
+    if (!rainP1 || rainP1.lyrics.length !== 4 || !rainP3 || rainP3.lyrics.length !== 8) {
+        throw new Error(`Rain, Rain, Go Away lyric cues mismatch: p1=${rainP1?.lyrics?.length} (4), p3=${rainP3?.lyrics?.length} (8)`);
+    }
+    const lyricGame = new GameEngine({ synth: testSynth, renderer: ukuRenderer, keyboard: null });
+    lyricGame.setInstrumentContext({ instrument: "ukulele", renderer: ukuRenderer, keyboard: null, synth: ukuSynth });
+    lyricGame.loadSong(JSON.parse(JSON.stringify(rainP1)));
+    const cue0 = rainP1.lyrics[0];
+    const cueLast = rainP1.lyrics[rainP1.lyrics.length - 1];
+    const cueMid = cue0.time + (cue0.endTime - cue0.time) * 0.5;
+    lyricGame.currentTime = cue0.time + 0.02;
+    lyricGame._updateActiveLyrics(true);
+    const lsStart = lyricGame.getActiveLyricState();
+    lyricGame.currentTime = cueMid;
+    lyricGame._updateActiveLyrics(true);
+    const lsMid = lyricGame.getActiveLyricState();
+    lyricGame.currentTime = cueLast.endTime + 0.15;
+    lyricGame._updateActiveLyrics(true);
+    const lsHold = lyricGame.getActiveLyricState();
+    if (
+        !lsStart.hasLyrics || !lsStart.isSinging || lsStart.phase !== "singing" || lsStart.progress > 0.10 ||
+        !lsMid.isSinging || Math.abs(lsMid.progress - 0.5) > 0.05 ||
+        lsHold.phase !== "complete" || lsHold.progress !== 1
+    ) {
+        throw new Error(`GameEngine continuous karaoke lyric sweep regression: start=${JSON.stringify(lsStart)}, mid=${JSON.stringify(lsMid)}, hold=${JSON.stringify(lsHold)}`);
+    }
+
+    // (f) Distinct per-chord CHORD_COLOR_PALETTE hues & enlarged sentence-case feedback pills across all 4 renderers
+    if (Object.keys(CHORD_COLOR_PALETTE).length < 27) {
+        throw new Error(`Expected >= 27 CHORD_COLOR_PALETTE entries, got ${Object.keys(CHORD_COLOR_PALETTE).length}`);
+    }
+    const reservedHexes = new Set(["#48A870", "#F0C830", "#6848F8", "#4090F8", "#E86078", "#DCE3EC", "#5EB88A", "#9FD6B7", "#D9B86C", "#C97A7E", "#EF4444", "#F87171", "#B91C1C"]);
+    const l12ChordMids = new Set();
+    for (const sym of ["C", "Am", "F", "G7", "G", "D", "Em"]) {
+        const st = getChordColorStyle(sym);
+        if (!st || !st.mid || !st.top || !st.bot) {
+            throw new Error(`getChordColorStyle('${sym}') returned incomplete style: ${JSON.stringify(st)}`);
+        }
+        if (reservedHexes.has(st.mid.toUpperCase()) || reservedHexes.has(st.top.toUpperCase())) {
+            throw new Error(`Chord '${sym}' color collides with reserved finger/feedback/harsh-red hex: ${JSON.stringify(st)}`);
+        }
+        l12ChordMids.add(st.mid.toUpperCase());
+    }
+    if (l12ChordMids.size !== 7) {
+        throw new Error(`Expected 7 distinct L1-L2 chord brick colors for C/Am/F/G7/G/D/Em, got ${l12ChordMids.size}`);
+    }
+    if (getChordColorStyle("C → G7").mid !== getChordColorStyle("C").mid || getChordColorStyle("G/B").mid !== getChordColorStyle("G").mid || !getChordColorStyle("Db").mid) {
+        throw new Error("getChordColorStyle failed transition/slash/enharmonic normalization");
+    }
+    for (const [rName, rInst, rNote] of [
+        ["PianoStageRenderer", new PianoStageRenderer(mockCanvas), { pitch: 60, time: 0.0, duration: 0.5, clef: "treble", hand: "right" }],
+        ["UkuleleTabRenderer", new UkuleleTabRenderer(mockCanvas), { pitch: 69, time: 0.0, duration: 0.5, string: 0, fret: 0, hand: "right" }],
+        ["GuitarTabRenderer", new GuitarTabRenderer(mockCanvas), { pitch: 64, time: 0.0, duration: 0.5, string: 0, fret: 0, hand: "right" }],
+        ["VocalPitchRenderer", new VocalPitchRenderer(mockCanvas), { pitch: 49, time: 0.0, duration: 0.5, swaraOffset: 0, hand: "right" }]
+    ]) {
+        for (const [tier, expectedTxt] of [["PERFECT", "Perfect"], ["GOOD", "Good"], ["EARLY", "Early"], ["LATE", "Late"]]) {
+            rInst.hitTexts = [];
+            rInst.triggerHitEffect(rNote, tier, tier);
+            const ht = rInst.hitTexts[0];
+            if (!ht || ht.text !== expectedTxt || ht.duration !== 820) {
+                throw new Error(`${rName} feedback pill regression on ${tier}: expected "${expectedTxt}" (820ms), got ${JSON.stringify(ht)}`);
+            }
+        }
+        rInst.hitTexts = [];
+        rInst.addHitFeedback("MISSED", "#C97A7E", true, { kind: "missed", pitch: rNote.pitch });
+        rInst.addHitFeedback("WRONG", "#C97A7E", true, { kind: "wrong", pitch: rNote.pitch });
+        if (rInst.hitTexts.length !== 0) {
+            throw new Error(`${rName} spawned forbidden popup on MISSED/WRONG: ${JSON.stringify(rInst.hitTexts)}`);
+        }
+    }
+
+    // (g) NoteEvaluator boundary guards: #5a early-hit sustain, #5b trailing duplicate, #5c isPostSongTail()
+    const evGuard = new NoteEvaluator({ mode: "flow", leftHand: true, rightHand: true });
+    evGuard.loadSong({
+        id: "eval_guard_test",
+        instrument: "ukulele",
+        bpm: 120,
+        notes: [
+            { pitch: 60, time: 1.0, duration: 0.30, string: 2, fret: 0, hand: "right" },
+            { pitch: 60, time: 1.35, duration: 0.30, string: 2, fret: 0, hand: "right" }
+        ]
+    });
+    if (evGuard.isPostSongTail() !== false) {
+        throw new Error("NoteEvaluator.isPostSongTail() must be false while notes remain pending");
+    }
+    const gHit0 = evGuard.evaluatePlayedNotes([60], 0.94); // #5a: slightly early hit (-0.06s)
+    if (!gHit0.hitMidis || gHit0.hitMidis.length !== 1 || !evGuard._isSustainedPreviousHit(60, 0.90)) {
+        throw new Error(`NoteEvaluator #5a early-hit sustain check failed: ${JSON.stringify(gHit0)}`);
+    }
+    const gDup = evGuard.evaluatePlayedNotes([60], 1.04); // #5b: trailing duplicate 100ms after beat 0 must NOT steal beat 1 (1.35s)
+    if ((gDup && gDup.hitMidis && gDup.hitMidis.length > 0) || evGuard.notes[1].state !== "pending") {
+        throw new Error(`NoteEvaluator #5b trailing duplicate stole beat 1: ${JSON.stringify(gDup)}, note1=${evGuard.notes[1].state}`);
+    }
+    const gHit1 = evGuard.evaluatePlayedNotes([60], 1.35);
+    if (!gHit1.hitMidis || gHit1.hitMidis.length !== 1 || evGuard.isPostSongTail() !== true) {
+        throw new Error(`NoteEvaluator #5c isPostSongTail() failed after final note hit: postTail=${evGuard.isPostSongTail()}`);
+    }
+    const tailGame = new GameEngine({ synth: testSynth, renderer: ukuRenderer, keyboard: null });
+    tailGame.setInstrumentContext({ instrument: "ukulele", renderer: ukuRenderer, keyboard: null, synth: ukuSynth });
+    tailGame.loadSong({
+        id: "post_tail_game_test",
+        instrument: "ukulele",
+        bpm: 120,
+        notes: [{ pitch: 60, time: 0.5, duration: 0.4, string: 2, fret: 0, hand: "right" }]
+    });
+    tailGame.isPlaying = true;
+    tailGame.currentTime = 0.5;
+    tailGame.handleUserInputNotes([60], "mic");
+    tailGame.currentTime = 1.25;
+    tailGame.handleUserInputNotes([67], "mic"); // Post-song tail bump must NOT count as wrong!
+    if (tailGame.evaluator.noteStats.wrong !== 0) {
+        throw new Error(`GameEngine post-song tail wrong-note guard failed: wrong=${tailGame.evaluator.noteStats.wrong}`);
+    }
+    print("PASS Round 1 Regressions: Real-WASM SignalsmithStretch Clipped 0.85x Part 1, Karaoke Lyric Sweep + Clean Cues, CHORD_COLOR_PALETTE (27 hues) + Sentence-Case Feedback Pills (4 Renderers), & NoteEvaluator #5a/#5b/#5c.");
 }
 
 // ============================================================================
@@ -5267,6 +5571,8 @@ routes = [
     "/audio_backing/l1_l2/ode_to_joy_band.m4a",
     "/audio_backing/l1_l2/frere_jacques_vocal.m4a",
     "/audio_backing/l1_l2/auld_lang_syne_band.m4a",
+    "/audio_backing/l1_l2/rain_rain_go_away_uku_band.m4a",
+    "/audio_backing/l1_l2/rain_rain_go_away_vocal.m4a",
     "/js/app.js",
     "/js/audio/acoustic_guide_sampler.js",
     "/js/audio/sampled_band_engine.js",
@@ -5475,8 +5781,14 @@ for gi_entry in ("audio_packs/", "learning_feedback/feedback_log.json", "learnin
 if 'exclude("**/*.tmp")' not in gradle_kts:
     errors.append('Missing exclude("**/*.tmp") in android/app/build.gradle.kts syncWebAssets')
 sync_block = gradle_kts.split("val syncWebAssets")[1].split("android {")[0] if "val syncWebAssets" in gradle_kts else ""
-if 'into("audio_packs")' in sync_block or 'into("learning_feedback")' in sync_block or 'into("audio_dataset")' in sync_block:
-    errors.append("syncWebAssets in android/app/build.gradle.kts must NEVER bundle audio_packs/, learning_feedback/, or unused audio_dataset/ into APK")
+if 'into("audio_packs")' in sync_block or 'into("learning_feedback")' in sync_block or 'into("audio_dataset")' in sync_block or 'into("feedback_data")' in sync_block:
+    errors.append("syncWebAssets in android/app/build.gradle.kts must NEVER bundle audio_packs/, learning_feedback/, unused audio_dataset/, or feedback_data/ into APK")
+for srv_fb_tok in ("_sanitize_feedback_round", "_sanitize_feedback_cleared_at", "clearedAt"):
+    if srv_fb_tok not in server_py:
+        errors.append(f"Missing feedback round/clearedAt parity token '{srv_fb_tok}' in server.py")
+for kt_fb_tok in ("FeedbackLogState", "readFeedbackLogState", "clearedAt"):
+    if kt_fb_tok not in app_data_store_kt:
+        errors.append(f"Missing feedback round/clearedAt parity token '{kt_fb_tok}' in AppDataStore.kt")
 
 kt_mimes = set(re.findall(r'endsWith\("(\.[a-z0-9]+)"\)', local_srv_kt))
 for req_mime_ext in (".m4a", ".opus", ".webm", ".sf3", ".wasm", ".mjs"):
@@ -5656,6 +5968,7 @@ for media_test_fn in (
 for fb_test_fn in (
     "createsUpsertsAndValidatesSessionFeedback",
     "filtersFeedbackComputesSummaryMathAndExportsJson",
+    "preservesFeedbackRoundAndClearedAtAcrossQueriesAndSaves",
     "persistsAtomicallyAndStaysIsolatedFromAllFourAcousticDatasets",
     "inventoriesL1L2BackingTracksAndStreamsRange206",
 ):

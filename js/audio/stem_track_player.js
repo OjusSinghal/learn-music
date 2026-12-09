@@ -1127,7 +1127,14 @@ export class StemTrackPlayer {
 
         try {
             if (isClipped) {
-                src.start(startAudioAt, bufferOffsetSec, audioSliceDur);
+                if (Math.abs(safeRate - 1.0) <= 0.002) {
+                    src.start(startAudioAt, bufferOffsetSec, sliceRawDur);
+                } else {
+                    src.start(startAudioAt, bufferOffsetSec);
+                    if (typeof src.stop === "function") {
+                        src.stop(stopAt);
+                    }
+                }
             } else {
                 src.start(startAudioAt, bufferOffsetSec);
             }

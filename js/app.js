@@ -101,6 +101,7 @@ import {
 } from "./curriculum/demo_songs.js";
 import {
     CHORD_THEORY_CATALOG,
+    getChordColorStyle,
     getChordUnlockInfo,
     getPianoChordGuide,
     LEVELS_3_TO_9_ROADMAP
@@ -322,6 +323,7 @@ export class PianoApp {
         this._activeOutputRouteType = "speaker";
         this._userVocalStemEnabled = true;
         this._lastLyricKey = null;
+        this._lastLyricProgressStr = null;
         this._isAudioLoading = false;
 
         // Isolated per-instrument Gamification & Progress Managers
@@ -464,6 +466,7 @@ export class PianoApp {
                     this.closeChordHelpPopover();
                 }
                 this._lastLyricKey = null;
+                this._lastLyricProgressStr = null;
                 this._syncLyricsForTime(timeSec);
                 if (opts && opts.isRestart) {
                     this._prepareSessionRecorder();
@@ -2304,6 +2307,7 @@ export class PianoApp {
             this._updateFeedbackDockButtonUI();
             if (typeof this.updateStudioLyricsUI === "function") {
                 this._lastLyricKey = null;
+                this._lastLyricProgressStr = null;
                 this._syncLyricsForTime(this.game?.currentTime || 0);
             }
             if (typeof this.updateSpeakerSafePillUI === "function") {
@@ -2574,6 +2578,7 @@ export class PianoApp {
         }
         this.updateTempoUI();
         this._lastLyricKey = null;
+        this._lastLyricProgressStr = null;
         this._syncLyricsForTime(this.game.currentTime);
         this.updateSpeakerSafePillUI();
         this._updateFeedbackDockButtonUI();
@@ -4513,6 +4518,7 @@ export class PianoApp {
         }
         this.updateTempoUI();
         this._lastLyricKey = null;
+        this._lastLyricProgressStr = null;
         this._syncLyricsForTime(this.game.currentTime);
         this.updateSpeakerSafePillUI();
         this._updateFeedbackDockButtonUI();
@@ -4522,35 +4528,145 @@ export class PianoApp {
         }
     }
 
-    _syncLyricsForTime(timeSec) {
-        const song = this.game?.song;
-        const lyrics = Array.isArray(song?.lyrics) ? song.lyrics : [];
-        if (this.isVocalMode() || lyrics.length === 0) {
-            this.updateStudioLyricsUI({ activeIndex: -1, current: null, next: null, hasLyrics: false });
-            return;
+    _computeLyricStateAtTime(lyrics, timeSec) {
+        if (!Array.isArray(lyrics) || lyrics.length === 0) {
+            return {
+                activeIndex: -1,
+                displayIndex: -1,
+                current: null,
+                displayLine: null,
+                next: null,
+                hasLyrics: false,
+                phase: "hidden",
+                isSinging: false,
+                progress: 0
+            };
         }
+
         const t = Number.isFinite(Number(timeSec)) ? Number(timeSec) : 0;
         let activeIndex = -1;
         let nextIndex = -1;
+        let prevIndex = -1;
+
         for (let i = 0; i < lyrics.length; i++) {
             const line = lyrics[i];
             const start = Number(line.time ?? line.t ?? 0);
-            const end = Number(line.endTime ?? line.end ?? (start + 4.0));
-            if (t >= start - 0.08 && t <= end) {
+            const rawEnd = Number(line.endTime ?? line.end ?? (start + 3.0));
+            const end = Math.max(start + 0.1, rawEnd);
+            if (t >= start && t <= end) {
                 activeIndex = i;
                 nextIndex = i + 1 < lyrics.length ? i + 1 : -1;
                 break;
             }
-            if (start > t && nextIndex === -1) {
+            if (end < t) {
+                prevIndex = i;
+            } else if (start > t && nextIndex === -1) {
                 nextIndex = i;
             }
         }
-        this.updateStudioLyricsUI({
-            activeIndex,
-            current: activeIndex >= 0 ? lyrics[activeIndex] : null,
-            next: nextIndex >= 0 ? lyrics[nextIndex] : null,
-            hasLyrics: true
-        });
+
+        if (activeIndex >= 0) {
+            const line = lyrics[activeIndex];
+            const start = Number(line.time ?? line.t ?? 0);
+            const end = Math.max(start + 0.1, Number(line.endTime ?? line.end ?? (start + 3.0)));
+            const progress = Math.max(0, Math.min(1, (t - start) / (end - start)));
+            return {
+                activeIndex,
+                displayIndex: activeIndex,
+                current: line,
+                displayLine: line,
+                next: nextIndex >= 0 ? lyrics[nextIndex] : null,
+                hasLyrics: true,
+                phase: "singing",
+                isSinging: true,
+                progress
+            };
+        }
+
+        // Graceful completion hold right after a line finishes singing so the final syllable stays lit
+        if (prevIndex >= 0) {
+            const prevLine = lyrics[prevIndex];
+            const prevEnd = Math.max(
+                Number(prevLine.time ?? prevLine.t ?? 0) + 0.1,
+                Number(prevLine.endTime ?? prevLine.end ?? 0)
+            );
+            const nextLine = nextIndex >= 0 ? lyrics[nextIndex] : null;
+            const nextStart = nextLine ? Number(nextLine.time ?? nextLine.t ?? Infinity) : Infinity;
+            const gapToNext = Number.isFinite(nextStart) ? Math.max(0, nextStart - prevEnd) : 1.2;
+            const holdDur = nextLine ? Math.min(0.45, gapToNext * 0.5) : 0.60;
+            if (t - prevEnd <= holdDur) {
+                return {
+                    activeIndex: prevIndex,
+                    displayIndex: prevIndex,
+                    current: prevLine,
+                    displayLine: prevLine,
+                    next: nextLine,
+                    hasLyrics: true,
+                    phase: "complete",
+                    isSinging: false,
+                    progress: 1
+                };
+            }
+        }
+
+        if (nextIndex >= 0) {
+            return {
+                activeIndex: -1,
+                displayIndex: nextIndex,
+                current: null,
+                displayLine: lyrics[nextIndex],
+                next: null,
+                hasLyrics: true,
+                phase: "preview",
+                isSinging: false,
+                progress: 0
+            };
+        }
+
+        return {
+            activeIndex: -1,
+            displayIndex: -1,
+            current: null,
+            displayLine: null,
+            next: null,
+            hasLyrics: true,
+            phase: "outro",
+            isSinging: false,
+            progress: 0
+        };
+    }
+
+    _syncLyricsForTime(timeSec) {
+        const song = this.game?.song;
+        const lyrics = Array.isArray(song?.lyrics) ? song.lyrics : [];
+        if (this.isVocalMode() || lyrics.length === 0) {
+            this.updateStudioLyricsUI({
+                activeIndex: -1,
+                displayIndex: -1,
+                current: null,
+                displayLine: null,
+                next: null,
+                hasLyrics: false,
+                phase: "hidden",
+                isSinging: false,
+                progress: 0
+            });
+            return;
+        }
+        const gameState = (this.game && typeof this.game.getActiveLyricState === "function")
+            ? this.game.getActiveLyricState()
+            : null;
+        if (
+            gameState &&
+            gameState.hasLyrics &&
+            typeof gameState.phase === "string" &&
+            Number.isFinite(gameState.progress) &&
+            (timeSec === undefined || !Number.isFinite(Number(timeSec)) || Math.abs(Number(timeSec) - (this.game?.currentTime ?? 0)) <= 0.02)
+        ) {
+            this.updateStudioLyricsUI(gameState);
+            return;
+        }
+        this.updateStudioLyricsUI(this._computeLyricStateAtTime(lyrics, timeSec));
     }
 
     updateStudioLyricsUI(lyricState) {
@@ -4561,8 +4677,11 @@ export class PianoApp {
         if (this.isVocalMode() || !lyricState || !lyricState.hasLyrics) {
             if (this._lastLyricKey !== "HIDDEN") {
                 bar.style.display = "none";
-                bar.classList?.remove("is-singing");
-                if (this.dom.studioLyricsCurrent) this.dom.studioLyricsCurrent.textContent = "";
+                bar.classList?.remove("is-singing", "is-karaoke-sweep", "is-preview", "is-line-complete", "is-outro");
+                if (this.dom.studioLyricsCurrent) {
+                    this.dom.studioLyricsCurrent.textContent = "";
+                    this.dom.studioLyricsCurrent.style?.setProperty?.("--lyric-progress", "0%");
+                }
                 if (this.dom.studioLyricsTranslation) {
                     this.dom.studioLyricsTranslation.textContent = "";
                     this.dom.studioLyricsTranslation.style.display = "none";
@@ -4572,6 +4691,7 @@ export class PianoApp {
                     this.dom.studioLyricsNext.style.display = "none";
                 }
                 this._lastLyricKey = "HIDDEN";
+                this._lastLyricProgressStr = null;
                 if (wasVisible && typeof this._handleStudioResize === "function") {
                     this._handleStudioResize();
                 }
@@ -4581,51 +4701,59 @@ export class PianoApp {
 
         const cur = lyricState.current || null;
         const nxt = lyricState.next || null;
-        const key = `${lyricState.activeIndex}|${cur?.text || ""}|${cur?.translation || ""}|${nxt?.text || ""}`;
-        if (this._lastLyricKey === key) return;
-        this._lastLyricKey = key;
+        const displayLine = lyricState.displayLine !== undefined ? lyricState.displayLine : (cur || nxt || null);
+        const phase = typeof lyricState.phase === "string"
+            ? lyricState.phase
+            : (cur ? "singing" : (nxt ? "preview" : "outro"));
+        const isSinging = phase === "singing";
+        const isComplete = phase === "complete";
+        const isPreview = phase === "preview";
+        const isOutro = phase === "outro";
+        let progress = 0;
+        if (Number.isFinite(Number(lyricState.progress))) {
+            progress = Math.max(0, Math.min(1, Number(lyricState.progress)));
+        } else if (isComplete) {
+            progress = 1;
+        } else if (isSinging && cur) {
+            const tNow = Number.isFinite(Number(this.game?.currentTime)) ? Number(this.game.currentTime) : 0;
+            const s = Number(cur.time ?? cur.t ?? 0);
+            const e = Math.max(s + 0.1, Number(cur.endTime ?? cur.end ?? (s + 3.0)));
+            progress = Math.max(0, Math.min(1, (tNow - s) / (e - s)));
+        }
 
-        bar.style.display = "flex";
-        bar.classList?.toggle("is-singing", Boolean(cur));
+        const primaryText = displayLine ? (displayLine.text || "") : (isOutro ? "Instrumental Outro" : "");
+        const translationText = displayLine && displayLine.translation ? String(displayLine.translation).trim() : "";
+        const nextText = (isSinging || isComplete) && nxt?.text ? `Next: ${nxt.text}` : "";
 
-        if (cur) {
-            if (this.dom.studioLyricsCurrent) {
-                this.dom.studioLyricsCurrent.textContent = cur.text || "";
+        const key = `${phase}|${lyricState.displayIndex ?? lyricState.activeIndex}|${primaryText}|${translationText}|${nextText}`;
+        if (this._lastLyricKey !== key) {
+            this._lastLyricKey = key;
+
+            bar.style.display = "flex";
+            bar.classList?.add("is-karaoke-sweep");
+            bar.classList?.toggle("is-singing", isSinging);
+            bar.classList?.toggle("is-line-complete", isComplete);
+            bar.classList?.toggle("is-preview", isPreview);
+            bar.classList?.toggle("is-outro", isOutro);
+
+            if (this.dom.studioLyricsCurrent && this.dom.studioLyricsCurrent.textContent !== primaryText) {
+                this.dom.studioLyricsCurrent.textContent = primaryText;
             }
             if (this.dom.studioLyricsTranslation) {
-                const tr = cur.translation ? String(cur.translation).trim() : "";
-                this.dom.studioLyricsTranslation.textContent = tr;
-                this.dom.studioLyricsTranslation.style.display = tr ? "" : "none";
+                this.dom.studioLyricsTranslation.textContent = translationText;
+                this.dom.studioLyricsTranslation.style.display = translationText ? "" : "none";
             }
             if (this.dom.studioLyricsNext) {
-                this.dom.studioLyricsNext.textContent = nxt?.text ? `Next: ${nxt.text}` : "";
-                this.dom.studioLyricsNext.style.display = nxt?.text ? "" : "none";
+                this.dom.studioLyricsNext.textContent = nextText;
+                this.dom.studioLyricsNext.style.display = nextText ? "" : "none";
             }
-        } else if (nxt) {
-            if (this.dom.studioLyricsCurrent) {
-                this.dom.studioLyricsCurrent.textContent = `♪ ${nxt.text || ""}`;
-            }
-            if (this.dom.studioLyricsTranslation) {
-                const tr = nxt.translation ? String(nxt.translation).trim() : "";
-                this.dom.studioLyricsTranslation.textContent = tr;
-                this.dom.studioLyricsTranslation.style.display = tr ? "" : "none";
-            }
-            if (this.dom.studioLyricsNext) {
-                this.dom.studioLyricsNext.textContent = "";
-                this.dom.studioLyricsNext.style.display = "none";
-            }
-        } else {
-            if (this.dom.studioLyricsCurrent) {
-                this.dom.studioLyricsCurrent.textContent = "♪ Instrumental Outro";
-            }
-            if (this.dom.studioLyricsTranslation) {
-                this.dom.studioLyricsTranslation.textContent = "";
-                this.dom.studioLyricsTranslation.style.display = "none";
-            }
-            if (this.dom.studioLyricsNext) {
-                this.dom.studioLyricsNext.textContent = "";
-                this.dom.studioLyricsNext.style.display = "none";
-            }
+        }
+
+        // Smooth 60 FPS constant-speed karaoke sweep via single CSS custom property (zero layout thrash)
+        const pctStr = `${(progress * 100).toFixed(2)}%`;
+        if (this.dom.studioLyricsCurrent && this._lastLyricProgressStr !== pctStr) {
+            this._lastLyricProgressStr = pctStr;
+            this.dom.studioLyricsCurrent.style?.setProperty?.("--lyric-progress", pctStr);
         }
 
         if (!wasVisible && typeof this._handleStudioResize === "function") {
@@ -5697,7 +5825,9 @@ export class PianoApp {
         st.guide = guide;
 
         if (this.dom.chordHelpSymbol) {
-            this.dom.chordHelpSymbol.textContent = guide.symbol || brick.chordSymbol || "Chord";
+            const sym = guide.symbol || brick.chordSymbol || "Chord";
+            const cStyle = getChordColorStyle(sym);
+            this.dom.chordHelpSymbol.innerHTML = `<span class="chord-help-color-dot" style="background:${escapeHtml(cStyle.mid)};border-color:${escapeHtml(cStyle.accent)}" aria-hidden="true"></span>${escapeHtml(sym)}`;
         }
         if (this.dom.chordHelpQuality) {
             const qText = guide.qualityLabel || (guide.displayName && guide.displayName !== guide.symbol ? guide.displayName : "");
@@ -6741,7 +6871,7 @@ export class PianoApp {
                     }
                 ],
                 handOrder: "",
-                playAlongHint: "During play-along, notes you play accurately turn sage green — open strings use pearl ivory so you can tell unplayed vs. hit notes apart immediately."
+                playAlongHint: "Chord strum bricks use a unique color per chord so changes stand out at a glance, while fretboard dots and plucked tab notes use the finger colors above. Accurate play-along hits turn sage green."
             };
         }
 
@@ -6792,7 +6922,7 @@ export class PianoApp {
                     }
                 ],
                 handOrder: "",
-                playAlongHint: "During play-along, notes you play accurately turn sage green — open strings use pearl ivory so you can tell unplayed vs. hit notes apart immediately."
+                playAlongHint: "Chord strum bricks use a unique color per chord so changes stand out at a glance, while fretboard dots and plucked tab notes use the finger colors above. Accurate play-along hits turn sage green."
             };
         }
 

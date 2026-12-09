@@ -252,6 +252,25 @@ def _sanitize_session_metrics(raw_metrics):
     return clean
 
 
+def _sanitize_feedback_round(raw):
+    if isinstance(raw, bool) or raw is None:
+        return 1
+    if isinstance(raw, int):
+        return raw if raw >= 1 else 1
+    try:
+        parsed = int(str(raw).strip())
+        return parsed if parsed >= 1 else 1
+    except Exception:
+        return 1
+
+
+def _sanitize_feedback_cleared_at(raw):
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.replace("\x00", "").strip()[:64]
+    return cleaned or None
+
+
 def _load_feedback_log():
     if os.path.isfile(FEEDBACK_LOG_PATH):
         try:
@@ -261,12 +280,20 @@ def _load_feedback_log():
                 entries = [e for e in data["entries"] if isinstance(e, dict)]
                 return {
                     "version": FEEDBACK_SCHEMA_VERSION,
+                    "round": _sanitize_feedback_round(data.get("round")),
+                    "clearedAt": _sanitize_feedback_cleared_at(data.get("clearedAt")),
                     "updatedAt": data.get("updatedAt"),
                     "entries": entries,
                 }
         except Exception:
             pass
-    return {"version": FEEDBACK_SCHEMA_VERSION, "updatedAt": None, "entries": []}
+    return {
+        "version": FEEDBACK_SCHEMA_VERSION,
+        "round": 1,
+        "clearedAt": None,
+        "updatedAt": None,
+        "entries": [],
+    }
 
 
 def _compute_feedback_summary(entries):
@@ -426,6 +453,8 @@ def _save_feedback_entry(payload):
 
     with FEEDBACK_LOCK:
         log_data = _load_feedback_log()
+        log_round = _sanitize_feedback_round(log_data.get("round"))
+        cleared_at = _sanitize_feedback_cleared_at(log_data.get("clearedAt"))
         entries = list(log_data.get("entries", []))
         existing_idx = next((i for i, e in enumerate(entries) if e.get("id") == entry_id), None)
         created_ts = (
@@ -465,6 +494,8 @@ def _save_feedback_entry(payload):
         entries.sort(key=lambda e: (str(e.get("timestamp") or ""), str(e.get("id") or "")), reverse=True)
         updated_log = {
             "version": FEEDBACK_SCHEMA_VERSION,
+            "round": log_round,
+            "clearedAt": cleared_at,
             "updatedAt": now_iso,
             "entries": entries,
         }
@@ -476,6 +507,8 @@ def _save_feedback_entry(payload):
 
     return {
         "ok": True,
+        "round": log_round,
+        "clearedAt": cleared_at,
         "entry": entry,
         "totalCount": total_count,
     }
@@ -484,6 +517,8 @@ def _save_feedback_entry(payload):
 def _query_feedback(instrument=None, level=None, lesson_id=None, part_id=None, include_exported_at=False):
     with FEEDBACK_LOCK:
         log_data = _load_feedback_log()
+        log_round = _sanitize_feedback_round(log_data.get("round"))
+        cleared_at = _sanitize_feedback_cleared_at(log_data.get("clearedAt"))
         all_entries = list(log_data.get("entries", []))
     filtered = _filter_feedback_entries(
         all_entries,
@@ -496,6 +531,8 @@ def _query_feedback(instrument=None, level=None, lesson_id=None, part_id=None, i
     resp = {
         "ok": True,
         "version": FEEDBACK_SCHEMA_VERSION,
+        "round": log_round,
+        "clearedAt": cleared_at,
         "count": len(filtered),
         "totalCount": len(all_entries),
         "summary": summary,

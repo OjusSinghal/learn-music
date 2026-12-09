@@ -42,6 +42,7 @@ const VOCAL_FEEDBACK_PALETTE = {
         dark: "#418E67",
         stroke: "rgba(94, 184, 138, 0.56)",
         ripple: "#76C99E",
+        glowRgb: "94, 184, 138",
         text: "#FFFFFF",
         label: "Perfect",
         rank: 0
@@ -52,6 +53,7 @@ const VOCAL_FEEDBACK_PALETTE = {
         dark: "#76B091",
         stroke: "rgba(159, 214, 183, 0.56)",
         ripple: "#B7E3CA",
+        glowRgb: "159, 214, 183",
         text: "#10231A",
         label: "Good",
         rank: 1
@@ -62,6 +64,7 @@ const VOCAL_FEEDBACK_PALETTE = {
         dark: "#AE8F49",
         stroke: "rgba(217, 184, 108, 0.58)",
         ripple: "#E6CC8C",
+        glowRgb: "217, 184, 108",
         text: "#1F190C",
         label: "Early",
         rank: 2
@@ -72,6 +75,7 @@ const VOCAL_FEEDBACK_PALETTE = {
         dark: "#AE8F49",
         stroke: "rgba(217, 184, 108, 0.58)",
         ripple: "#E6CC8C",
+        glowRgb: "217, 184, 108",
         text: "#1F190C",
         label: "Late",
         rank: 2
@@ -84,11 +88,18 @@ const VOCAL_FEEDBACK_PALETTE = {
         gradMid: "rgba(201, 122, 126, 0.36)",
         gradBot: "rgba(155, 87, 91, 0.44)",
         stroke: "rgba(201, 122, 126, 0.48)",
+        glowRgb: "201, 122, 126",
         text: "rgba(241, 218, 220, 0.80)",
         label: "Missed",
         rank: 3
     }
 };
+
+function _formatFeedbackLabel(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+}
 
 function _normalizeVocalFeedbackKind(text, meta = null) {
     const raw = (meta && (meta.quality || meta.kind)) || text || "";
@@ -505,27 +516,37 @@ export class VocalPitchRenderer {
             });
         }
 
-        const formattedLabel = pal.label;
+        const formattedLabel = _formatFeedbackLabel(pal.label);
 
-        const recentWhisper = this.hitTexts.find((ht) => (now - ht.createdAt) < 120);
-        if (recentWhisper) {
-            const prevRank = Number.isFinite(recentWhisper.rank) ? recentWhisper.rank : 0;
+        const recentPopup = this.hitTexts.find((ht) => (now - ht.createdAt) < 120);
+        if (recentPopup) {
+            const prevRank = Number.isFinite(recentPopup.rank) ? recentPopup.rank : 0;
             if (pal.rank > prevRank) {
-                recentWhisper.text = formattedLabel;
-                recentWhisper.color = subtleColor;
-                recentWhisper.rank = pal.rank;
+                recentPopup.text = formattedLabel;
+                recentPopup.color = subtleColor;
+                recentPopup.tier = kind;
+                recentPopup.glowRgb = pal.glowRgb;
+                recentPopup.rank = pal.rank;
             }
             return;
         }
-        const labelY = Math.max(layout.topBarHeight + 18, layout.deckTop - 18);
+        if (this.hitTexts.length > 0) {
+            this.hitTexts.length = 0;
+        }
+        const labelY = Math.max(
+            layout.topBarHeight + (layout.isCompactH ? 16 : 19),
+            layout.deckTop - (layout.isCompactH ? 12 : 16)
+        );
         this.hitTexts.push({
             text: formattedLabel,
             color: subtleColor,
+            tier: kind,
+            glowRgb: pal.glowRgb,
             rank: pal.rank,
             x: layout.playheadX,
             y: labelY,
             createdAt: now,
-            duration: 540
+            duration: 820
         });
     }
 
@@ -2433,28 +2454,63 @@ export class VocalPitchRenderer {
             ctx.restore();
         }
 
-        // 4. Deduplicated Whisper Micro-Typography Labels (positive only)
+        // 4. Deduplicated Frosted-Obsidian Sentence-Case Feedback Pill Popups (positive only)
+        const isCompactStage = Boolean(layout.isCompactH) || (layout.h || 380) < 220;
+        const popupFontPx = isCompactStage ? 13.5 : 15.5;
+        const popupPillH = isCompactStage ? 24 : 28;
+        const popupPadX = isCompactStage ? 10 : 13;
+        const popupMinW = isCompactStage ? 56 : 68;
+        const minPopupCenterY = (layout.topBarHeight || 40) + popupPillH * 0.5 + 4;
+
         for (let i = this.hitTexts.length - 1; i >= 0; i--) {
             const hit = this.hitTexts[i];
             const elapsed = now - hit.createdAt;
-            const dur = hit.duration || 540;
+            const dur = hit.duration || 820;
             if (elapsed > dur) {
                 this.hitTexts.splice(i, 1);
                 continue;
             }
-            const t = elapsed / dur;
-            const fadeIn = Math.min(1, t / 0.18);
-            const fadeOut = 1 - Math.pow(t, 1.6);
-            const alpha = 0.76 * fadeIn * fadeOut;
-            const liftY = hit.y - t * 6;
+            const t = _clamp(elapsed / dur, 0, 1);
+            const fadeIn = Math.min(1, t / 0.12);
+            const fadeOut = t <= 0.58 ? 1 : (1 - Math.pow((t - 0.58) / 0.42, 1.5));
+            const alpha = 0.96 * fadeIn * fadeOut;
+            const scale = t < 0.16 ? (0.90 + 0.12 * Math.sin((t / 0.16) * Math.PI * 0.68)) : 1.0;
+            const liftOffset = (1 - Math.pow(1 - t, 2)) * 14;
+            const liftY = Math.max(minPopupCenterY, hit.y - liftOffset);
+            const displayLabel = _formatFeedbackLabel(hit.text);
+            const pal = VOCAL_FEEDBACK_PALETTE[hit.tier] || VOCAL_FEEDBACK_PALETTE.good;
+            const glowRgb = hit.glowRgb || pal.glowRgb;
 
             ctx.save();
             ctx.globalAlpha = alpha;
-            ctx.fillStyle = hit.color;
-            ctx.font = "600 10px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
+            const curFontPx = Number((popupFontPx * scale).toFixed(1));
+            const curPillH = popupPillH * scale;
+
+            ctx.font = `700 ${curFontPx}px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif`;
+            const textW = ctx.measureText ? ctx.measureText(displayLabel).width : displayLabel.length * (curFontPx * 0.58);
+            const pillW = Math.max(popupMinW * scale, textW + popupPadX * 2 * scale);
+            const pillX = hit.x - pillW * 0.5;
+            const pillY = liftY - curPillH * 0.5;
+
+            ctx.shadowColor = "rgba(4, 7, 14, 0.58)";
+            ctx.shadowBlur = 10;
+            ctx.shadowOffsetY = 3;
+            ctx.fillStyle = "rgba(11, 16, 26, 0.90)";
+            ctx.beginPath();
+            this.drawPill(ctx, pillX, pillY, pillW, curPillH, curPillH * 0.5);
+            ctx.fill();
+
+            ctx.shadowColor = "transparent";
+            ctx.shadowBlur = 0;
+            ctx.shadowOffsetY = 0;
+            ctx.strokeStyle = `rgba(${glowRgb}, 0.68)`;
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+
+            ctx.fillStyle = hit.color || pal.ripple;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.fillText(String(hit.text).toUpperCase(), hit.x, liftY);
+            ctx.fillText(displayLabel, hit.x, liftY + 0.5);
             ctx.restore();
         }
     }

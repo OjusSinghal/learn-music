@@ -173,6 +173,7 @@ export class UkulelePolyphonicDetector {
         this.lastNoteTriggerMs = new Float64Array(TOTAL_PITCHES);
         this.lastNoteTriggerMs.fill(-1e9);
         this.prevKeyEnergy = new Float32Array(TOTAL_PITCHES);
+        this.prev2KeyEnergy = new Float32Array(TOTAL_PITCHES);
         this.prevKeyH1 = new Float32Array(TOTAL_PITCHES);
         this.prev2KeyH1 = new Float32Array(TOTAL_PITCHES);
         this.currKeyH1 = new Float32Array(TOTAL_PITCHES);
@@ -184,8 +185,11 @@ export class UkulelePolyphonicDetector {
         // Adaptive Strum-Aggregation state (with per-voice persistence tracking to prune body-thump ghosts)
         this.strumBuffer = new Map(); // midi -> noteObj
         this.strumMeta = new Map();   // midi -> { firstMs, lastSeenMs, seenFrames, peakAct, lastAct }
+        this.strumActiveSeen = new Map(); // midi -> { seenFrames, peakRel, noteObj } for held chord voices during re-strum
         this.strumStartMs = 0;
         this.strumActive = false;
+        this.strumHadAttack = false;
+        this.strumMinWinRms = Infinity;
         this.strumLastAddedMs = 0;
 
         // Smoothed tuner & same-pitch string-position EMA state
@@ -268,6 +272,7 @@ export class UkulelePolyphonicDetector {
         this.lastNoteTriggerMs.fill(-1e9);
         this.prevCleanSpec.fill(0);
         this.prevKeyEnergy.fill(0);
+        this.prev2KeyEnergy.fill(0);
         this.prevKeyH1.fill(0);
         this.prev2KeyH1.fill(0);
         this.currKeyH1.fill(0);
@@ -277,7 +282,10 @@ export class UkulelePolyphonicDetector {
         this.prevFlux = 0;
         this.strumBuffer.clear();
         this.strumMeta.clear();
+        this.strumActiveSeen.clear();
         this.strumActive = false;
+        this.strumHadAttack = false;
+        this.strumMinWinRms = Infinity;
         this.strumStartMs = 0;
         this.strumLastAddedMs = 0;
         this._tunerSmoothFreq = 0;
@@ -766,7 +774,30 @@ export class UkulelePolyphonicDetector {
         // Scale margin by goodness-of-fit to the winning centroid so out-of-distribution plucks
         // never emit overconfident (>0.78) false wrong-string rejections.
         const fitFactor = 1.0 / (1.0 + bestDist * 0.55);
-        const confidence = Math.round((1.0 / (1.0 + Math.exp(-margin * fitFactor * 1.15))) * 1000) / 1000;
+        let confidence = 1.0 / (1.0 + Math.exp(-margin * fitFactor * 1.15));
+        // Honest acoustic uncertainty calibration:
+        // 1. On early attack frames (feat.count < 3, before inharmonicity B settles), right-hand pluck
+        //    position (thumb pad near 12th-fret node vs nail near bridge) shifts r2/r3/r4 by 15-25 dB —
+        //    overlapping open E·O/A·O with fretted C·f4/G·f2 and firm E·f3 with G·O. Keep the best
+        //    string label for tuner/fretboard UI, but cap single/two-frame acoustic confidence below
+        //    NoteEvaluator's 0.78 hard-rejection threshold.
+        // 2. Even in steady state without strong inharmonicity B separation, dark thumb plucks on open
+        //    strings (E·O, A·O, G·O) and moderately bright fretted plucks (E·f3) overlap spectrally.
+        if (feat.count < 3) {
+            confidence = Math.min(confidence, 0.70);
+        } else if (openPos && fretPos) {
+            const bConfirmsFret = Boolean(
+                useB &&
+                Math.abs(feat.b - fretPos.inharmonicityB) < Math.abs(feat.b - openPos.inharmonicityB) &&
+                Math.abs(feat.b - openPos.inharmonicityB) > 0.00022
+            );
+            if (bestPos === fretPos && gapUb > 0.35 && !bConfirmsFret) {
+                confidence = Math.min(confidence, 0.72);
+            } else if (bestPos === openPos && gapUb > 0.35 && measUb < openUb * 0.72 && !hasHighOvertones) {
+                confidence = Math.min(confidence, 0.72);
+            }
+        }
+        confidence = Math.round(confidence * 1000) / 1000;
         return {
             detectedString: bestPos.string,
             detectedFret: bestPos.fret,
@@ -849,7 +880,7 @@ export class UkulelePolyphonicDetector {
         return Math.sqrt(winSumSq / this.windowPowerNorm);
     }
 
-    _flushStrumBuffer(now, frameMidiSet, expectedMidis, earlyExpected = false) {
+    _flushStrumBuffer(now, frameMidiSet, expectedMidis, earlyExpected = false, isChordExpected = false) {
         let kept = [];
         for (const [m, noteObj] of this.strumBuffer.entries()) {
             const meta = this.strumMeta.get(m) || { lastSeenMs: now, seenFrames: 1, peakAct: 0 };
@@ -881,17 +912,55 @@ export class UkulelePolyphonicDetector {
                 kept = [this.strumBuffer.get(bestMidi)];
             }
         }
+        // Strum-coincident held chord voice inclusion:
+        // During repeated chord strums (e.g. D-D-D-D or D-D-U-U-D-U on C / F / G7), already-ringing
+        // strings from the prior strum stay in activeHoldFrames and may rise <1.75x on a gentle re-strum.
+        // When a genuine new strum attack occurred (`strumHadAttack`) and produced at least one fresh onset,
+        // include any other score-expected chord voice that is actively detected in Stage 5 during this strum
+        // window and has not triggered within this strum yet.
+        if (isChordExpected && expectedMidis && expectedMidis.size >= 2 && this.strumHadAttack && kept.length > 0) {
+            const keptSet = new Set(kept.map((n) => n.midi));
+            for (const [m, seen] of this.strumActiveSeen.entries()) {
+                if (keptSet.has(m) || !expectedMidis.has(m)) continue;
+                const ki = m - ABS_MIN_MIDI;
+                if (ki < 0 || ki >= TOTAL_PITCHES) continue;
+                const timeSinceLast = now - this.lastNoteTriggerMs[ki];
+                if (timeSinceLast < 170 || this.lastNoteTriggerMs[ki] >= this.strumStartMs - 90) continue;
+                if (frameMidiSet.has(m) && (seen.seenFrames >= 2 || seen.peakRel >= 0.12) && seen.peakRel >= 0.08 && seen.noteObj) {
+                    const coNote = { ...seen.noteObj, isNewNoteOn: true };
+                    kept.push(coNote);
+                    keptSet.add(m);
+                    this.lastNoteTriggerMs[ki] = now;
+                }
+            }
+        }
         const rawDelayMs = (Number.isFinite(now) && Number.isFinite(this.strumStartMs))
             ? Math.round(now - this.strumStartMs)
             : 0;
         const flushDelayMs = Math.max(0, Math.min(160, rawDelayMs));
-        kept = kept.sort((a, b) => a.midi - b.midi).slice(0, this.maxVoices);
+        // Enforce 4-string physical cap by priority (score-expected & strongest voices first),
+        // NEVER by blindly slicing sorted MIDI (which would drop the highest A-string voice like C5=72!).
+        if (kept.length > this.maxVoices) {
+            kept.sort((a, b) => {
+                const expA = expectedMidis && expectedMidis.has(a.midi) ? 1 : 0;
+                const expB = expectedMidis && expectedMidis.has(b.midi) ? 1 : 0;
+                if (expA !== expB) return expB - expA;
+                const actA = (this.strumMeta.get(a.midi)?.peakAct) || a._act || 0;
+                const actB = (this.strumMeta.get(b.midi)?.peakAct) || b._act || 0;
+                return actB - actA;
+            });
+            kept.length = this.maxVoices;
+        }
+        kept.sort((a, b) => a.midi - b.midi);
         for (let i = 0; i < kept.length; i++) {
             kept[i].onsetDelayMs = flushDelayMs;
         }
         this.strumBuffer.clear();
         this.strumMeta.clear();
+        this.strumActiveSeen.clear();
         this.strumActive = false;
+        this.strumHadAttack = false;
+        this.strumMinWinRms = Infinity;
         return kept;
     }
 
@@ -937,12 +1006,13 @@ export class UkulelePolyphonicDetector {
                 this.prev2KeyH1[ki] = this.prevKeyH1[ki] * 0.4;
                 this.prevKeyH1[ki] *= 0.4;
                 if (this.activeHoldFrames[ki] > 0) this.activeHoldFrames[ki]--;
+                this.prev2KeyEnergy[ki] = this.prevKeyEnergy[ki] * 0.4;
                 this.prevKeyEnergy[ki] *= 0.4;
             }
             // Flush any pending strum buffer immediately if audio drops to silence
             let flushedOnsets = [];
             if (this.strumActive && this.strumBuffer.size > 0) {
-                flushedOnsets = this._flushStrumBuffer(now, new Set(), expectedMidis, false);
+                flushedOnsets = this._flushStrumBuffer(now, new Set(), expectedMidis, false, isChordExpected);
             }
             return this._emptyResult(rms, {
                 silence: flushedOnsets.length === 0,
@@ -955,7 +1025,14 @@ export class UkulelePolyphonicDetector {
         // When a fresh pluck/strum enters the outer ~20ms right skirt of the 85.3ms Blackman-Harris window,
         // winRms << rms and the FFT sees only a truncated wooden body-thump / smeared edge impulse.
         // Wait 1-2 hops (~21-42ms) for the energy to reach the center of the window while keeping held sustain alive.
-        if (winRms < rms * 0.70) {
+        // During loud staggered chord sweeps (e.g. G4->C4->E4->C5 where louder strings continuously enter
+        // the right skirt while G4 is already centered at >=5.5x rmsGate), relax the ratio gate to 0.52 so
+        // the leading G4 string is not blinded across 3-4 consecutive hops.
+        const edgeRatioGate =
+            isChordExpected && (this.strumActive || winRms >= this.rmsGate * 5.5)
+                ? 0.52
+                : 0.70;
+        if (winRms < rms * edgeRatioGate) {
             this.prevRms = rms;
             this.prevWinRms = winRms;
             const heldNotes = [];
@@ -1312,13 +1389,57 @@ export class UkulelePolyphonicDetector {
 
         for (let i = 0; i < numCands; i++) {
             const ki = filteredCandidates[i];
-            const act = acts[ki];
-            if (act < refAct * 0.11) continue;
-
+            let act = acts[ki];
             const midi = ABS_MIN_MIDI + ki;
-            const rel = act / refAct;
             const st = keyStats[ki];
             const isExpected = Boolean(expectedMidis && expectedMidis.has(midi));
+
+            // Stage 5 Octave-Voice h4-Excess Rescue:
+            // When a lower-octave string's calibrated template has a bright h2 (e.g. C4 h2/h1=0.712),
+            // warm thumb strums of C Major (C4+C5) saturate vHat[523 Hz] with C4 and starve acts[C5]
+            // even when C5's 2nd harmonic (1046.5 Hz = C4's h4, where C4's calibrated h4/h1 is only 0.006!)
+            // proves an unmistakably vibrating C5 string.
+            let octH4Rescued = false;
+            // Guard against perfect-fifth 3rd-harmonic collision: (midi - 7).h3 === midi.h2
+            // (e.g. F4.h3 = 1047.7 Hz sits in the exact same bin as C5.h2 = 1046.5 Hz during an F chord!).
+            const fifthBlocksH4 = (midi - 7 >= this.minMidi) && (acceptedActs[midi - 7] > refAct * 0.16);
+            if (isExpected && isChordExpected && !fifthBlocksH4 && midi - 12 >= this.minMidi && acceptedActs[midi - 12] > 0) {
+                const lowMidi = midi - 12;
+                const lowKi = lowMidi - ABS_MIN_MIDI;
+                const lowStats = keyStats[lowKi];
+                const lowTmpl = this.keyTemplates[lowKi];
+                if (lowStats && lowTmpl) {
+                    const lowH1 = lowStats.hPeaks[1] || 1e-6;
+                    const highH1Pk = st.hPeaks[1] || 0;
+                    const highH2Pk = st.hPeaks[2] || 0;
+                    const expectedH4Ratio = Math.max(0.025, (lowTmpl[3] || 0.03) / Math.max(0.12, lowTmpl[0] || 0.75));
+                    const h4Excess = (highH2Pk / lowH1) / expectedH4Ratio;
+                    if (
+                        highH2Pk >= maxClean * 0.018 &&
+                        h4Excess >= 1.6 &&
+                        highH1Pk >= highH2Pk * 0.65 &&
+                        highH1Pk >= maxClean * 0.05
+                    ) {
+                        const tmplH2 = Math.max(0.20, this.keyTemplates[ki]?.[1] || 0.35);
+                        const impliedAct = Math.min(refAct * 0.35, Math.max(refAct * 0.14, (highH2Pk / tmplH2) * 1.15));
+                        if (impliedAct > act) {
+                            act = impliedAct;
+                            octH4Rescued = true;
+                        }
+                    }
+                }
+            }
+
+            const expectedChordSoftVoice =
+                isExpected &&
+                isChordExpected &&
+                st.hasH1 &&
+                st.hPeaks[1] >= maxClean * 0.045 &&
+                st.completeness >= 0.55;
+            const floorRel = expectedChordSoftVoice ? 0.055 : 0.11;
+            if (act < refAct * floorRel) continue;
+
+            const rel = act / refAct;
 
             // Symmetric adjacent semitone skirt guard (checks BOTH ki-1 and ki+1!)
             if (!isExpected) {
@@ -1350,7 +1471,8 @@ export class UkulelePolyphonicDetector {
                     const h4Excess = (highH2Pk / lowH1) / expectedH4Ratio;
 
                     if (isExpected) {
-                        if (act < lowAct * 0.14 && octaveExcess < 1.15 && h4Excess < 2.2) {
+                        const fifthPollutesH4 = (midi - 7 >= this.minMidi) && (acceptedActs[midi - 7] > refAct * 0.16);
+                        if (!octH4Rescued && act < lowAct * 0.14 && octaveExcess < 1.15 && (fifthPollutesH4 || h4Excess < 1.8)) {
                             isOvertoneArtifact = true;
                             break;
                         }
@@ -1397,7 +1519,7 @@ export class UkulelePolyphonicDetector {
 
             let minThresh;
             if (expectedMidis) {
-                minThresh = isExpected ? 0.12 : 0.36;
+                minThresh = isExpected ? (expectedChordSoftVoice ? 0.06 : 0.12) : 0.36;
             } else if (strongPolyCount >= 3 && st.completeness >= 0.78) {
                 minThresh = 0.12;
             } else {
@@ -1468,6 +1590,7 @@ export class UkulelePolyphonicDetector {
                 } else {
                     this.keyStringFeat[ki] = null;
                 }
+                this.prev2KeyEnergy[ki] = this.prevKeyEnergy[ki];
                 this.prevKeyEnergy[ki] *= 0.62;
             }
         }
@@ -1477,16 +1600,20 @@ export class UkulelePolyphonicDetector {
             context.isChordExpected === false
         );
 
+        const stage5ActiveNotes = [];
+
         for (let i = 0; i < frameAccepted.length; i++) {
             const item = frameAccepted[i];
             const { ki, midi, act, rel, cents, rawFreq } = item;
 
             const prevEnergy = this.prevKeyEnergy[ki];
+            const prevMinEnergy = Math.min(prevEnergy, this.prev2KeyEnergy[ki]);
             const keyEnergyJump = act > Math.max(4.5, prevEnergy * 1.75);
             const h1Now = currKeyH1[ki];
             const h1Ref = Math.min(this.prevKeyH1[ki], this.prev2KeyH1[ki]);
             const h1MaxPrev = Math.max(this.prevKeyH1[ki], this.prev2KeyH1[ki]);
             const h1Jump = h1Now > Math.max(3.0, h1Ref * 1.28);
+            this.prev2KeyEnergy[ki] = prevEnergy;
             this.prevKeyEnergy[ki] = act;
 
             if (this.streakFrames[ki] < 250) this.streakFrames[ki]++;
@@ -1501,28 +1628,36 @@ export class UkulelePolyphonicDetector {
 
             // Fast 1-frame confirmation ONLY for genuine score-expected target attacks (require global RMS
             // attack OR per-pitch energy+h1 jump so decaying-tail flux ripples never fire early);
-            // require 4 frames for unexpected body-thumps in single-note score-informed mode; 2 stable frames blind.
+            // require 4 frames for unexpected body-thumps in single-note score-informed mode or near noise floor; 2 stable frames blind.
             let minFrames = 2;
             if (item.isExpected && (isRmsAttack || (keyEnergyJump && h1Jump))) {
                 minFrames = 1;
             } else if (bypassStrumBuffer && expectedMidis !== null && !item.isExpected) {
                 minFrames = 4;
+            } else if (!item.isExpected && winRms < this.rmsGate * 1.85 && !isRmsAttack) {
+                minFrames = 4;
             }
             if (this.streakFrames[ki] < minFrames) continue;
 
-            // Unison-beating, unmasked decaying overtone, or re-emerging decaying-string guard:
+            // Unison-beating, unmasked decaying overtone (+12 or +24), or re-emerging decaying-string guard:
             // A genuine new pluck injects fresh energy at that pitch's fundamental (h1 jump) or lifts winRms.
             // Also protects score-expected notes from firing phantom early onsets on monotonically decaying
             // residual ring-out when the playhead crosses into lookahead before a real strum (even if
             // quiet background spectralFlux flickers slightly while winRms is flat or falling).
             const lowKi = ki - 12;
-            const lowRecentlyTriggered = lowKi >= 0 && (now - this.lastNoteTriggerMs[lowKi] <= 320);
+            const lowKi24 = ki - 24;
+            const lowRecentlyTriggered =
+                (lowKi >= 0 && (now - this.lastNoteTriggerMs[lowKi] <= 320)) ||
+                (lowKi24 >= 0 && (now - this.lastNoteTriggerMs[lowKi24] <= 320));
+            const lowHeld =
+                (lowKi >= 0 && this.activeHoldFrames[lowKi] > 0) ||
+                (lowKi24 >= 0 && this.activeHoldFrames[lowKi24] > 0);
             const isBeatingOrDecayingOct =
                 !item.isExpected &&
-                lowKi >= 0 &&
-                this.activeHoldFrames[lowKi] > 0 &&
+                lowHeld &&
                 (
                     (this.keyH1Jumped[ki] === 0 && winRms < this.prevWinRms * 0.98) ||
+                    (lowKi24 >= 0 && this.activeHoldFrames[lowKi24] > 0 && !isRmsAttack) ||
                     (lowRecentlyTriggered && !isRmsAttack && !isStillRising && !this.strumActive && winRms <= this.prevWinRms * 1.02)
                 );
             const isDecayingReentry =
@@ -1534,11 +1669,23 @@ export class UkulelePolyphonicDetector {
 
             // Per-string re-attack detector for trailing strings in a staggered strum (or solo re-pluck
             // over ringing strings) where earlier strings already elevated global winRms so isPluckAttack is false.
-            // Uses h1MaxPrev (not min) so 1-frame masking re-emergence can never falsely re-trigger.
+            // Uses h1MaxPrev (not min) when blind/idle, and allows a 2-hop energy/h1 trough rise during an
+            // active chord strum (`this.strumActive`) because the 4096-sample Blackman-Harris window ramps
+            // a re-struck string over 2 hops (42 ms).
             const strongStringReattack =
-                act > Math.max(12.0, prevEnergy * 2.4) &&
-                h1Now > Math.max(10.0, h1MaxPrev * 1.85) &&
-                (this.strumActive || isStillRising || winRms >= this.prevWinRms * 0.96);
+                (
+                    act > Math.max(12.0, prevEnergy * 2.4) &&
+                    h1Now > Math.max(10.0, h1MaxPrev * 1.85) &&
+                    (this.strumActive || isStillRising || winRms >= this.prevWinRms * 0.96)
+                ) ||
+                (
+                    this.strumActive &&
+                    item.isExpected &&
+                    isChordExpected &&
+                    (now - this.lastNoteTriggerMs[ki] >= 160) &&
+                    act > Math.max(10.0, prevMinEnergy * 1.60) &&
+                    h1Now > Math.max(8.0, h1Ref * 1.38)
+                );
 
             const wasHeld = this.activeHoldFrames[ki] > 0;
             this.activeHoldFrames[ki] = 4; // ~85 ms sustain bridge across unison beating dips
@@ -1559,7 +1706,9 @@ export class UkulelePolyphonicDetector {
 
             const noteObj = this._makeNoteObject(midi, rel, cents, rawFreq, isNewNoteOn, stringPos);
             noteObj._act = act;
+            noteObj._rel = rel;
             activeNotes.push(noteObj);
+            stage5ActiveNotes.push(noteObj);
             if (isNewNoteOn) {
                 rawOnsetNotes.push(noteObj);
             }
@@ -1606,7 +1755,7 @@ export class UkulelePolyphonicDetector {
         if (bypassStrumBuffer) {
             // Single-note melody mode: 0 ms extra delay!
             if (this.strumActive && this.strumBuffer.size > 0) {
-                emittedOnsets = this._flushStrumBuffer(now, frameMidiSet, expectedMidis, false);
+                emittedOnsets = this._flushStrumBuffer(now, frameMidiSet, expectedMidis, false, false);
             }
             for (let i = 0; i < rawOnsetNotes.length; i++) {
                 rawOnsetNotes[i].onsetDelayMs = 0;
@@ -1617,9 +1766,38 @@ export class UkulelePolyphonicDetector {
             if (rawOnsetNotes.length > 0) {
                 if (!this.strumActive) {
                     this.strumActive = true;
+                    this.strumHadAttack = Boolean(isRmsAttack);
+                    this.strumMinWinRms = winRms;
                     this.strumStartMs = now;
                     this.strumBuffer.clear();
                     this.strumMeta.clear();
+                    this.strumActiveSeen.clear();
+                } else {
+                    if (winRms < this.strumMinWinRms) this.strumMinWinRms = winRms;
+                    // If a quiet pre-strum finger noise opened the buffer during decay (!strumHadAttack)
+                    // and a genuine loud RMS strum attack now arrives, re-anchor strumStartMs so pre-strum
+                    // noise cannot drag the real chord timestamp 140 ms early or leak stale chord voices.
+                    if (
+                        !this.strumHadAttack &&
+                        isRmsAttack &&
+                        now - this.strumStartMs >= 40 &&
+                        winRms > Math.max(this.rmsGate * 3.0, this.strumMinWinRms * 1.8)
+                    ) {
+                        this.strumStartMs = now;
+                        this.strumActiveSeen.clear();
+                        for (const mOld of Array.from(this.strumBuffer.keys())) {
+                            if (!frameMidiSet.has(mOld)) {
+                                this.strumBuffer.delete(mOld);
+                                this.strumMeta.delete(mOld);
+                            }
+                        }
+                    }
+                    if (
+                        isRmsAttack ||
+                        (winRms >= this.strumMinWinRms * 1.45 && winRms > this.prevWinRms * 1.08 && winRms >= this.rmsGate * 2.2)
+                    ) {
+                        this.strumHadAttack = true;
+                    }
                 }
                 for (let i = 0; i < rawOnsetNotes.length; i++) {
                     const n = rawOnsetNotes[i];
@@ -1642,6 +1820,48 @@ export class UkulelePolyphonicDetector {
             }
 
             if (this.strumActive) {
+                if (winRms < this.strumMinWinRms) this.strumMinWinRms = winRms;
+                const isGradualStrumRise =
+                    winRms >= this.strumMinWinRms * 1.45 &&
+                    winRms > this.prevWinRms * 1.08 &&
+                    winRms >= this.rmsGate * 2.2;
+                if (isRmsAttack || isGradualStrumRise) {
+                    if (
+                        !this.strumHadAttack &&
+                        isRmsAttack &&
+                        now - this.strumStartMs >= 40 &&
+                        winRms > Math.max(this.rmsGate * 3.0, this.strumMinWinRms * 1.8)
+                    ) {
+                        this.strumStartMs = now;
+                        this.strumActiveSeen.clear();
+                        for (const mOld of Array.from(this.strumBuffer.keys())) {
+                            if (!frameMidiSet.has(mOld)) {
+                                this.strumBuffer.delete(mOld);
+                                this.strumMeta.delete(mOld);
+                            }
+                        }
+                    }
+                    this.strumHadAttack = true;
+                }
+                // Record currently-active Stage-5 voices during this strum so already-held chord strings
+                // struck gently in repeated-chord patterns (D-D-U-U-D-U) are not dropped at flush.
+                for (let i = 0; i < stage5ActiveNotes.length; i++) {
+                    const sn = stage5ActiveNotes[i];
+                    const prevSeen = this.strumActiveSeen.get(sn.midi);
+                    if (!prevSeen) {
+                        this.strumActiveSeen.set(sn.midi, {
+                            seenFrames: 1,
+                            peakRel: sn._rel || 0,
+                            noteObj: sn
+                        });
+                    } else {
+                        prevSeen.seenFrames++;
+                        if ((sn._rel || 0) > prevSeen.peakRel) {
+                            prevSeen.peakRel = sn._rel || 0;
+                            prevSeen.noteObj = sn;
+                        }
+                    }
+                }
                 const elapsed = now - this.strumStartMs;
                 const aliveMidis = new Set();
                 for (const [mBuf, meta] of this.strumMeta.entries()) {
@@ -1674,7 +1894,7 @@ export class UkulelePolyphonicDetector {
                 const windowExpired = elapsed >= this.strumWindowMs;
 
                 if (allExpectedCaptured || fullFourStringStrum || blindSingleSettled || windowExpired) {
-                    emittedOnsets = this._flushStrumBuffer(now, frameMidiSet, expectedMidis, allExpectedCaptured);
+                    emittedOnsets = this._flushStrumBuffer(now, frameMidiSet, expectedMidis, allExpectedCaptured, isChordExpected);
                 }
             }
         }

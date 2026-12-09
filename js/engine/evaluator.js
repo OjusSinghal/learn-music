@@ -522,6 +522,22 @@ export class NoteEvaluator {
     }
 
     /**
+     * Returns true once all enabled-hand score notes have already been evaluated
+     * (zero pending notes remain while waiting out the final sustain tail).
+     */
+    isPostSongTail() {
+        if (!this.notes || this.notes.length === 0) return false;
+        let hasEnabled = false;
+        for (let i = 0; i < this.notes.length; i++) {
+            const n = this.notes[i];
+            if (!this.isNoteHandEnabled(n)) continue;
+            hasEnabled = true;
+            if (n.state === "pending") return false;
+        }
+        return hasEnabled;
+    }
+
+    /**
      * Returns expected MIDI pitches near `currentTime` for Score-Informed Harmonic Verification
      * (restricted strictly to currently enabled hands; in Vocal mode covers full sustained swara span).
      */
@@ -703,16 +719,42 @@ export class NoteEvaluator {
     }
 
     /**
-     * Check if a pitch belongs to an already-hit sustained note still ringing across the playhead
+     * Check if a pitch belongs to an already-hit sustained note still ringing across the playhead.
+     * Anchors the lower bound to `Math.min(n.time, n.hitTime)` so early hits (hitTime < n.time - 0.08)
+     * never get penalized as WRONG NOTE when a trailing chord onset arrives before `n.time - 0.08`.
      */
     _isSustainedPreviousHit(midi, currentTime) {
-        return this.notes.some(
-            (n) =>
-                n.state === "correct" &&
-                n.pitch === midi &&
-                currentTime >= n.time - 0.08 &&
+        return this.notes.some((n) => {
+            if (n.state !== "correct" || n.pitch !== midi) return false;
+            const hitAnchor = typeof n.hitTime === "number" ? Math.min(n.time, n.hitTime) : n.time;
+            return (
+                currentTime >= hitAnchor - 0.08 &&
                 currentTime <= n.time + (n.duration || 0.45) + 0.35
-        );
+            );
+        });
+    }
+
+    /**
+     * Prevents a trailing/duplicate onset of an already-hit note/beat `k` from prematurely stealing
+     * an upcoming fast-repeated pending note `k+1` (e.g. eighth-note strums spaced <= offTimeWindowSec)
+     * as an `EARLY` hit and triggering a domino cascade across the measure.
+     */
+    _isTrailingDuplicateOfPreviousHit(midi, currentTime, pendingMatch) {
+        if (!pendingMatch || currentTime >= pendingMatch.time - this.perfectWindowSec) {
+            return false;
+        }
+        const distToPending = pendingMatch.time - currentTime;
+        for (let i = 0; i < this.notes.length; i++) {
+            const n = this.notes[i];
+            if (n.state !== "correct" || n.pitch !== midi || n.time >= pendingMatch.time) continue;
+            const hitT = typeof n.hitTime === "number" ? n.hitTime : n.time;
+            const sinceHit = currentTime - hitT;
+            const distToPrev = Math.min(Math.abs(currentTime - hitT), Math.abs(currentTime - n.time));
+            if (sinceHit >= -0.04 && sinceHit <= 0.22 && distToPrev < distToPending) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -961,6 +1003,9 @@ export class NoteEvaluator {
             }
 
             if (match) {
+                if (this._isTrailingDuplicateOfPreviousHit(playedMidi, currentTime, match)) {
+                    continue;
+                }
                 const timeDiff = currentTime - match.time;
                 let absDiff = Math.abs(timeDiff);
                 if (isPlucked && this._isStrumNote(match)) {

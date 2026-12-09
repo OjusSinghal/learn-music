@@ -18,6 +18,8 @@
  *   4 = Pinky  (#E86078 muted rose)
  */
 
+import { getChordColorStyle } from "../curriculum/chord_theory.js";
+
 export const UKULELE_STRINGS = [
     { index: 0, name: "A", octave: 4, fullName: "A4", openMidi: 69, gauge: 1.15, alpha: 0.30 },
     { index: 1, name: "E", octave: 4, fullName: "E4", openMidi: 64, gauge: 1.38, alpha: 0.35 },
@@ -159,6 +161,12 @@ function _normalizeFeedbackTier(rawQuality, note = null) {
 }
 
 const _TIER_PRECEDENCE = { perfect: 1, good: 2, early: 3, late: 3 };
+
+function _formatFeedbackLabel(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+}
 
 function _nowMs() {
     return (typeof performance !== "undefined" && typeof performance.now === "function")
@@ -764,30 +772,39 @@ export class UkuleleTabRenderer {
             });
         }
 
-        // Deduplicate per-beat chord micro-labels so 4-string strums show ONE poised whisper
-        const formattedLabel = tierPal.label || String(text || "Good");
+        // Deduplicate per-beat chord feedback labels so 4-string strums show ONE crisp pill
+        const formattedLabel = _formatFeedbackLabel(tierPal.label || String(text || "Good"));
         const tierRank = _TIER_PRECEDENCE[kind] || 1;
 
-        const recentWhisper = this.hitTexts.find((ht) => (now - ht.createdAt) < 95);
-        if (recentWhisper) {
-            if (tierRank > (recentWhisper.tierRank || 1)) {
-                recentWhisper.text = formattedLabel;
-                recentWhisper.color = subtleColor;
-                recentWhisper.tierRank = tierRank;
+        const recentPopup = this.hitTexts.find((ht) => (now - ht.createdAt) < 95);
+        if (recentPopup) {
+            if (tierRank > (recentPopup.tierRank || 1)) {
+                recentPopup.text = formattedLabel;
+                recentPopup.color = subtleColor;
+                recentPopup.tier = kind;
+                recentPopup.glowRgb = tierPal.glowRgb;
+                recentPopup.tierRank = tierRank;
             }
             return;
         }
 
-        const labelY = Math.max(layout.topBarHeight + 18, layout.boardTop - 38);
+        // Replace older popup on a new beat so enlarged pills never stack on top of each other
+        if (this.hitTexts.length > 0) {
+            this.hitTexts.length = 0;
+        }
+
+        const labelY = Math.max(layout.topBarHeight + 19, layout.boardTop - 46);
         this.hitTexts.push({
             text: formattedLabel,
             color: subtleColor,
+            tier: kind,
+            glowRgb: tierPal.glowRgb,
             tierRank,
             x: playheadX,
             y: labelY,
             hand,
             createdAt: now,
-            duration: 540
+            duration: 820
         });
     }
 
@@ -1524,9 +1541,11 @@ export class UkuleleTabRenderer {
             if (cx < railWidth - 20 || cx > w + 20) continue;
 
             const isCurrent = i === activeIdx && currentTime >= cm.time - 0.12;
+            const cStyle = getChordColorStyle(cm.symbol);
             ctx.font = "600 12.5px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
             const textW = ctx.measureText ? ctx.measureText(cm.symbol).width : cm.symbol.length * 8;
-            const pillW = Math.max(28, textW + 16);
+            const dotSpace = 10;
+            const pillW = Math.max(36, textW + 16 + dotSpace);
             const pillH = 22;
             const pillX = Math.max(railWidth + 4, cx - pillW * 0.35);
 
@@ -1535,19 +1554,29 @@ export class UkuleleTabRenderer {
 
             const pillY = labelY - pillH / 2;
 
-            ctx.fillStyle = isCurrent ? "rgba(226, 201, 138, 0.14)" : "rgba(22, 28, 40, 0.72)";
+            ctx.fillStyle = isCurrent
+                ? `rgba(${cStyle.glowRgb}, 0.28)`
+                : "rgba(22, 28, 40, 0.78)";
             ctx.beginPath();
             this.drawPill(ctx, pillX, pillY, pillW, pillH, 11);
             ctx.fill();
 
-            ctx.strokeStyle = isCurrent ? "rgba(226, 201, 138, 0.42)" : "rgba(255, 255, 255, 0.10)";
-            ctx.lineWidth = 1.0;
+            ctx.strokeStyle = isCurrent
+                ? `rgba(${cStyle.glowRgb}, 0.78)`
+                : `rgba(${cStyle.glowRgb}, 0.44)`;
+            ctx.lineWidth = isCurrent ? 1.25 : 1.0;
             ctx.stroke();
 
-            ctx.fillStyle = isCurrent ? "#F2E2B8" : "rgba(226, 232, 240, 0.76)";
+            // Matching chord-color indicator dot linking the chord rail to the scrolling brick below
+            ctx.fillStyle = isCurrent ? cStyle.accent : cStyle.top;
+            ctx.beginPath();
+            ctx.arc(pillX + 9, labelY, 3.0, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = isCurrent ? cStyle.accent : "rgba(232, 238, 246, 0.86)";
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.fillText(cm.symbol, pillX + pillW / 2, labelY + 0.5);
+            ctx.fillText(cm.symbol, pillX + dotSpace * 0.5 + pillW / 2, labelY + 0.5);
         }
 
         ctx.restore();
@@ -2024,6 +2053,7 @@ export class UkuleleTabRenderer {
                     id: brick.id,
                     chordGroupId: brick.chordGroupId,
                     chordSymbol: brick.chordSymbol,
+                    chordColor: getChordColorStyle(brick.chordSymbol).mid,
                     strumDirection: brick.strumDirection,
                     strumDir: brick.strumDir,
                     x: visLeft,
@@ -2190,20 +2220,18 @@ export class UkuleleTabRenderer {
             textColor = p.text;
             chevronFill = "rgba(255, 255, 255, 0.10)";
             brickAlpha = hasOverlayPills ? 0.54 : 0.66;
-        } else if (dir === "up") {
-            // Pending Up-Strum: Distinct Conservatory Slate-Teal-Azure
-            gradTop = "#3E9BB8";
-            gradMid = "#2B7E9B";
-            gradBot = "#1E5F78";
-            strokeColor = "rgba(168, 226, 244, 0.46)";
-            chevronFill = "rgba(255, 255, 255, 0.15)";
         } else {
-            // Pending Down-Strum: Conservatory Cerulean
-            gradTop = "#3A8AD8";
-            gradMid = "#2974C2";
-            gradBot = "#1E5A9B";
-            strokeColor = "rgba(165, 210, 252, 0.44)";
-            chevronFill = "rgba(255, 255, 255, 0.14)";
+            // Pending Chord Strum Brick: Distinct Per-Chord Conservatory Color
+            // (strictly distinct from fretting finger colors & 4-tier feedback colors)
+            const chordStyle = getChordColorStyle(chordSymbol);
+            gradTop = chordStyle.top;
+            gradMid = chordStyle.mid;
+            gradBot = chordStyle.bot;
+            strokeColor = chordStyle.stroke;
+            textColor = chordStyle.text || "#FFFFFF";
+            chevronFill = dir === "up"
+                ? "rgba(255, 255, 255, 0.23)"
+                : "rgba(255, 255, 255, 0.19)";
         }
 
         const radius = Math.min(7, w * 0.28, h * 0.25);
@@ -2232,18 +2260,31 @@ export class UkuleleTabRenderer {
         ctx.shadowBlur = 0;
         ctx.shadowOffsetY = 0;
 
-        // 2. Clipped interior: stacked directional chevrons, satin top bevel, left attack accent, chord label
+        // 2. Clipped interior: stacked directional chevrons, directional attack rim, onset bar, chord label
         ctx.save();
         ctx.beginPath();
         this.drawPill(ctx, x, y, w, h, radius);
         ctx.clip();
 
+        // Subtle satin lift on Up-strums so D vs U alternation pops within the same chord color
+        if (enabled && stateName === "pending" && dir === "up") {
+            ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+            ctx.fillRect(x, y, w, h);
+        }
+
         this._drawBrickChevrons(ctx, brick, dir, chevronFill);
 
-        // Subtle satin top sheen + crisp left onset bar
-        ctx.fillStyle = useDarkInk ? "rgba(255, 255, 255, 0.22)" : "rgba(255, 255, 255, 0.14)";
-        ctx.fillRect(x, y, w, 1.5);
-        ctx.fillStyle = useDarkInk ? "rgba(16, 36, 27, 0.18)" : "rgba(255, 255, 255, 0.22)";
+        // Directional attack edge rim (top rim = Down-strum entry, luminous bottom rim = Up-strum sweep)
+        if (dir === "up") {
+            ctx.fillStyle = useDarkInk ? "rgba(16, 36, 27, 0.28)" : "rgba(246, 239, 224, 0.72)";
+            ctx.fillRect(x, y + h - 2.5, w, 2.5);
+            ctx.fillStyle = useDarkInk ? "rgba(255, 255, 255, 0.16)" : "rgba(255, 255, 255, 0.12)";
+            ctx.fillRect(x, y, w, 1.0);
+        } else {
+            ctx.fillStyle = useDarkInk ? "rgba(255, 255, 255, 0.30)" : "rgba(255, 255, 255, 0.42)";
+            ctx.fillRect(x, y, w, 2.5);
+        }
+        ctx.fillStyle = useDarkInk ? "rgba(16, 36, 27, 0.18)" : "rgba(255, 255, 255, 0.24)";
         ctx.fillRect(x, y, 2.5, h);
 
         // Hover / Pinned subtle Acoustic Ivory interior lift
@@ -2255,7 +2296,7 @@ export class UkuleleTabRenderer {
         // Bold left-aligned chord symbol (auto-scaled so long names / narrow bricks never clip)
         if (chordSymbol) {
             const padLeft = w < 28 ? 3 : (w < 38 ? 5 : 9);
-            const reserveRight = (w >= 54 && h >= 52) ? 20 : (w < 28 ? 3 : 5);
+            const reserveRight = (w >= 48 && h >= 44) ? 20 : (w < 28 ? 3 : 5);
             const maxLabelW = Math.max(8, w - padLeft - reserveRight);
             let fontSize = h >= 100 ? 19 : (h >= 72 ? 17 : 15);
             ctx.font = `700 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif`;
@@ -2280,12 +2321,14 @@ export class UkuleleTabRenderer {
             ctx.shadowOffsetY = 0;
         }
 
-        // Optional subtle corner direction glyph inside wider bricks
-        if (w >= 48 && h >= 50) {
+        // Crisp corner direction glyph inside wider bricks (bold ↑ top-right vs ↓ bottom-right)
+        if (w >= 44 && h >= 44) {
             const cornerGlyph = dir === "up" ? "↑" : "↓";
             const cornerY = dir === "up" ? (y + 13) : (y + h - 13);
-            ctx.fillStyle = useDarkInk ? "rgba(16, 36, 27, 0.52)" : "rgba(255, 255, 255, 0.62)";
-            ctx.font = "600 11px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
+            ctx.fillStyle = useDarkInk
+                ? "rgba(16, 36, 27, 0.72)"
+                : (dir === "up" ? "rgba(255, 250, 238, 0.92)" : "rgba(255, 255, 255, 0.86)");
+            ctx.font = "700 12.5px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
             ctx.textAlign = "right";
             ctx.textBaseline = "middle";
             ctx.fillText(cornerGlyph, x + w - 7, cornerY);
@@ -2315,16 +2358,16 @@ export class UkuleleTabRenderer {
 
         ctx.restore();
 
-        // 4. Subtle direction arrow tick (↓ / ↑) neatly beneath fretboard
+        // 4. Crisp direction arrow tick (↓ / ↑) neatly beneath fretboard
         if (enabled && onsetX > railWidth + 4) {
             ctx.save();
             const arrowGlyph = dir === "up" ? "↑" : "↓";
             const badgeY = boardBottom + 12;
             const grpPal = evalInfo.palette;
             ctx.fillStyle = grpPal
-                ? `rgba(${grpPal.glowRgb}, ${stateName === "missed" ? "0.62" : "0.84"})`
-                : (dir === "up" ? "rgba(125, 211, 232, 0.80)" : "rgba(226, 201, 138, 0.78)");
-            ctx.font = "600 12px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
+                ? `rgba(${grpPal.glowRgb}, ${stateName === "missed" ? "0.62" : "0.88"})`
+                : (dir === "up" ? "rgba(244, 248, 252, 0.92)" : "rgba(226, 201, 138, 0.84)");
+            ctx.font = "700 12.5px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
             ctx.fillText(arrowGlyph, onsetX, badgeY);
@@ -3144,28 +3187,63 @@ export class UkuleleTabRenderer {
             ctx.restore();
         }
 
-        // 4. Deduplicated Whisper Micro-Typography Labels (10.5px, never Wrong/Missed)
+        // 4. Deduplicated Frosted-Obsidian Sentence-Case Feedback Pill Popups (never Wrong/Missed)
+        const isCompactStage = (layout.h || 360) < 220;
+        const popupFontPx = isCompactStage ? 13.5 : 15.5;
+        const popupPillH = isCompactStage ? 24 : 28;
+        const popupPadX = isCompactStage ? 10 : 13;
+        const popupMinW = isCompactStage ? 56 : 68;
+        const minPopupCenterY = (layout.topBarHeight || 40) + popupPillH * 0.5 + 4;
+
         for (let i = this.hitTexts.length - 1; i >= 0; i--) {
             const hit = this.hitTexts[i];
             const elapsed = now - hit.createdAt;
-            const dur = hit.duration || 540;
+            const dur = hit.duration || 820;
             if (elapsed > dur) {
                 this.hitTexts.splice(i, 1);
                 continue;
             }
-            const t = elapsed / dur;
-            const fadeIn = Math.min(1, t / 0.18);
-            const fadeOut = 1 - Math.pow(t, 1.6);
-            const alpha = 0.78 * fadeIn * fadeOut;
-            const liftY = hit.y - t * 6;
+            const t = _clamp(elapsed / dur, 0, 1);
+            const fadeIn = Math.min(1, t / 0.12);
+            const fadeOut = t <= 0.58 ? 1 : (1 - Math.pow((t - 0.58) / 0.42, 1.5));
+            const alpha = 0.96 * fadeIn * fadeOut;
+            const scale = t < 0.16 ? (0.90 + 0.12 * Math.sin((t / 0.16) * Math.PI * 0.68)) : 1.0;
+            const liftOffset = (1 - Math.pow(1 - t, 2)) * 14;
+            const liftY = Math.max(minPopupCenterY, hit.y - liftOffset);
+            const displayLabel = _formatFeedbackLabel(hit.text);
+            const tierPal = FEEDBACK_TIER_PALETTE[hit.tier] || FEEDBACK_TIER_PALETTE.good;
+            const glowRgb = hit.glowRgb || tierPal.glowRgb;
 
             ctx.save();
             ctx.globalAlpha = alpha;
-            ctx.fillStyle = hit.color;
-            ctx.font = "600 10.5px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif";
+            const curFontPx = Number((popupFontPx * scale).toFixed(1));
+            const curPillH = popupPillH * scale;
+
+            ctx.font = `700 ${curFontPx}px Inter, -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif`;
+            const textW = ctx.measureText ? ctx.measureText(displayLabel).width : displayLabel.length * (curFontPx * 0.58);
+            const pillW = Math.max(popupMinW * scale, textW + popupPadX * 2 * scale);
+            const pillX = hit.x - pillW * 0.5;
+            const pillY = liftY - curPillH * 0.5;
+
+            ctx.shadowColor = "rgba(4, 7, 14, 0.58)";
+            ctx.shadowBlur = 10;
+            ctx.shadowOffsetY = 3;
+            ctx.fillStyle = "rgba(11, 16, 26, 0.90)";
+            ctx.beginPath();
+            this.drawPill(ctx, pillX, pillY, pillW, curPillH, curPillH * 0.5);
+            ctx.fill();
+
+            ctx.shadowColor = "transparent";
+            ctx.shadowBlur = 0;
+            ctx.shadowOffsetY = 0;
+            ctx.strokeStyle = `rgba(${glowRgb}, 0.68)`;
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+
+            ctx.fillStyle = hit.color || tierPal.whisper;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
-            ctx.fillText(String(hit.text).toUpperCase(), hit.x, liftY);
+            ctx.fillText(displayLabel, hit.x, liftY + 0.5);
             ctx.restore();
         }
     }

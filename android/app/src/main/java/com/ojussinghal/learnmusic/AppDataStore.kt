@@ -1353,26 +1353,56 @@ class AppDataStore(
         return clean
     }
 
-    private fun readFeedbackLog(backupCorrupt: Boolean = false): MutableList<JSONObject> {
+    private data class FeedbackLogState(
+        val round: Int = 1,
+        val clearedAt: String? = null,
+        val entries: MutableList<JSONObject> = mutableListOf()
+    )
+
+    private fun sanitizeFeedbackRound(raw: Any?): Int {
+        val parsed = when (raw) {
+            is Int -> raw
+            is Long -> raw.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
+        }
+        return if (parsed != null && parsed >= 1) parsed else 1
+    }
+
+    private fun sanitizeFeedbackClearedAt(raw: Any?): String? {
+        if (raw !is String) return null
+        val cleaned = raw.replace("\u0000", "").trim().take(64)
+        return cleaned.ifEmpty { null }
+    }
+
+    private fun readFeedbackLogState(backupCorrupt: Boolean = false): FeedbackLogState {
         val entries = mutableListOf<JSONObject>()
-        if (!feedbackLogFile.exists() || !feedbackLogFile.isFile) return entries
+        if (!feedbackLogFile.exists() || !feedbackLogFile.isFile) {
+            return FeedbackLogState(round = 1, clearedAt = null, entries = entries)
+        }
         try {
             val root = JSONObject(feedbackLogFile.readText(Charsets.UTF_8))
+            val round = sanitizeFeedbackRound(if (root.has("round") && !root.isNull("round")) root.opt("round") else null)
+            val clearedAt = sanitizeFeedbackClearedAt(
+                if (root.has("clearedAt") && !root.isNull("clearedAt")) root.opt("clearedAt") else null
+            )
             val arr = root.optJSONArray("entries")
             if (arr == null) {
                 if (backupCorrupt) backupCorruptFile(feedbackLogFile)
-                return entries
+                return FeedbackLogState(round = round, clearedAt = clearedAt, entries = entries)
             }
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i)
                 if (obj != null) entries.add(obj)
             }
+            return FeedbackLogState(round = round, clearedAt = clearedAt, entries = entries)
         } catch (_: Exception) {
             if (backupCorrupt) {
                 backupCorruptFile(feedbackLogFile)
             }
+            // Fall back to empty log if unreadable or corrupt
+            return FeedbackLogState(round = 1, clearedAt = null, entries = mutableListOf())
         }
-        return entries
     }
 
     private fun computeFeedbackSummary(entries: List<JSONObject>): JSONObject {
@@ -1583,7 +1613,8 @@ class AppDataStore(
         val optSongId = sanitizeShortText(payload.opt("songId"), 128)
         val optSource = sanitizeShortText(payload.opt("source"), 64)
 
-        val entries = readFeedbackLog(backupCorrupt = true)
+        val logState = readFeedbackLogState(backupCorrupt = true)
+        val entries = logState.entries
         val existingIdx = entries.indexOfFirst { optNullableString(it, "id") == entryId }
         val createdTs = if (existingIdx >= 0) {
             optNullableString(entries[existingIdx], "timestamp")?.takeIf { it.isNotEmpty() } ?: nowIso
@@ -1622,6 +1653,8 @@ class AppDataStore(
         sorted.forEach { arrOut.put(it) }
         val updatedLog = JSONObject()
             .put("version", FEEDBACK_SCHEMA_VERSION)
+            .put("round", logState.round)
+            .put("clearedAt", logState.clearedAt ?: JSONObject.NULL)
             .put("updatedAt", nowIso)
             .put("entries", arrOut)
 
@@ -1629,6 +1662,8 @@ class AppDataStore(
 
         JSONObject()
             .put("ok", true)
+            .put("round", logState.round)
+            .put("clearedAt", logState.clearedAt ?: JSONObject.NULL)
             .put("entry", entry)
             .put("totalCount", sorted.size)
     }
@@ -1666,7 +1701,8 @@ class AppDataStore(
         partIdFilter: String?,
         includeExportedAt: Boolean
     ): JSONObject = synchronized(lock) {
-        val allEntries = readFeedbackLog()
+        val logState = readFeedbackLogState()
+        val allEntries = logState.entries
         val filtered = filterFeedbackEntries(
             allEntries,
             instrumentFilter = instrumentFilter,
@@ -1681,6 +1717,8 @@ class AppDataStore(
         val resp = JSONObject()
             .put("ok", true)
             .put("version", FEEDBACK_SCHEMA_VERSION)
+            .put("round", logState.round)
+            .put("clearedAt", logState.clearedAt ?: JSONObject.NULL)
             .put("count", filtered.size)
             .put("totalCount", allEntries.size)
             .put("summary", summary)

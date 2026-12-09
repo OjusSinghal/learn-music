@@ -1932,6 +1932,109 @@ export function getChordUnlockInfo(instrument, chordSymbol) {
 }
 
 /* ============================================================================
+   2b. Per-Chord Distinct Conservatory Color Palette (Shared Ukulele & Guitar)
+   Strictly distinct from:
+     - 5 Fretting Finger Colors (Open #DCE3EC, Index #F0C830, Middle #6848F8,
+       Ring #4090F8, Pinky #E86078, Piano Thumb #48A870)
+     - 4 Feedback Tier Colors (Perfect #5EB88A, Good #9FD6B7,
+       Early/Late #D9B86C, Missed #C97A7E)
+   Zero neon green, zero harsh red; all mid stops pass WCAG AA (>= 4.79:1) for #FFFFFF text.
+   ============================================================================ */
+
+export const CHORD_COLOR_PALETTE = {
+    "C":      { name: "Lagoon Teal",          top: "#1BA1B0", mid: "#167E8A", bot: "#0F5A63", accent: "#68D8E5", stroke: "rgba(104, 216, 229, 0.48)", glowRgb: "22, 126, 138" },
+    "C7":     { name: "Deep Petrol",          top: "#2A8BA8", mid: "#226E84", bot: "#185060", accent: "#79C5DA", stroke: "rgba(121, 197, 218, 0.48)", glowRgb: "34, 110, 132" },
+    "Cmaj7":  { name: "Sea-Glass Teal",       top: "#239FA7", mid: "#1C7C82", bot: "#13585D", accent: "#6ED7DE", stroke: "rgba(110, 215, 222, 0.48)", glowRgb: "28, 124, 130" },
+    "Cadd9":  { name: "Caspian Teal",         top: "#2592B1", mid: "#1E748C", bot: "#155567", accent: "#77C9E0", stroke: "rgba(119, 201, 224, 0.48)", glowRgb: "30, 116, 140" },
+    "Cm":     { name: "Midnight Fjord",       top: "#3E759A", mid: "#325D7A", bot: "#24445A", accent: "#8CB3CE", stroke: "rgba(140, 179, 206, 0.48)", glowRgb: "50, 93, 122" },
+    "Am":     { name: "Velvet Mulberry",      top: "#A74AB6", mid: "#8A3E96", bot: "#6D3076", accent: "#D3A8D9", stroke: "rgba(211, 168, 217, 0.48)", glowRgb: "138, 62, 150" },
+    "A":      { name: "Spiced Bronze",        top: "#BA742B", mid: "#965E24", bot: "#72471A", accent: "#E0B487", stroke: "rgba(224, 180, 135, 0.48)", glowRgb: "150, 94, 36" },
+    "A7":     { name: "Cinnamon Bronze",      top: "#B07037", mid: "#8E5B2E", bot: "#6C4522", accent: "#D9B290", stroke: "rgba(217, 178, 144, 0.48)", glowRgb: "142, 91, 46" },
+    "F":      { name: "Burnt Terracotta",     top: "#D2683D", mid: "#B8542C", bot: "#944322", accent: "#E9BBA8", stroke: "rgba(233, 187, 168, 0.48)", glowRgb: "184, 84, 44" },
+    "Fmaj7":  { name: "Warm Clay",            top: "#C9613B", mid: "#A85030", bot: "#853F25", accent: "#E3B4A2", stroke: "rgba(227, 180, 162, 0.48)", glowRgb: "168, 80, 48" },
+    "Fm":     { name: "Deep Sienna",          top: "#C15F34", mid: "#9E4F2C", bot: "#7B3D21", accent: "#E0AE97", stroke: "rgba(224, 174, 151, 0.48)", glowRgb: "158, 79, 44" },
+    "G":      { name: "Antique Olive-Brass",  top: "#8C8E3C", mid: "#6D6F30", bot: "#4E5022", accent: "#C5C885", stroke: "rgba(197, 200, 133, 0.48)", glowRgb: "109, 111, 48" },
+    "G7":     { name: "Burnished Moss-Brass", top: "#819043", mid: "#667236", bot: "#4A5327", accent: "#BCC78E", stroke: "rgba(188, 199, 142, 0.48)", glowRgb: "102, 114, 54" },
+    "Gm":     { name: "Smoked Juniper-Brass", top: "#788846", mid: "#5E6B38", bot: "#444D28", accent: "#B5C28F", stroke: "rgba(181, 194, 143, 0.48)", glowRgb: "94, 107, 56" },
+    "Gmaj7":  { name: "Vintage Brass",        top: "#93893E", mid: "#746C32", bot: "#554F24", accent: "#CAC289", stroke: "rgba(202, 194, 137, 0.48)", glowRgb: "116, 108, 50" },
+    "D":      { name: "Deep Orchid-Wine",     top: "#BF488F", mid: "#A23A78", bot: "#812D5F", accent: "#DFAACA", stroke: "rgba(223, 170, 202, 0.48)", glowRgb: "162, 58, 120" },
+    "D7":     { name: "Smoked Orchid",        top: "#AF4986", mid: "#8F3D6E", bot: "#702E55", accent: "#D6A3C2", stroke: "rgba(214, 163, 194, 0.48)", glowRgb: "143, 61, 110" },
+    "Dm":     { name: "Roasted Sienna",       top: "#A5603D", mid: "#844E32", bot: "#633A25", accent: "#D3A790", stroke: "rgba(211, 167, 144, 0.48)", glowRgb: "132, 78, 50" },
+    "Dm7":    { name: "Warm Walnut",          top: "#A0663D", mid: "#805232", bot: "#603D24", accent: "#D1AA8F", stroke: "rgba(209, 170, 143, 0.48)", glowRgb: "128, 82, 50" },
+    "Em":     { name: "Dusk Marine Slate",    top: "#566EA1", mid: "#485B84", bot: "#374667", accent: "#ABB6CF", stroke: "rgba(171, 182, 207, 0.48)", glowRgb: "72, 91, 132" },
+    "E":      { name: "Harbor Steel",         top: "#497C9D", mid: "#3C647E", bot: "#2C4B60", accent: "#9AB9CD", stroke: "rgba(154, 185, 205, 0.48)", glowRgb: "60, 100, 126" },
+    "E7":     { name: "Storm Slate",          top: "#5B7898", mid: "#4C637C", bot: "#3A4C60", accent: "#ACBACA", stroke: "rgba(172, 186, 202, 0.48)", glowRgb: "76, 99, 124" },
+    "Bm":     { name: "Deep Amethyst",        top: "#8355A4", mid: "#6C4786", bot: "#543669", accent: "#C1AAD0", stroke: "rgba(193, 170, 208, 0.48)", glowRgb: "108, 71, 134" },
+    "B7":     { name: "Velvet Fig",           top: "#A2548B", mid: "#844672", bot: "#673558", accent: "#CFA8C4", stroke: "rgba(207, 168, 196, 0.48)", glowRgb: "132, 70, 114" },
+    "Bb":     { name: "Granite Slate",        top: "#6E7D97", mid: "#5C687E", bot: "#485264", accent: "#BCC1CC", stroke: "rgba(188, 193, 204, 0.48)", glowRgb: "92, 104, 126" },
+    "Bbmaj7": { name: "Twilight Slate",       top: "#767A9A", mid: "#626682", bot: "#4D5169", accent: "#C2C4CF", stroke: "rgba(194, 196, 207, 0.48)", glowRgb: "98, 102, 130" },
+    "F#m":    { name: "Heather Aubergine",    top: "#835DA4", mid: "#6D4E88", bot: "#563C6C", accent: "#C3B2D1", stroke: "rgba(195, 178, 209, 0.48)", glowRgb: "109, 78, 136" }
+};
+
+const CHORD_COLOR_FALLBACK_WHEEL = [
+    CHORD_COLOR_PALETTE.C,
+    CHORD_COLOR_PALETTE.Am,
+    CHORD_COLOR_PALETTE.F,
+    CHORD_COLOR_PALETTE.G7,
+    CHORD_COLOR_PALETTE.D,
+    CHORD_COLOR_PALETTE.Em,
+    CHORD_COLOR_PALETTE.A,
+    CHORD_COLOR_PALETTE.Bm
+];
+
+function _enrichChordColorEntry(key, entry) {
+    const e = entry || CHORD_COLOR_PALETTE.C;
+    return {
+        key,
+        name: e.name,
+        top: e.top,
+        mid: e.mid,
+        primary: e.mid,
+        bot: e.bot,
+        accent: e.accent,
+        stroke: e.stroke,
+        glowRgb: e.glowRgb,
+        text: "#FFFFFF",
+        badgeBg: `rgba(${e.glowRgb}, 0.24)`,
+        badgeBorder: `rgba(${e.glowRgb}, 0.62)`,
+        badgeText: e.accent
+    };
+}
+
+/**
+ * Resolves a deterministic, conservatory-safe visual color style for any chord symbol.
+ * Shared across Ukulele & Guitar strum bricks, top chord rail badges, bottom fretboard
+ * chord badges, and the paused Chord How-To popover.
+ */
+export function getChordColorStyle(chordSymbol) {
+    const raw = typeof chordSymbol === "string" ? chordSymbol.trim() : "";
+    if (!raw) {
+        return _enrichChordColorEntry("C", CHORD_COLOR_PALETTE.C);
+    }
+    // Handle transition labels like "C → G7" or "G -> D" by coloring from the primary chord token
+    const headToken = raw.split(/\s*(?:→|->)\s*/)[0].trim();
+    const norm = normalizeChordKey(headToken) || "C";
+
+    // 1. Exact curated lookup (including enharmonic root alias & slash-chord base fallback)
+    const direct = lookupInMap(CHORD_COLOR_PALETTE, norm);
+    if (direct) {
+        return _enrichChordColorEntry(norm, direct);
+    }
+
+    // 2. Deterministic fallback wheel using (root pitch class * 3 + quality bucket) % 8
+    const parsed = parseChordSymbolBasic(norm);
+    const s = (parsed.suffix || "").toLowerCase();
+    let qualityBucket = 0;
+    if (s.startsWith("m") && !s.startsWith("maj")) qualityBucket = 1;
+    else if (s === "7" || s === "9" || s === "7sus4") qualityBucket = 2;
+    else if (s.startsWith("maj")) qualityBucket = 3;
+    else if (s.length > 0) qualityBucket = 4;
+
+    const slot = ((parsed.rootPc * 3) + qualityBucket) % CHORD_COLOR_FALLBACK_WHEEL.length;
+    return _enrichChordColorEntry(norm, CHORD_COLOR_FALLBACK_WHEEL[slot]);
+}
+
+/* ============================================================================
    3. LEVELS_3_TO_9_ROADMAP — Coming Soon Conservatory Blueprint (Piano, Uku, Gtr)
    Aligned 100% with repertoire_design.md §4.2 & 40/40/20 + <=1 Chord/Lesson Rules
    ============================================================================ */

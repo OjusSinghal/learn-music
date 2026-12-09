@@ -1,14 +1,14 @@
 /**
  * Real-Song Conservatory Curriculum — Levels 1 & 2 (Piano, Ukulele & Acoustic Guitar)
  *
- * 24 Verified Worldwide Public-Domain Beginner Real-Song Lessons · 75 Musical-Form Parts
+ * 24 Verified Worldwide Public-Domain Beginner Real-Song Lessons · 74 Musical-Form Parts
  *   - Lesson-Type Balance in L1–L2 (per instrument): 3 Solo (37.5%) · 4 Chords (50.0%) · 1 Combined (12.5%)
  *     (0 Combined in Level 1; scales to exact 14 Solo [38.9%] · 15 Chords [41.7%] · 7 Combined [19.4%] across L1–L9!)
  *   - Strict <= 1 New Chord Per Lesson (0 on Solo & L2.4 Combined Capstones):
- *       Ukulele: C (L1.2) -> Am (L1.4) -> F (L2.1) -> G7 (L2.3)
+ *       Ukulele: Open Strings G–C–E–A (L1.1) -> C (L1.2, 2-part) -> Am (L1.4) -> F (L2.1) -> G7 (L2.3)
  *       Guitar:  Em (L1.2) -> D (L1.4) -> G (L2.1) -> C (L2.3)
  *       Piano:   C (L1.2) -> G (L1.4) -> F (L2.1) -> Am (L2.3) [100% white keys across L1–L2!]
- *   - Musical Form Chunking (3 parts: First Half / Second Half / Full Song; 4 parts on L2.4 Capstones)
+ *   - Musical Form Chunking (2–3 non-repetitive parts; 4 parts on L2.4 Capstones)
  *     using zero-bloat StemTrackPlayer `[audioOffsetSec, clipEndSec]` section slicing (`t = 0.000s` re-zeroed).
  *   - Spiral Repertoire Tier 1: Ode to Joy at Level 2 Lesson 2 across all 3 instruments (returns in L5 & L8),
  *     with Ukulele `G4` pinned to E-string fret 3 (0 string skips!).
@@ -210,7 +210,12 @@ function buildPianoNotesFromEvents(events) {
 
 function sliceLyricsForRange(lyrics, startSec, endSec, isFullSong) {
     if (!Array.isArray(lyrics) || lyrics.length === 0) return [];
-    if (isFullSong) return lyrics.map((l) => ({ ...l }));
+    if (isFullSong) {
+        return lyrics.map((l) => ({
+            ...l,
+            ...(Array.isArray(l.words) ? { words: l.words.map((w) => ({ ...w })) } : {})
+        }));
+    }
     const out = [];
     for (let i = 0; i < lyrics.length; i++) {
         const l = lyrics[i];
@@ -218,13 +223,34 @@ function sliceLyricsForRange(lyrics, startSec, endSec, isFullSong) {
         if (l.time >= endSec - 0.08) continue;
         // Skip tiny stray overlap at start of section B when a prior phrase ended slightly past boundary
         if (l.time < startSec - 0.35 && l.endTime - startSec < 1.2) continue;
+        // Skip tiny stray trailing pickup at end of a clipped section (e.g. Bar-14 pickup at end of Oh! Susanna Part 2)
+        if (endSec - l.time < 0.75 && l.endTime > endSec + 0.5) continue;
         const shiftedStart = r4(Math.max(0, l.time - startSec));
         const shiftedEnd = r4(Math.max(shiftedStart + 0.25, Math.min(endSec, l.endTime) - startSec));
-        out.push({
+        const sliced = {
             ...l,
             time: shiftedStart,
             endTime: shiftedEnd
-        });
+        };
+        if (Array.isArray(l.words) && l.words.length > 0) {
+            const shiftedWords = [];
+            for (let wi = 0; wi < l.words.length; wi++) {
+                const w = l.words[wi];
+                if (!w || typeof w !== "object") continue;
+                const wTime = Number(w.time ?? w.start ?? 0);
+                const wEnd = Number(w.endTime ?? w.end ?? (wTime + 0.1));
+                if (wEnd <= startSec + 0.02 || wTime >= endSec - 0.02) continue;
+                const ws = r4(Math.max(0, wTime - startSec));
+                const we = r4(Math.max(ws + 0.02, Math.min(endSec, wEnd) - startSec));
+                shiftedWords.push({ ...w, time: ws, endTime: we });
+            }
+            if (shiftedWords.length > 0) {
+                sliced.words = shiftedWords;
+            } else {
+                delete sliced.words;
+            }
+        }
+        out.push(sliced);
     }
     return out;
 }
@@ -246,6 +272,13 @@ const UKU_BEGINNER_MAP = {
     72: { string: 0, fret: 3, finger: 3 }  // C5 on A-3
 };
 
+const UKU_OPEN_STRING_MAP = {
+    60: { string: 2, fret: 0, finger: 0 }, // C4 on open C-0
+    64: { string: 1, fret: 0, finger: 0 }, // E4 on open E-0
+    67: { string: 3, fret: 0, finger: 0 }, // G4 on open G-0 (Open High-G string for L1.1!)
+    69: { string: 0, fret: 0, finger: 0 }  // A4 on open A-0
+};
+
 const GTR_OPEN_MIDIS = [64, 59, 55, 50, 45, 40]; // tab string 0=E4 .. 5=E2
 const GTR_STR_NAMES = ["E4", "B3", "G3", "D3", "A2", "E2"];
 const GTR_BEGINNER_MAP = {
@@ -260,8 +293,10 @@ const GTR_BEGINNER_MAP = {
     67: { string: 0, fret: 3, finger: 3 }  // G4 on e-3
 };
 
-function mapBeginnerFrettedMelody(instrument, rawEvents, shiftSec = 0.0) {
-    const table = instrument === "guitar" ? GTR_BEGINNER_MAP : UKU_BEGINNER_MAP;
+function mapBeginnerFrettedMelody(instrument, rawEvents, shiftSec = 0.0, options = null) {
+    const table = instrument === "guitar"
+        ? GTR_BEGINNER_MAP
+        : (options && options.openStringsOnly ? UKU_OPEN_STRING_MAP : UKU_BEGINNER_MAP);
     const openMidis = instrument === "guitar" ? GTR_OPEN_MIDIS : UKU_OPEN_MIDIS;
     const strNames = instrument === "guitar" ? GTR_STR_NAMES : UKU_STR_NAMES;
     const styleFn = instrument === "guitar" ? getGuitarFingerStyle : getUkuleleFingerStyle;
@@ -529,6 +564,7 @@ function buildPianoLesson(spec) {
         order: spec.order,
         instrument: "piano",
         isRealSong: true,
+        openStringsOnly: Boolean(spec.openStringsOnly),
         songSlug: spec.songId,
         isInstrumental: Boolean(spec.isInstrumental),
         title: spec.title,
@@ -678,7 +714,9 @@ function buildFrettedLesson(spec) {
 
         if (spec.lessonType === "solo") {
             const sliceMel = spec.melodyEvents.filter((ev) => ev[0] >= startSec - 1e-3 && ev[0] < endSec - 1e-3);
-            notes = mapBeginnerFrettedMelody(inst, sliceMel, startSec);
+            notes = mapBeginnerFrettedMelody(inst, sliceMel, startSec, {
+                openStringsOnly: Boolean(spec.openStringsOnly)
+            });
             playStyle = "melody";
             partPattern = null;
             targetHands = { left: false, right: true };
@@ -752,6 +790,7 @@ function buildFrettedLesson(spec) {
         order: spec.order,
         instrument: inst,
         isRealSong: true,
+        openStringsOnly: Boolean(spec.openStringsOnly),
         songSlug: spec.songId,
         isInstrumental: Boolean(spec.isInstrumental),
         title: spec.title,
@@ -1270,44 +1309,60 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 1.2,
-        "endTime": 6.7871,
-        "text": "Mary had a little lamb"
+        "time": 0.02,
+        "endTime": 3.35,
+        "text": "Mary had a little lamb",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 6.8271,
-        "endTime": 10.92,
-        "text": "Little lamb, little lamb"
+        "time": 6.83,
+        "endTime": 10.89,
+        "text": "Little lamb, little lamb",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 14.94,
-        "endTime": 17.18,
-        "text": "Mary had a little lamb"
+        "time": 13.66,
+        "endTime": 16.91,
+        "text": "Mary had a little lamb",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 20.3214,
-        "endTime": 27.5193,
-        "text": "Its fleece was white as snow"
+        "time": 20.15,
+        "endTime": 23.64,
+        "text": "Its fleece was white as snow",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 27.5593,
-        "endTime": 34.3479,
-        "text": "Everywhere that Mary went"
+        "time": 27.42,
+        "endTime": 30.76,
+        "text": "Everywhere that Mary went",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 34.3879,
-        "endTime": 41.2264,
-        "text": "Mary went, Mary went"
+        "time": 34.24,
+        "endTime": 38.36,
+        "text": "Mary went, Mary went",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 41.2664,
-        "endTime": 48.25,
-        "text": "Everywhere that Mary went"
+        "time": 41.13,
+        "endTime": 44.38,
+        "text": "Everywhere that Mary went",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 48.62,
-        "endTime": 52.0,
-        "text": "The lamb was sure to go"
+        "time": 47.58,
+        "endTime": 51.99,
+        "text": "The lamb was sure to go",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/mary_little_lamb_band.m4a",
@@ -1534,44 +1589,53 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 3.0,
-        "endTime": 5.82,
-        "text": "Row, row, row your boat"
+        "time": 13.31,
+        "endTime": 15.98,
+        "text": "Row, row, row your boat",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 9.6667,
-        "endTime": 13.3,
-        "text": "Gently down the stream"
+        "time": 16.57,
+        "endTime": 18.32,
+        "text": "Gently down the stream",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 13.34,
-        "endTime": 20.25,
-        "text": "Merrily, merrily, merrily, merrily"
+        "time": 19.88,
+        "endTime": 23.05,
+        "text": "Merrily, merrily, merrily, merrily",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 23.0,
-        "endTime": 25.25,
-        "text": "Life is but a dream"
+        "time": 23.08,
+        "endTime": 25.19,
+        "text": "Life is but a dream",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 29.6666,
-        "endTime": 33.5833,
-        "text": "Row, row, row your boat"
+        "time": 33.24,
+        "endTime": 35.62,
+        "text": "Gently down the stream",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 33.86,
-        "endTime": 34.7,
-        "text": "Gently down the stream"
+        "time": 39.85,
+        "endTime": 43.32,
+        "text": "Merrily, merrily, merrily, merrily",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 40.88,
-        "endTime": 46.5716,
-        "text": "Merrily, merrily, merrily, merrily"
-      },
-      {
-        "time": 46.6116,
-        "endTime": 48.95,
-        "text": "Life is but a dream"
+        "time": 46.54,
+        "endTime": 48.85,
+        "text": "Life is but a dream",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/row_your_boat_band.m4a",
@@ -2201,28 +2265,28 @@ const REAL_SONG_SPECS = [
     "lyrics": [
       {
         "time": 6.6,
-        "endTime": 10.2,
+        "endTime": 10.17,
         "text": "Twinkle, twinkle, little star",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 11.8,
-        "endTime": 15.7,
+        "time": 11.78,
+        "endTime": 15.64,
         "text": "How I wonder what you are",
         "lang": "en",
         "translation": ""
       },
       {
         "time": 32.2,
-        "endTime": 35.6,
+        "endTime": 35.56,
         "text": "Twinkle, twinkle, little star",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 36.7,
-        "endTime": 40.7,
+        "time": 36.73,
+        "endTime": 40.78,
         "text": "How I wonder what you are",
         "lang": "en",
         "translation": ""
@@ -2482,57 +2546,57 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 11.4,
-        "endTime": 13.7,
-        "text": "Frère Jacques, dormez-vous?",
+        "time": 11.38,
+        "endTime": 13.78,
+        "text": "Frère Jacques",
         "lang": "fr",
-        "translation": "Brother John, are you sleeping?"
+        "translation": "Brother John"
       },
       {
-        "time": 14.2,
-        "endTime": 16.5,
+        "time": 14.32,
+        "endTime": 16.4,
+        "text": "Dormez-vous?",
+        "lang": "fr",
+        "translation": "Are you sleeping?"
+      },
+      {
+        "time": 16.99,
+        "endTime": 18.91,
         "text": "Sonnez les matines!",
         "lang": "fr",
         "translation": "Ring the morning bells!"
       },
       {
-        "time": 17.0,
-        "endTime": 19.0,
+        "time": 19.52,
+        "endTime": 21.79,
         "text": "Sonnez les matines!",
         "lang": "fr",
         "translation": "Ring the morning bells!"
       },
       {
-        "time": 19.6,
-        "endTime": 21.8,
-        "text": "Din, dan, don!",
-        "lang": "fr",
-        "translation": "Ding, dang, dong!"
-      },
-      {
-        "time": 22.8,
-        "endTime": 26.0,
+        "time": 22.78,
+        "endTime": 25.88,
         "text": "Din, dan, don! Din, dan, don!",
         "lang": "fr",
         "translation": "Ding, dang, dong! Ding, dang, dong!"
       },
       {
-        "time": 28.4,
-        "endTime": 30.7,
+        "time": 28.39,
+        "endTime": 30.61,
         "text": "Sonnez les matines!",
         "lang": "fr",
         "translation": "Ring the morning bells!"
       },
       {
-        "time": 31.0,
+        "time": 30.82,
         "endTime": 33.6,
         "text": "Sonnez les matines!",
         "lang": "fr",
         "translation": "Ring the morning bells!"
       },
       {
-        "time": 33.7,
-        "endTime": 36.0,
+        "time": 33.65,
+        "endTime": 35.91,
         "text": "Din, dan, don!",
         "lang": "fr",
         "translation": "Ding, dang, dong!"
@@ -2838,43 +2902,43 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 12.3,
+        "time": 12.46,
         "endTime": 16.1,
         "text": "Para bailar la bamba",
         "lang": "es",
         "translation": "To dance La Bamba"
       },
       {
-        "time": 17.8,
-        "endTime": 21.5,
+        "time": 17.91,
+        "endTime": 21.6,
         "text": "Para bailar la bamba",
         "lang": "es",
         "translation": "To dance La Bamba"
       },
       {
-        "time": 22.4,
-        "endTime": 27.0,
+        "time": 22.56,
+        "endTime": 26.93,
         "text": "Se necesita una poca de gracia",
         "lang": "es",
         "translation": "You need a little bit of grace"
       },
       {
-        "time": 28.8,
-        "endTime": 32.3,
+        "time": 28.96,
+        "endTime": 32.17,
         "text": "¡Ay, arriba y arriba!",
         "lang": "es",
         "translation": "Oh, up and up we go!"
       },
       {
-        "time": 33.9,
-        "endTime": 38.0,
+        "time": 34.08,
+        "endTime": 38.01,
         "text": "¡Bamba, bamba! ¡Bamba, bamba!",
         "lang": "es",
         "translation": "Bamba, bamba! Bamba, bamba!"
       },
       {
-        "time": 38.4,
-        "endTime": 40.0,
+        "time": 38.52,
+        "endTime": 39.83,
         "text": "¡Arriba, arriba!",
         "lang": "es",
         "translation": "Up and up!"
@@ -3872,44 +3936,53 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 0.0,
-        "endTime": 6.36,
-        "text": "Michael, row the boat ashore"
+        "time": 6.32,
+        "endTime": 8.3,
+        "text": "Hallelujah",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 7.9,
-        "endTime": 8.88,
-        "text": "Hallelujah"
+        "time": 13.6,
+        "endTime": 17.14,
+        "text": "Michael, row the boat ashore",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 12.5,
-        "endTime": 19.1974,
-        "text": "Michael, row the boat ashore"
+        "time": 18.18,
+        "endTime": 19.85,
+        "text": "Hallelujah",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 21.7895,
-        "endTime": 25.18,
-        "text": "Hallelujah"
+        "time": 27.82,
+        "endTime": 29.51,
+        "text": "Sister, help to trim the sail",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 25.22,
-        "endTime": 31.5089,
-        "text": "Sister, help to trim the sail"
+        "time": 31.47,
+        "endTime": 33.46,
+        "text": "Hallelujah",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 31.5489,
-        "endTime": 32.2,
-        "text": "Hallelujah"
+        "time": 40.16,
+        "endTime": 42.47,
+        "text": "Sister, help to trim the sail",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 39.78,
-        "endTime": 41.52,
-        "text": "Sister, help to trim the sail"
-      },
-      {
-        "time": 44.0,
-        "endTime": 45.45,
-        "text": "Hallelujah"
+        "time": 44.1,
+        "endTime": 45.42,
+        "text": "Hallelujah",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/michael_row_boat_band.m4a",
@@ -4523,25 +4596,26 @@ const REAL_SONG_SPECS = [
     "instrument": "ukulele",
     "level": 1,
     "order": 1,
-    "songId": "mary_little_lamb",
+    "songId": "rain_rain_go_away",
+    "openStringsOnly": true,
     "isInstrumental": false,
-    "title": "Mary Had a Little Lamb",
+    "title": "Rain, Rain, Go Away",
     "artist": "Traditional Folk",
-    "composer": "Traditional (1830, Public Domain)",
+    "composer": "Traditional English Folk (17th c., Public Domain)",
     "language": "English",
     "languageCode": "EN",
     "lessonType": "solo",
     "newChordUnlocked": null,
     "cumulativeChords": [],
     "spiralSeries": null,
-    "chordSummary": "Tab Only · 2 Strings (C & E) · Frets 0–3",
+    "chordSummary": "Open Strings Only (G · C · E · A) · Fret 0",
     "backingStyle": "acoustic_pop",
     "xpBase": 50,
-    "description": "Your very first ukulele melody using ONLY four notes on two adjacent strings (C and E, frets 0–3) with zero string skips and calm quarter & half notes.",
+    "description": "Your very first ukulele song using 100% open strings (G, C, E, A — zero fretting!) so you can relax your left hand and lock into a warm folk groove right from note one.",
     "skills": [
-      "Open C & E Strings",
-      "Frets 0–3 Single Notes",
-      "Zero String Skips"
+      "100% Open Strings (Fret 0)",
+      "Right-Hand Thumb Plucking",
+      "Half & Quarter Note Pulse"
     ],
     "bpm": 70.0,
     "timeSignature": [
@@ -4553,238 +4627,172 @@ const REAL_SONG_SPECS = [
     "keySignature": "C",
     "barChords": [
       "C",
-      "C",
-      "G7",
-      "C",
-      "C",
-      "C",
-      "G7",
+      "Am",
+      "F",
       "C",
       "C",
       "C",
-      "G7",
+      "Am",
+      "C",
+      "C",
+      "Am",
+      "F",
       "C",
       "C",
       "C",
-      "G7",
+      "Am",
       "C"
     ],
     "melodyEvents": [
       [
         0.0,
-        0.8321,
-        64,
-        "C"
-      ],
-      [
-        0.8571,
-        0.8321,
-        62,
+        1.6893,
+        67,
         "C"
       ],
       [
         1.7143,
-        0.8321,
-        60,
-        "C"
-      ],
-      [
-        2.5714,
-        0.8321,
-        62,
+        1.6893,
+        64,
         "C"
       ],
       [
         3.4286,
-        0.8321,
-        64,
-        "C"
-      ],
-      [
-        4.2857,
-        0.8321,
-        64,
-        "C"
+        1.6893,
+        69,
+        "Am"
       ],
       [
         5.1429,
         1.6893,
         64,
-        "C"
+        "Am"
       ],
       [
         6.8571,
-        0.8321,
-        62,
-        "G7"
-      ],
-      [
-        7.7143,
-        0.8321,
-        62,
-        "G7"
+        1.6893,
+        69,
+        "F"
       ],
       [
         8.5714,
         1.6893,
-        62,
-        "G7"
+        64,
+        "F"
       ],
       [
         10.2857,
-        0.8321,
-        64,
-        "C"
-      ],
-      [
-        11.1429,
-        0.8321,
+        1.6893,
         67,
         "C"
       ],
       [
         12.0,
         1.6893,
-        67,
+        64,
         "C"
       ],
       [
         13.7143,
-        0.8321,
+        1.6893,
         64,
-        "C"
-      ],
-      [
-        14.5714,
-        0.8321,
-        62,
         "C"
       ],
       [
         15.4286,
-        0.8321,
-        60,
-        "C"
-      ],
-      [
-        16.2857,
-        0.8321,
-        62,
+        1.6893,
+        67,
         "C"
       ],
       [
         17.1429,
-        0.8321,
-        64,
-        "C"
-      ],
-      [
-        18.0,
-        0.8321,
-        64,
+        1.6893,
+        67,
         "C"
       ],
       [
         18.8571,
-        0.8321,
-        64,
-        "C"
-      ],
-      [
-        19.7143,
-        0.8321,
+        1.6893,
         64,
         "C"
       ],
       [
         20.5714,
-        0.8321,
-        62,
-        "G7"
-      ],
-      [
-        21.4286,
-        0.8321,
-        62,
-        "G7"
+        1.6893,
+        69,
+        "Am"
       ],
       [
         22.2857,
-        0.8321,
+        1.6893,
         64,
-        "G7"
-      ],
-      [
-        23.1429,
-        0.8321,
-        62,
-        "G7"
+        "Am"
       ],
       [
         24.0,
-        3.4036,
-        60,
+        1.6893,
+        67,
+        "C"
+      ],
+      [
+        25.7143,
+        1.6893,
+        64,
         "C"
       ],
       [
         27.4286,
-        0.8321,
-        64,
-        "C"
-      ],
-      [
-        28.2857,
-        0.8321,
-        62,
-        "C"
-      ],
-      [
-        29.1429,
-        0.8321,
+        1.6893,
         60,
         "C"
       ],
       [
-        30.0,
-        0.8321,
-        62,
+        29.1429,
+        1.6893,
+        64,
         "C"
       ],
       [
         30.8571,
         0.8321,
-        64,
-        "C"
+        67,
+        "Am"
       ],
       [
         31.7143,
         0.8321,
-        64,
-        "C"
+        69,
+        "Am"
       ],
       [
         32.5714,
         1.6893,
-        64,
-        "C"
+        67,
+        "Am"
       ],
       [
         34.2857,
         0.8321,
-        62,
-        "G7"
+        69,
+        "F"
       ],
       [
         35.1429,
         0.8321,
-        62,
-        "G7"
+        67,
+        "F"
       ],
       [
         36.0,
-        1.6893,
-        62,
-        "G7"
+        0.8321,
+        64,
+        "F"
+      ],
+      [
+        36.8571,
+        0.8321,
+        60,
+        "F"
       ],
       [
         37.7143,
@@ -4801,37 +4809,37 @@ const REAL_SONG_SPECS = [
       [
         39.4286,
         1.6893,
-        67,
+        64,
         "C"
       ],
       [
         41.1429,
         0.8321,
-        64,
+        60,
         "C"
       ],
       [
         42.0,
         0.8321,
-        62,
+        64,
         "C"
       ],
       [
         42.8571,
         0.8321,
-        60,
+        67,
         "C"
       ],
       [
         43.7143,
         0.8321,
-        62,
+        69,
         "C"
       ],
       [
         44.5714,
         0.8321,
-        64,
+        67,
         "C"
       ],
       [
@@ -4842,43 +4850,37 @@ const REAL_SONG_SPECS = [
       ],
       [
         46.2857,
-        0.8321,
-        64,
-        "C"
-      ],
-      [
-        47.1429,
-        0.8321,
-        64,
+        1.6893,
+        60,
         "C"
       ],
       [
         48.0,
-        0.8321,
-        62,
-        "G7"
-      ],
-      [
-        48.8571,
-        0.8321,
-        62,
-        "G7"
+        1.6893,
+        67,
+        "Am"
       ],
       [
         49.7143,
-        0.8321,
+        1.6893,
         64,
-        "G7"
-      ],
-      [
-        50.5714,
-        0.8321,
-        62,
-        "G7"
+        "Am"
       ],
       [
         51.4286,
-        3.4036,
+        0.8321,
+        67,
+        "C"
+      ],
+      [
+        52.2857,
+        0.8321,
+        64,
+        "C"
+      ],
+      [
+        53.1429,
+        1.6893,
         60,
         "C"
       ]
@@ -4896,7 +4898,7 @@ const REAL_SONG_SPECS = [
         3.4286,
         3.4286,
         4,
-        "C",
+        "Am",
         2,
         0
       ],
@@ -4904,7 +4906,7 @@ const REAL_SONG_SPECS = [
         6.8571,
         3.4286,
         4,
-        "G7",
+        "F",
         3,
         0
       ],
@@ -4936,7 +4938,7 @@ const REAL_SONG_SPECS = [
         20.5714,
         3.4286,
         4,
-        "G7",
+        "Am",
         7,
         0
       ],
@@ -4960,7 +4962,7 @@ const REAL_SONG_SPECS = [
         30.8571,
         3.4286,
         4,
-        "C",
+        "Am",
         10,
         0
       ],
@@ -4968,7 +4970,7 @@ const REAL_SONG_SPECS = [
         34.2857,
         3.4286,
         4,
-        "G7",
+        "F",
         11,
         0
       ],
@@ -5000,7 +5002,7 @@ const REAL_SONG_SPECS = [
         48.0,
         3.4286,
         4,
-        "G7",
+        "Am",
         15,
         0
       ],
@@ -5015,68 +5017,84 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 1.2,
-        "endTime": 6.7871,
-        "text": "Mary had a little lamb"
+        "time": 1.7,
+        "endTime": 7.55,
+        "text": "Rain, rain, go away",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 6.8271,
-        "endTime": 10.92,
-        "text": "Little lamb, little lamb"
+        "time": 7.85,
+        "endTime": 13.75,
+        "text": "Come again some other day",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 14.94,
-        "endTime": 17.18,
-        "text": "Mary had a little lamb"
+        "time": 14.48,
+        "endTime": 20.3,
+        "text": "All our friends would love to play",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 20.3214,
-        "endTime": 27.5193,
-        "text": "Its fleece was white as snow"
+        "time": 20.4,
+        "endTime": 26.35,
+        "text": "Rain, rain, go away",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 27.5593,
-        "endTime": 34.3479,
-        "text": "Everywhere that Mary went"
+        "time": 28.35,
+        "endTime": 34.18,
+        "text": "Sun, sun, come and stay",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 34.3879,
-        "endTime": 41.2264,
-        "text": "Mary went, Mary went"
+        "time": 34.3,
+        "endTime": 41.15,
+        "text": "Shine upon our song today",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 41.2664,
-        "endTime": 48.25,
-        "text": "Everywhere that Mary went"
+        "time": 41.8,
+        "endTime": 46.25,
+        "text": "Strum and sing the clouds away",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 48.62,
-        "endTime": 52.0,
-        "text": "The lamb was sure to go"
+        "time": 47.18,
+        "endTime": 53.85,
+        "text": "Sun, sun, come and stay",
+        "lang": "en",
+        "translation": ""
       }
     ],
-    "bandStemUrl": "audio_backing/l1_l2/mary_little_lamb_band.m4a",
-    "vocalStemUrl": "audio_backing/l1_l2/mary_little_lamb_vocal.m4a",
+    "bandStemUrl": "audio_backing/l1_l2/rain_rain_go_away_uku_band.m4a",
+    "vocalStemUrl": "audio_backing/l1_l2/rain_rain_go_away_vocal.m4a",
     "partPlans": [
       {
         "partNumber": 1,
-        "shortLabel": "1. First Half",
-        "sectionBadge": "First Half",
+        "shortLabel": "1. 3 Open Strings",
+        "sectionBadge": "Half Notes",
         "sectionType": "section_a",
-        "titleSuffix": "First Half",
-        "subtitle": "Verse 1 melody on C & E strings (Bars 1–8) at gentle 85% speed",
+        "titleSuffix": "First Half (G · E · A)",
+        "subtitle": "Relaxed half notes on open G, E & A strings only (zero fretting!) at 85% speed (Bars 1–8)",
         "startBar": 1,
         "endBar": 8,
         "tempoMult": 0.85,
-        "clipEndSecOverride": 27.5193
+        "clipEndSecOverride": 27.58
       },
       {
         "partNumber": 2,
-        "shortLabel": "2. Second Half",
-        "sectionBadge": "Second Half",
+        "shortLabel": "2. All 4 Strings",
+        "sectionBadge": "Add Open C",
         "sectionType": "section_b",
-        "titleSuffix": "Second Half",
-        "subtitle": "Verse 2 melody (Bars 9–16) building smooth fingertip tone",
+        "titleSuffix": "Second Half (All 4 Open Strings)",
+        "subtitle": "Unlock the open C string, quarter-note flow & a full C–E–G–A sweep (Bars 9–16)",
         "startBar": 9,
         "endBar": 16,
         "tempoMult": 0.9
@@ -5087,7 +5105,7 @@ const REAL_SONG_SPECS = [
         "sectionBadge": "Full Song",
         "sectionType": "full",
         "titleSuffix": "Full Song",
-        "subtitle": "Complete 16-bar song together at full tempo",
+        "subtitle": "Complete 16-bar open-string folk song uniting all 4 strings at full tempo",
         "startBar": 1,
         "endBar": 16,
         "tempoMult": 1.0
@@ -5279,44 +5297,53 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 3.0,
-        "endTime": 5.82,
-        "text": "Row, row, row your boat"
+        "time": 13.31,
+        "endTime": 15.98,
+        "text": "Row, row, row your boat",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 9.6667,
-        "endTime": 13.3,
-        "text": "Gently down the stream"
+        "time": 16.57,
+        "endTime": 18.32,
+        "text": "Gently down the stream",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 13.34,
-        "endTime": 20.25,
-        "text": "Merrily, merrily, merrily, merrily"
+        "time": 19.88,
+        "endTime": 23.05,
+        "text": "Merrily, merrily, merrily, merrily",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 23.0,
-        "endTime": 25.25,
-        "text": "Life is but a dream"
+        "time": 23.08,
+        "endTime": 25.19,
+        "text": "Life is but a dream",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 29.6666,
-        "endTime": 33.5833,
-        "text": "Row, row, row your boat"
+        "time": 33.24,
+        "endTime": 35.62,
+        "text": "Gently down the stream",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 33.86,
-        "endTime": 34.7,
-        "text": "Gently down the stream"
+        "time": 39.85,
+        "endTime": 43.32,
+        "text": "Merrily, merrily, merrily, merrily",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 40.88,
-        "endTime": 46.5716,
-        "text": "Merrily, merrily, merrily, merrily"
-      },
-      {
-        "time": 46.6116,
-        "endTime": 48.95,
-        "text": "Life is but a dream"
+        "time": 46.54,
+        "endTime": 48.85,
+        "text": "Life is but a dream",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/row_your_boat_band.m4a",
@@ -5325,11 +5352,11 @@ const REAL_SONG_SPECS = [
     "partPlans": [
       {
         "partNumber": 1,
-        "shortLabel": "1. First Half",
-        "sectionBadge": "First Half",
+        "shortLabel": "1. Whole-Note",
+        "sectionBadge": "Whole-Note",
         "sectionType": "section_a",
-        "titleSuffix": "First Half",
-        "subtitle": "Whole-note C strums (D - - -) letting all 4 strings ring (Bars 1–8)",
+        "titleSuffix": "Whole-Note Pulse",
+        "subtitle": "One relaxed whole-note C strum per bar (D - - -) at gentle 85% speed (Bars 1–8)",
         "startBar": 1,
         "endBar": 8,
         "tempoMult": 0.85,
@@ -5338,23 +5365,11 @@ const REAL_SONG_SPECS = [
       },
       {
         "partNumber": 2,
-        "shortLabel": "2. Second Half",
-        "sectionBadge": "Second Half",
-        "sectionType": "section_b",
-        "titleSuffix": "Second Half",
-        "subtitle": "Half-note C pulse (D - D -) finding a steady groove (Bars 9–16)",
-        "startBar": 9,
-        "endBar": 16,
-        "tempoMult": 0.95,
-        "strumPattern": "half_44"
-      },
-      {
-        "partNumber": 3,
-        "shortLabel": "3. Full Song",
+        "shortLabel": "2. Full Song",
         "sectionBadge": "Full Song",
         "sectionType": "full",
-        "titleSuffix": "Full Song",
-        "subtitle": "Complete 16-bar 1-chord song with the full studio band",
+        "titleSuffix": "Full Song (Half-Note)",
+        "subtitle": "Double the groove to half-note C strums (D - D -) across the complete 16-bar song at full tempo",
         "startBar": 1,
         "endBar": 16,
         "tempoMult": 1.0,
@@ -6153,44 +6168,39 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 0.12,
-        "endTime": 6.5467,
-        "text": "Wade in the water"
+        "time": 7.01,
+        "endTime": 10.03,
+        "text": "Wade in the water, children",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 7.94,
-        "endTime": 8.9,
-        "text": "Wade in the water, children"
+        "time": 13.59,
+        "endTime": 15.58,
+        "text": "Wade in the water",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 14.46,
-        "endTime": 20.03,
-        "text": "Wade in the water"
+        "time": 20.34,
+        "endTime": 23.34,
+        "text": "God's gonna trouble the water",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 20.07,
-        "endTime": 26.6684,
-        "text": "God's gonna trouble the water"
+        "time": 33.63,
+        "endTime": 36.66,
+        "text": "Wade in the water, children",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 26.7084,
-        "endTime": 33.3817,
-        "text": "Wade in the water"
-      },
-      {
-        "time": 33.4217,
-        "endTime": 39.93,
-        "text": "Wade in the water, children"
-      },
-      {
-        "time": 39.97,
-        "endTime": 46.5716,
-        "text": "Wade in the water"
-      },
-      {
-        "time": 46.6116,
-        "endTime": 50.1,
-        "text": "God's gonna trouble the water"
+        "time": 46.62,
+        "endTime": 49.98,
+        "text": "God's gonna trouble the water",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/wade_in_the_water_am_band.m4a",
@@ -6199,11 +6209,11 @@ const REAL_SONG_SPECS = [
     "partPlans": [
       {
         "partNumber": 1,
-        "shortLabel": "1. First Half",
-        "sectionBadge": "First Half",
+        "shortLabel": "1. Whole-Note",
+        "sectionBadge": "Whole-Note",
         "sectionType": "section_a",
-        "titleSuffix": "First Half",
-        "subtitle": "Unhurried whole-note Am & C switches (Bars 1–8)",
+        "titleSuffix": "Whole-Note Switches",
+        "subtitle": "Unhurried whole-note Am & C switches (D - - -) at 85% speed (Bars 1–8)",
         "startBar": 1,
         "endBar": 8,
         "tempoMult": 0.85,
@@ -6212,11 +6222,11 @@ const REAL_SONG_SPECS = [
       },
       {
         "partNumber": 2,
-        "shortLabel": "2. Second Half",
-        "sectionBadge": "Second Half",
+        "shortLabel": "2. Half-Note",
+        "sectionBadge": "Half-Note",
         "sectionType": "section_b",
-        "titleSuffix": "Second Half",
-        "subtitle": "Soulful half-note Am ↔ C groove (Bars 9–16)",
+        "titleSuffix": "Half-Note Groove",
+        "subtitle": "Soulful half-note Am ↔ C groove (D - D -) stepping up to 95% speed (Bars 9–16)",
         "startBar": 9,
         "endBar": 16,
         "tempoMult": 0.95,
@@ -6423,44 +6433,53 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 0.0,
-        "endTime": 6.36,
-        "text": "Michael, row the boat ashore"
+        "time": 6.32,
+        "endTime": 8.3,
+        "text": "Hallelujah",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 7.9,
-        "endTime": 8.88,
-        "text": "Hallelujah"
+        "time": 13.6,
+        "endTime": 17.14,
+        "text": "Michael, row the boat ashore",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 12.5,
-        "endTime": 19.1974,
-        "text": "Michael, row the boat ashore"
+        "time": 18.18,
+        "endTime": 19.85,
+        "text": "Hallelujah",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 21.7895,
-        "endTime": 25.18,
-        "text": "Hallelujah"
+        "time": 27.82,
+        "endTime": 29.51,
+        "text": "Sister, help to trim the sail",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 25.22,
-        "endTime": 31.5089,
-        "text": "Sister, help to trim the sail"
+        "time": 31.47,
+        "endTime": 33.46,
+        "text": "Hallelujah",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 31.5489,
-        "endTime": 32.2,
-        "text": "Hallelujah"
+        "time": 40.16,
+        "endTime": 42.47,
+        "text": "Sister, help to trim the sail",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 39.78,
-        "endTime": 41.52,
-        "text": "Sister, help to trim the sail"
-      },
-      {
-        "time": 44.0,
-        "endTime": 45.45,
-        "text": "Hallelujah"
+        "time": 44.1,
+        "endTime": 45.42,
+        "text": "Hallelujah",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/michael_row_boat_band.m4a",
@@ -7448,7 +7467,7 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 19.1,
+        "time": 19.07,
         "endTime": 20.4,
         "text": "Aloha ʻoe",
         "lang": "haw",
@@ -7456,23 +7475,23 @@ const REAL_SONG_SPECS = [
       },
       {
         "time": 21.1,
-        "endTime": 23.5,
+        "endTime": 23.55,
         "text": "Aloha ʻoe",
         "lang": "haw",
         "translation": "Farewell to thee"
       },
       {
-        "time": 24.7,
+        "time": 24.74,
         "endTime": 29.3,
         "text": "Until we meet again",
-        "lang": "haw",
+        "lang": "en",
         "translation": ""
       },
       {
-        "time": 40.0,
-        "endTime": 41.2,
+        "time": 40.14,
+        "endTime": 42.15,
         "text": "We meet again",
-        "lang": "haw",
+        "lang": "en",
         "translation": ""
       }
     ],
@@ -8173,29 +8192,29 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 2.3,
-        "endTime": 7.3,
+        "time": 2.35,
+        "endTime": 7.31,
         "text": "I come from Alabama with my banjo on my knee",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 13.2,
-        "endTime": 18.2,
+        "time": 13.27,
+        "endTime": 18.21,
         "text": "I come from Alabama with my banjo on my knee",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 24.5,
-        "endTime": 29.9,
+        "time": 24.51,
+        "endTime": 29.91,
         "text": "Oh! Susanna, oh don't you cry for me",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 35.0,
-        "endTime": 40.0,
+        "time": 35.08,
+        "endTime": 40.06,
         "text": "For I come from Alabama with my banjo on my knee",
         "lang": "en",
         "translation": ""
@@ -8752,44 +8771,60 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 1.2,
-        "endTime": 6.7871,
-        "text": "Mary had a little lamb"
+        "time": 0.02,
+        "endTime": 3.35,
+        "text": "Mary had a little lamb",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 6.8271,
-        "endTime": 10.92,
-        "text": "Little lamb, little lamb"
+        "time": 6.83,
+        "endTime": 10.89,
+        "text": "Little lamb, little lamb",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 14.94,
-        "endTime": 17.18,
-        "text": "Mary had a little lamb"
+        "time": 13.66,
+        "endTime": 16.91,
+        "text": "Mary had a little lamb",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 20.3214,
-        "endTime": 27.5193,
-        "text": "Its fleece was white as snow"
+        "time": 20.15,
+        "endTime": 23.64,
+        "text": "Its fleece was white as snow",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 27.5593,
-        "endTime": 34.3479,
-        "text": "Everywhere that Mary went"
+        "time": 27.42,
+        "endTime": 30.76,
+        "text": "Everywhere that Mary went",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 34.3879,
-        "endTime": 41.2264,
-        "text": "Mary went, Mary went"
+        "time": 34.24,
+        "endTime": 38.36,
+        "text": "Mary went, Mary went",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 41.2664,
-        "endTime": 48.25,
-        "text": "Everywhere that Mary went"
+        "time": 41.13,
+        "endTime": 44.38,
+        "text": "Everywhere that Mary went",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 48.62,
-        "endTime": 52.0,
-        "text": "The lamb was sure to go"
+        "time": 47.58,
+        "endTime": 51.99,
+        "text": "The lamb was sure to go",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/mary_little_lamb_band.m4a",
@@ -9016,44 +9051,39 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 3.0,
-        "endTime": 6.84,
-        "text": "Wade in the water"
+        "time": 8.62,
+        "endTime": 11.39,
+        "text": "Wade in the water",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 6.88,
-        "endTime": 13.5833,
-        "text": "Wade in the water, children"
+        "time": 20.03,
+        "endTime": 23.47,
+        "text": "Wade in the water, children",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 14.38,
-        "endTime": 20.25,
-        "text": "Wade in the water"
+        "time": 26.95,
+        "endTime": 28.85,
+        "text": "Wade in the water",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 20.8,
-        "endTime": 26.9167,
-        "text": "God's gonna trouble the water"
+        "time": 33.32,
+        "endTime": 36.56,
+        "text": "God's gonna trouble the water",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 28.14,
-        "endTime": 29.8,
-        "text": "Wade in the water"
-      },
-      {
-        "time": 35.32,
-        "endTime": 36.6,
-        "text": "Wade in the water, children"
-      },
-      {
-        "time": 40.9,
-        "endTime": 46.5966,
-        "text": "Wade in the water"
-      },
-      {
-        "time": 46.6366,
-        "endTime": 49.95,
-        "text": "God's gonna trouble the water"
+        "time": 46.58,
+        "endTime": 49.92,
+        "text": "God's gonna trouble the water",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/wade_in_the_water_em_band.m4a",
@@ -9933,44 +9963,53 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 2.2,
-        "endTime": 6.4039,
-        "text": "What shall we do with a drunken sailor?"
+        "time": 2.25,
+        "endTime": 3.93,
+        "text": "What shall we do with a drunken sailor?",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 8.9231,
-        "endTime": 12.2627,
-        "text": "What shall we do with a drunken sailor?"
+        "time": 6.15,
+        "endTime": 9.15,
+        "text": "What shall we do with a drunken sailor?",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 12.3027,
-        "endTime": 13.95,
-        "text": "What shall we do with a drunken sailor?"
+        "time": 9.35,
+        "endTime": 12.2,
+        "text": "Early in the morning",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 18.5816,
-        "endTime": 24.4954,
-        "text": "Early in the morning"
+        "time": 27.34,
+        "endTime": 29.59,
+        "text": "What shall we do with a drunken sailor?",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 26.06,
-        "endTime": 28.84,
-        "text": "Way hay and up she rises"
+        "time": 33.48,
+        "endTime": 35.78,
+        "text": "Way hay and up she rises",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 33.5385,
-        "endTime": 36.8531,
-        "text": "Way hay and up she rises"
+        "time": 37.59,
+        "endTime": 38.94,
+        "text": "Way hay and up she rises",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 36.8931,
-        "endTime": 43.0235,
-        "text": "Way hay and up she rises"
-      },
-      {
-        "time": 43.0635,
-        "endTime": 44.95,
-        "text": "Early in the morning"
+        "time": 43.77,
+        "endTime": 44.92,
+        "text": "Early in the morning",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/drunken_sailor_gtr_band.m4a",
@@ -10203,24 +10242,39 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 4.3784,
-        "endTime": 9.9797,
-        "text": "Down in the valley, the valley so low"
+        "time": 9.68,
+        "endTime": 11.9,
+        "text": "Down in the valley",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 10.76,
-        "endTime": 19.3895,
-        "text": "Hang your head over, hear the wind blow"
+        "time": 14.64,
+        "endTime": 16.61,
+        "text": "Hear the wind blow",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 19.4295,
-        "endTime": 29.1192,
-        "text": "Hear the wind blow, love, hear the wind blow"
+        "time": 19.42,
+        "endTime": 21.54,
+        "text": "Hear the wind blow",
+        "lang": "en",
+        "translation": ""
       },
       {
-        "time": 29.1592,
-        "endTime": 31.25,
-        "text": "Hang your head over, hear the wind blow"
+        "time": 24.24,
+        "endTime": 26.33,
+        "text": "Hear the wind blow",
+        "lang": "en",
+        "translation": ""
+      },
+      {
+        "time": 29.22,
+        "endTime": 31.2,
+        "text": "Hear the wind blow",
+        "lang": "en",
+        "translation": ""
       }
     ],
     "bandStemUrl": "audio_backing/l1_l2/down_in_the_valley_gtr_band.m4a",
@@ -11236,50 +11290,50 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 1.6,
+        "time": 1.66,
         "endTime": 5.3,
         "text": "Amazing grace",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 6.9,
-        "endTime": 10.0,
+        "time": 6.7,
+        "endTime": 9.98,
         "text": "How sweet the sound",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 13.0,
-        "endTime": 16.4,
+        "time": 13.02,
+        "endTime": 16.54,
         "text": "That saved",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 22.6,
-        "endTime": 25.6,
+        "time": 22.64,
+        "endTime": 25.55,
         "text": "I once was lost",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 28.2,
-        "endTime": 31.1,
+        "time": 28.23,
+        "endTime": 30.99,
         "text": "But now am found",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 33.6,
-        "endTime": 36.7,
+        "time": 33.64,
+        "endTime": 36.53,
         "text": "Was blind",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 38.1,
-        "endTime": 42.0,
+        "time": 38.17,
+        "endTime": 41.93,
         "text": "But now I see",
         "lang": "en",
         "translation": ""
@@ -11788,57 +11842,57 @@ const REAL_SONG_SPECS = [
     ],
     "lyrics": [
       {
-        "time": 0.0,
+        "time": 0.02,
         "endTime": 2.0,
         "text": "Oh, when the saints",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 3.0,
-        "endTime": 7.4,
+        "time": 3.08,
+        "endTime": 7.37,
         "text": "Go marching in",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 11.2,
-        "endTime": 13.0,
+        "time": 11.27,
+        "endTime": 12.93,
         "text": "Oh, when the saints",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 13.9,
+        "time": 13.99,
         "endTime": 15.6,
         "text": "Go marching in",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 17.0,
-        "endTime": 18.3,
+        "time": 17.08,
+        "endTime": 18.39,
         "text": "When the saints",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 28.0,
-        "endTime": 29.7,
+        "time": 28.15,
+        "endTime": 29.5,
         "text": "Oh Lord, I...",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 30.2,
-        "endTime": 32.0,
+        "time": 30.36,
+        "endTime": 31.9,
         "text": "...be in that number",
         "lang": "en",
         "translation": ""
       },
       {
-        "time": 38.4,
-        "endTime": 40.4,
+        "time": 38.54,
+        "endTime": 40.32,
         "text": "Oh...",
         "lang": "en",
         "translation": ""
@@ -11941,8 +11995,8 @@ export const UKULELE_REAL_SONG_LEVELS_1_2 = buildInstrumentLevels(
         id: "uku_level_1",
         instrument: "ukulele",
         title: "First Touch · Open Strings & One-Finger Chords",
-        subtitle: "Play zero-skip melodies on adjacent strings and master 1-finger C & Am chords across Mary Had a Little Lamb, Row Your Boat, Sakura & Wade in the Water",
-        focusTags: ["1-Finger C & Am", "Frets 0–3 · Zero Skips", "Section-by-Section", "0% Ukulele Bleed"]
+        subtitle: "Start on 100% open strings and master 1-finger C & Am chords across Rain, Rain, Go Away, Row Your Boat, Sakura & Wade in the Water",
+        focusTags: ["100% Open Strings L1.1", "1-Finger C & Am", "Frets 0–3 · Zero Skips", "0% Ukulele Bleed"]
     },
     {
         level: 2,

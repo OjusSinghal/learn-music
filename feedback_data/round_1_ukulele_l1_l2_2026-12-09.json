@@ -1,0 +1,638 @@
+{
+  "version": 1,
+  "round": 1,
+  "scope": "ukulele_l1_l2",
+  "archivedAt": "2026-12-09T15:50:53.018Z",
+  "originalUpdatedAt": "2026-12-09T15:34:34.648Z",
+  "entryCount": 20,
+  "summary": {
+    "averageRating": 4.79,
+    "ratedCount": 19,
+    "byInstrument": {
+      "ukulele": {
+        "count": 20,
+        "ratedCount": 19,
+        "avgRating": 4.79
+      }
+    },
+    "byLevel": {
+      "1": {
+        "count": 10,
+        "ratedCount": 9,
+        "avgRating": 4.56
+      },
+      "2": {
+        "count": 10,
+        "ratedCount": 10,
+        "avgRating": 5.0
+      }
+    },
+    "topTags": {
+      "Great song": 19,
+      "Love lyrics": 4,
+      "Too hard": 2,
+      "Sync off": 1
+    }
+  },
+  "entries": [
+    {
+      "id": "fb_mxgagzh0_hrlhqs",
+      "timestamp": "2026-12-09T15:34:34.648Z",
+      "updatedAt": "2026-12-09T15:34:34.648Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_4",
+      "lessonTitle": "Oh! Susanna",
+      "partId": "uku_l2_4_p4",
+      "partType": "combined",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song",
+        "Love lyrics"
+      ],
+      "comment": "",
+      "sessionMetrics": {
+        "tempoMultiplier": 1.0,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": false
+      },
+      "partTitle": "Oh! Susanna — Full Song",
+      "songId": "uku_curr_l2_4_p4",
+      "source": "mid_session_modal"
+    },
+    {
+      "id": "fb_mxga1b28_vab04t",
+      "timestamp": "2026-12-09T15:22:23.170Z",
+      "updatedAt": "2026-12-09T15:22:23.170Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_3",
+      "lessonTitle": "Aloha ʻOe",
+      "partId": "uku_l2_3_p3",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song",
+        "Love lyrics"
+      ],
+      "comment": "Perfect!",
+      "sessionMetrics": {
+        "accuracy": 79.8,
+        "tempoMultiplier": 1.0,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Aloha ʻOe — Full Song",
+      "songId": "uku_curr_l2_3_p3",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9zve2_65xpx3",
+      "timestamp": "2026-12-09T15:21:16.204Z",
+      "updatedAt": "2026-12-09T15:21:16.204Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_3",
+      "lessonTitle": "Aloha ʻOe",
+      "partId": "uku_l2_3_p2",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "Great way to introduce a new strumming pattern.",
+      "sessionMetrics": {
+        "accuracy": 78.3,
+        "tempoMultiplier": 0.95,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Aloha ʻOe — Chorus",
+      "songId": "uku_curr_l2_3_p2",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9y9li_wwvgyl",
+      "timestamp": "2026-12-09T15:20:01.308Z",
+      "updatedAt": "2026-12-09T15:20:01.308Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_3",
+      "lessonTitle": "Aloha ʻOe",
+      "partId": "uku_l2_3_p1",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "",
+      "sessionMetrics": {
+        "accuracy": 97.2,
+        "tempoMultiplier": 0.9,
+        "stars": 3,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Aloha ʻOe — Verse",
+      "songId": "uku_curr_l2_3_p1",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9wwn1_lp6w2p",
+      "timestamp": "2026-12-09T15:18:57.857Z",
+      "updatedAt": "2026-12-09T15:18:57.857Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_2",
+      "lessonTitle": "Ode to Joy",
+      "partId": "uku_l2_2_p3",
+      "partType": "solo",
+      "isInstrumental": true,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "Absolutely loved this song and the progression from part 1,2,3",
+      "sessionMetrics": {
+        "accuracy": 89.7,
+        "tempoMultiplier": 1.0,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Ode to Joy — Full Song",
+      "songId": "uku_curr_l2_2_p3",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9svp1_e1s51q",
+      "timestamp": "2026-12-09T15:15:50.008Z",
+      "updatedAt": "2026-12-09T15:15:50.008Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_2",
+      "lessonTitle": "Ode to Joy",
+      "partId": "uku_l2_2_p2",
+      "partType": "solo",
+      "isInstrumental": true,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "",
+      "sessionMetrics": {
+        "accuracy": 96.9,
+        "tempoMultiplier": 0.9,
+        "stars": 3,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Ode to Joy — Second Half",
+      "songId": "uku_curr_l2_2_p2",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9s11u_f9vugz",
+      "timestamp": "2026-12-09T15:15:10.292Z",
+      "updatedAt": "2026-12-09T15:15:10.292Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_2",
+      "lessonTitle": "Ode to Joy",
+      "partId": "uku_l2_2_p1",
+      "partType": "solo",
+      "isInstrumental": true,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "",
+      "sessionMetrics": {
+        "accuracy": 88.9,
+        "tempoMultiplier": 0.85,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Ode to Joy — First Half",
+      "songId": "uku_curr_l2_2_p1",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9r1jl_6bndda",
+      "timestamp": "2026-12-09T15:14:24.277Z",
+      "updatedAt": "2026-12-09T15:14:24.277Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_1",
+      "lessonTitle": "Michael, Row the Boat Ashore",
+      "partId": "uku_l2_1_p3",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song",
+        "Love lyrics"
+      ],
+      "comment": "This song the perfect example of how part 1, 2, 3 should proceed!",
+      "sessionMetrics": {
+        "accuracy": 87.4,
+        "tempoMultiplier": 1.0,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Michael, Row the Boat Ashore — Full Song",
+      "songId": "uku_curr_l2_1_p3",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9p5c2_vw52ci",
+      "timestamp": "2026-12-09T15:12:55.877Z",
+      "updatedAt": "2026-12-09T15:12:55.877Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_1",
+      "lessonTitle": "Michael, Row the Boat Ashore",
+      "partId": "uku_l2_1_p2",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "",
+      "sessionMetrics": {
+        "accuracy": 84.8,
+        "tempoMultiplier": 0.95,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Michael, Row the Boat Ashore — Second Half",
+      "songId": "uku_curr_l2_1_p2",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9obbj_ctcdv8",
+      "timestamp": "2026-12-09T15:12:16.978Z",
+      "updatedAt": "2026-12-09T15:12:16.978Z",
+      "instrument": "ukulele",
+      "levelNumber": 2,
+      "lessonId": "uku_l2_lesson_1",
+      "lessonTitle": "Michael, Row the Boat Ashore",
+      "partId": "uku_l2_1_p1",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "",
+      "sessionMetrics": {
+        "accuracy": 90.7,
+        "tempoMultiplier": 0.85,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Michael, Row the Boat Ashore — First Half",
+      "songId": "uku_curr_l2_1_p1",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9m48c_1v9ys6",
+      "timestamp": "2026-12-09T15:10:34.478Z",
+      "updatedAt": "2026-12-09T15:10:34.478Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_4",
+      "lessonTitle": "Wade in the Water",
+      "partId": "uku_l1_4_p3",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song",
+        "Love lyrics"
+      ],
+      "comment": "Also, the perfect/late/early popups are too small and invisible - make them bigger and capitalize only the first letter.",
+      "sessionMetrics": {
+        "accuracy": 93.3,
+        "tempoMultiplier": 1.0,
+        "stars": 3,
+        "practiceMode": "flow",
+        "playAlongEnabled": false,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Wade in the Water — Full Song",
+      "songId": "uku_curr_l1_4_p3",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9i8nv_0fhu77",
+      "timestamp": "2026-12-09T15:07:33.597Z",
+      "updatedAt": "2026-12-09T15:07:39.064Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_4",
+      "lessonTitle": "Wade in the Water",
+      "partId": "uku_l1_4_p2",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "Different chords should be shown with different colors - you don't need to apply the logic of finger coloring here since each chord is played with multiple colors. Use separate colors for each chord - different from the colors used for the fingers.",
+      "sessionMetrics": {
+        "accuracy": 98.3,
+        "tempoMultiplier": 0.95,
+        "stars": 3,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Wade in the Water — Second Half",
+      "songId": "uku_curr_l1_4_p2",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9csid_4783gt",
+      "timestamp": "2026-12-09T15:03:19.384Z",
+      "updatedAt": "2026-12-09T15:03:19.384Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_3",
+      "lessonTitle": "Sakura Sakura",
+      "partId": "uku_l1_3_p1",
+      "partType": "solo",
+      "isInstrumental": true,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "",
+      "sessionMetrics": {
+        "accuracy": 87.3,
+        "tempoMultiplier": 0.85,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Sakura Sakura — First Half",
+      "songId": "uku_curr_l1_3_p1",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg9bdhc_u1kl73",
+      "timestamp": "2026-12-09T15:02:13.250Z",
+      "updatedAt": "2026-12-09T15:02:23.317Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_2",
+      "lessonTitle": "Row, Row, Row Your Boat",
+      "partId": "uku_l1_2_p3",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song",
+        "Sync off"
+      ],
+      "comment": "Bugs: Playback Lyrics not is sync with the lyrics shown on the screen. Also Make the highlighting of the lyrics roll over at a constant speed right when it is actually sung, rather than it just being binary flip.",
+      "sessionMetrics": {
+        "accuracy": 78.7,
+        "tempoMultiplier": 1.0,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Row, Row, Row Your Boat — Full Song",
+      "songId": "uku_curr_l1_2_p3",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg98i1b_zivyew",
+      "timestamp": "2026-12-09T14:59:59.185Z",
+      "updatedAt": "2026-12-09T14:59:59.185Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_2",
+      "lessonTitle": "Row, Row, Row Your Boat",
+      "partId": "uku_l1_2_p2",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 4,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "Good song but second half is identical to first half? This shouldn't be the case in any song. For beginner levels you can remove 1 part if it's repetitive. Each part should have at least something new - beats/strumming pattern/chords/etc.",
+      "sessionMetrics": {
+        "accuracy": 85.0,
+        "tempoMultiplier": 0.95,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Row, Row, Row Your Boat — Second Half",
+      "songId": "uku_curr_l1_2_p2",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg95pnx_ycb1aw",
+      "timestamp": "2026-12-09T14:57:49.104Z",
+      "updatedAt": "2026-12-09T14:58:07.104Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_2",
+      "lessonTitle": "Row, Row, Row Your Boat",
+      "partId": "uku_l1_2_p1",
+      "partType": "chords",
+      "isInstrumental": false,
+      "rating": 5,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "Song didn't play and accuracy didn't reach 100% - find out if these are bugs or not. Good difficulty for the first chord song.",
+      "sessionMetrics": {
+        "accuracy": 90.6,
+        "tempoMultiplier": 0.85,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Row, Row, Row Your Boat — First Half",
+      "songId": "uku_curr_l1_2_p1",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg90dka_di26sb",
+      "timestamp": "2026-12-09T14:53:40.140Z",
+      "updatedAt": "2026-12-09T14:53:40.140Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_1",
+      "lessonTitle": "Mary Had a Little Lamb",
+      "partId": "uku_l1_1_p3",
+      "partType": "solo",
+      "isInstrumental": false,
+      "rating": null,
+      "tags": [],
+      "comment": "Also the lyrics didn't play in the first part. If this was not intended then fix it - otherwise don't show the lyrics in the UI if it's not intended for the song to be played.",
+      "sessionMetrics": {
+        "tempoMultiplier": 1.0,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": false
+      },
+      "partTitle": "Mary Had a Little Lamb — Full Song",
+      "songId": "uku_curr_l1_1_p3",
+      "source": "mid_session_modal"
+    },
+    {
+      "id": "fb_mxg8z60p_buebql",
+      "timestamp": "2026-12-09T14:52:43.707Z",
+      "updatedAt": "2026-12-09T14:52:43.707Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_1",
+      "lessonTitle": "Mary Had a Little Lamb",
+      "partId": "uku_l1_1_p1",
+      "partType": "solo",
+      "isInstrumental": false,
+      "rating": 4,
+      "tags": [
+        "Great song"
+      ],
+      "comment": "Unable to get 100 % accuracy in all the parts - debug it.",
+      "sessionMetrics": {
+        "tempoMultiplier": 0.85,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": false
+      },
+      "partTitle": "Mary Had a Little Lamb — First Half",
+      "songId": "uku_curr_l1_1_p1",
+      "source": "mid_session_modal"
+    },
+    {
+      "id": "fb_mxg8xu8d_nzf71n",
+      "timestamp": "2026-12-09T14:51:41.775Z",
+      "updatedAt": "2026-12-09T14:51:41.775Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_1",
+      "lessonTitle": "Mary Had a Little Lamb",
+      "partId": "uku_l1_1_p2",
+      "partType": "solo",
+      "isInstrumental": false,
+      "rating": 4,
+      "tags": [
+        "Great song",
+        "Too hard"
+      ],
+      "comment": "Great song, feedback same as the first one. Also I didn't get full accuracy - can you debug if this was my fault or there is a bug in the note detector? If there's a bug then fix it.",
+      "sessionMetrics": {
+        "accuracy": 94.3,
+        "tempoMultiplier": 0.9,
+        "stars": 3,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Mary Had a Little Lamb — Second Half",
+      "songId": "uku_curr_l1_1_p2",
+      "source": "completion_modal"
+    },
+    {
+      "id": "fb_mxg8vjom_vshzew",
+      "timestamp": "2026-12-09T14:49:54.793Z",
+      "updatedAt": "2026-12-09T14:49:54.793Z",
+      "instrument": "ukulele",
+      "levelNumber": 1,
+      "lessonId": "uku_l1_lesson_1",
+      "lessonTitle": "Mary Had a Little Lamb",
+      "partId": "uku_l1_1_p1",
+      "partType": "solo",
+      "isInstrumental": false,
+      "rating": 4,
+      "tags": [
+        "Great song",
+        "Too hard"
+      ],
+      "comment": "Good song - but would love for the first lesson to be just open strings?",
+      "sessionMetrics": {
+        "accuracy": 88.9,
+        "tempoMultiplier": 0.85,
+        "stars": 2,
+        "practiceMode": "flow",
+        "playAlongEnabled": true,
+        "backingEnabled": true,
+        "vocalEnabled": true,
+        "completed": true
+      },
+      "partTitle": "Mary Had a Little Lamb — First Half",
+      "songId": "uku_curr_l1_1_p1",
+      "source": "completion_modal"
+    }
+  ]
+}

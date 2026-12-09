@@ -28,6 +28,18 @@ description: >-
 
 # Music Learner — Piano, Ukulele, Acoustic Guitar & Hindustani Vocal Conservatory Skill (Browser & Android)
 
+## Mandatory First Step (ALWAYS Run Before Starting Any Work)
+
+- **Always pull the latest changes from `origin/main` BEFORE reading, planning, editing files, or spawning subagents/swarm workers**:
+  ```bash
+  cd /Users/ojus/official/piano-app
+  git status -sb
+  git fetch origin
+  git pull --ff-only origin main
+  ```
+  - If the working tree has local uncommitted changes or unpushed commits, inspect `git status` / `git log` first and integrate cleanly (`git pull --rebase --autostash origin main` or ask the user if conflicts exist) — never blindly overwrite local work or start editing on top of a stale `HEAD`.
+  - If `git pull` brought in updates to `agent-skills/learn-music/`, immediately sync them back to `~/.gemini/config/skills/learn-music/` (`rsync -a --delete --exclude='.DS_Store' --exclude='__pycache__' /Users/ojus/official/piano-app/agent-skills/learn-music/ ~/.gemini/config/skills/learn-music/`) and re-read any changed skill instructions before proceeding.
+
 ## Project Location & Runtime Constraints
 
 - **Workspace Root**: `/Users/ojus/official/piano-app`

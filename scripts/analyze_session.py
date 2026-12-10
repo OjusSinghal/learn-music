@@ -180,7 +180,10 @@ def analyze_session(instrument, session_id):
         abs_dt = sum(abs(d) for d in deltas) / len(deltas)
         print(f"  Hit Timing:  Mean signed delta = {mean_dt:+.1f} ms | Mean |delta| = {abs_dt:.1f} ms | Range = [{min(deltas):+d}, {max(deltas):+d}] ms")
 
-    non_perfect = [n for n in notes if n.get("hitQuality") not in (None, "PERFECT") or n.get("state") != "correct"]
+    non_perfect = [
+        n for n in notes
+        if str(n.get("hitQuality") or "").lower() != "perfect" or n.get("state") != "correct"
+    ]
     if non_perfect:
         print(f"\n--- Non-Perfect Score Notes ({len(non_perfect)}) ---")
         for n in non_perfect:

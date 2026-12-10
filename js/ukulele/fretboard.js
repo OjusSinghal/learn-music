@@ -1052,7 +1052,7 @@ export class UkuleleFretboard {
             });
         }
 
-        if (meta && meta.chordSymbol) {
+        if (meta && meta.chordSymbol && this._isStrumChordNote(meta)) {
             this._updateChordBadge(meta.chordSymbol);
         }
     }
@@ -1073,6 +1073,13 @@ export class UkuleleFretboard {
         }
     }
 
+    _isStrumChordNote(noteObj) {
+        if (!noteObj || typeof noteObj !== "object") return false;
+        if (noteObj.playStyle === "strum") return true;
+        if (noteObj.playStyle === "melody" || noteObj.playStyle === "arpeggio") return false;
+        return Boolean(noteObj.isChordNote || noteObj.lane === "chords");
+    }
+
     setTargetNotes(notes = []) {
         this.clearTargetHighlights();
         if (!Array.isArray(notes) || notes.length === 0) {
@@ -1091,8 +1098,9 @@ export class UkuleleFretboard {
                 : (this.tuning[pos.string].openMidi + pos.fret);
             const style = _resolveFingerStyle(noteObj.finger, pos.fret, noteObj.fingerColor || null);
             const key = this._cellKey(pos.string, pos.fret);
+            const isStrum = this._isStrumChordNote(noteObj);
 
-            if (!chordSymbol && noteObj.chordSymbol) {
+            if (!chordSymbol && isStrum && noteObj.chordSymbol) {
                 chordSymbol = noteObj.chordSymbol;
             }
 
@@ -1102,7 +1110,7 @@ export class UkuleleFretboard {
                 fret: pos.fret,
                 finger: style.finger,
                 style,
-                chordSymbol: noteObj.chordSymbol || null
+                chordSymbol: isStrum ? (noteObj.chordSymbol || null) : null
             });
 
             this._applyCellVisual(pos.string, pos.fret);

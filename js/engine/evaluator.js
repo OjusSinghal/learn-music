@@ -569,7 +569,10 @@ export class NoteEvaluator {
             return Array.from(new Set(active.map((n) => n.pitch)));
         }
 
-        // Flow Mode: look within outer timing acceptance window of playhead on enabled hands
+        // Flow Mode: look within outer timing acceptance window of playhead on enabled hands,
+        // clustered to the single nearest pending beat (<= 55ms simultaneous chord tolerance)
+        // so consecutive beats spaced <= offTimeWindowSec never pollute each other's acoustic priors
+        // or falsely turn solo eighth-note melodies into chord-detection mode.
         const lookahead = Math.max(0.32, this.offTimeWindowSec);
         const nearby = this.notes.filter(
             (n) =>
@@ -578,7 +581,18 @@ export class NoteEvaluator {
                 Math.abs(currentTime - n.time) <= lookahead
         );
         if (nearby.length === 0) return null;
-        return Array.from(new Set(nearby.map((n) => n.pitch)));
+
+        let nearest = nearby[0];
+        let bestDist = Math.abs(currentTime - nearest.time);
+        for (let i = 1; i < nearby.length; i++) {
+            const d = Math.abs(currentTime - nearby[i].time);
+            if (d < bestDist - 1e-6 || (Math.abs(d - bestDist) <= 1e-6 && nearby[i].time < nearest.time)) {
+                bestDist = d;
+                nearest = nearby[i];
+            }
+        }
+        const cluster = nearby.filter((n) => Math.abs(n.time - nearest.time) <= 0.055);
+        return Array.from(new Set(cluster.map((n) => n.pitch)));
     }
 
     /**

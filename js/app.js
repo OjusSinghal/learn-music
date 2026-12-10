@@ -461,6 +461,8 @@ export class PianoApp {
             onEvaluatorEvent: (evt) => this.sessionRecorder.recordEvaluatorEvent(evt),
             onLyricChange: (lyricState) => this.updateStudioLyricsUI(lyricState),
             onBackingStateChange: (backingState) => this.updateSpeakerSafePillUI(backingState),
+            onTimingDrift: (alert) => this.showTimingDriftToast(alert),
+            onTimingDriftClear: (reason) => this.hideTimingDriftToast({ reason, fromMonitor: true }),
             onSeek: (timeSec, opts) => {
                 if (typeof this.closeChordHelpPopover === "function") {
                     this.closeChordHelpPopover();
@@ -581,7 +583,10 @@ export class PianoApp {
             mic: this.mic,
             game: this.game,
             synth: this.pianoSynth,
-            onProfileApplied: (profile, diag) => this._updateAudioSyncDockUI(profile, diag),
+            onProfileApplied: (profile, diag) => {
+                this._updateAudioSyncDockUI(profile, diag);
+                this.hideTimingDriftToast({ reason: "calibration" });
+            },
             onOpenChange: (isOpen) => {
                 this._syncNativeKeepScreenOn(isOpen || this._shouldKeepScreenOn());
                 if (!isOpen) {
@@ -711,6 +716,14 @@ export class PianoApp {
             studioLyricsCurrent: document.getElementById("studioLyricsCurrent"),
             studioLyricsTranslation: document.getElementById("studioLyricsTranslation"),
             studioLyricsNext: document.getElementById("studioLyricsNext"),
+
+            // Non-Pausing Earbud / Audio Latency Drift Corner Suggestion Popup
+            timingDriftToast: document.getElementById("timingDriftToast"),
+            timingDriftTitle: document.getElementById("timingDriftTitle"),
+            timingDriftOffsetBadge: document.getElementById("timingDriftOffsetBadge"),
+            timingDriftDetail: document.getElementById("timingDriftDetail"),
+            btnTimingDriftSync: document.getElementById("btnTimingDriftSync"),
+            btnTimingDriftDismiss: document.getElementById("btnTimingDriftDismiss"),
 
             // Header Gamification Pill
             headerGamificationPill: document.getElementById("headerGamificationPill"),
@@ -1117,6 +1130,7 @@ export class PianoApp {
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
+        this.hideTimingDriftToast({ reason: "modal_open" });
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         this.closeModal();
@@ -1150,6 +1164,7 @@ export class PianoApp {
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
+        this.hideTimingDriftToast({ reason: "modal_open" });
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         this.closeModal();
@@ -1180,6 +1195,7 @@ export class PianoApp {
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
+        this.hideTimingDriftToast({ reason: "sync_open" });
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         this.closeModal();
@@ -1406,6 +1422,10 @@ export class PianoApp {
             this.closeChordHelpPopover();
             return true;
         }
+        if (this._timingDriftVisible) {
+            this.dismissTimingDriftToast();
+            return true;
+        }
         if (this._chordUnlockState && this._chordUnlockState.open) {
             this.closeChordUnlockModal();
             return true;
@@ -1448,6 +1468,7 @@ export class PianoApp {
     handleAppPause() {
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.hideTimingDriftToast({ reason: "app_pause" });
         this.closeChordUnlockModal();
         this.closeSessionFeedbackModal();
         if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
@@ -2384,6 +2405,7 @@ export class PianoApp {
         if (this.currentView === "studio" && target !== "studio") {
             this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
+            this.hideTimingDriftToast({ reason: "view_switch" });
             if (this.game && this.game.isPlaying) {
                 this.game.pause();
                 if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
@@ -3080,10 +3102,27 @@ export class PianoApp {
 
                 <div class="roadmap-footer">
                     <span class="roadmap-footer-copy">
-                        Levels 1–2 are ready to play now with full studio backing tracks. Levels 3–9 are handcrafted in 2-level Real-Song batches shaped by your feedback.
+                        ${(() => {
+                            const curr = this.getActiveCurriculum();
+                            const activeLevels = Array.isArray(curr)
+                                ? curr.filter((lv) => lv && !lv.comingSoon && Array.isArray(lv.lessons) && lv.lessons.length > 0)
+                                : [];
+                            const maxActive = activeLevels.length > 0 ? activeLevels[activeLevels.length - 1].level : 2;
+                            const nextStart = Math.min(9, maxActive + 1);
+                            const activeLbl = maxActive > 1 ? `Levels 1–${maxActive}` : "Level 1";
+                            const comingLbl = nextStart < 9 ? `Levels ${nextStart}–9` : "Level 9";
+                            return `${activeLbl} are ready to play now with full studio backing tracks. ${comingLbl} are handcrafted in Real-Song batches shaped by your feedback.`;
+                        })()}
                     </span>
                     <div class="roadmap-footer-actions">
-                        <button type="button" class="btn-roadmap-primary" data-jump-active-levels="true">Practice Levels 1–2</button>
+                        <button type="button" class="btn-roadmap-primary" data-jump-active-levels="true">${(() => {
+                            const curr = this.getActiveCurriculum();
+                            const activeLevels = Array.isArray(curr)
+                                ? curr.filter((lv) => lv && !lv.comingSoon && Array.isArray(lv.lessons) && lv.lessons.length > 0)
+                                : [];
+                            const maxActive = activeLevels.length > 0 ? activeLevels[activeLevels.length - 1].level : 2;
+                            return maxActive > 1 ? `Practice Levels 1–${maxActive}` : "Practice Level 1";
+                        })()}</button>
                         <button type="button" class="btn-roadmap-secondary" data-open-feedback-modal="true">Share Song Feedback</button>
                     </div>
                 </div>
@@ -3194,7 +3233,7 @@ export class PianoApp {
         const lvProg = activeProgress.getLevelProgress(activeLevelObj.level);
         if (this.dom.selectedLevelNumberBadge) {
             this.dom.selectedLevelNumberBadge.classList?.remove("coming-soon");
-            const isRealSongLevel = !isVocal && activeLevelObj.level <= 2;
+            const isRealSongLevel = !isVocal && Array.isArray(activeLevelObj.lessons) && activeLevelObj.lessons.some((l) => Boolean(l && l.isRealSong));
             const lvSuffix = lvProg.completed
                 ? " · Complete ✓"
                 : (isRealSongLevel ? " · Real-Song Curriculum" : "");
@@ -3664,6 +3703,7 @@ export class PianoApp {
         if (!summary) return;
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.hideTimingDriftToast({ reason: "song_complete" });
         if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
 
         // Persist last completed session's mic WAV + synchronized telemetry asynchronously
@@ -4331,6 +4371,14 @@ export class PianoApp {
             this.toggleDemoVocalStem();
         });
 
+        this.dom.btnTimingDriftSync?.addEventListener("click", () => {
+            this.openAudioSyncModal();
+        });
+
+        this.dom.btnTimingDriftDismiss?.addEventListener("click", () => {
+            this.dismissTimingDriftToast();
+        });
+
         this.dom.levelTabsRail?.addEventListener("click", (e) => {
             const tabBtn = e.target.closest("[data-level-num]");
             if (!tabBtn) return;
@@ -4360,8 +4408,20 @@ export class PianoApp {
             if (jumpActiveBtn) {
                 e.stopPropagation();
                 const activeProgress = this.getActiveProgress();
-                const lv1Prog = activeProgress?.getLevelProgress ? activeProgress.getLevelProgress(1) : null;
-                const targetLv = (lv1Prog && lv1Prog.completed) ? 2 : 1;
+                const curr = this.getActiveCurriculum();
+                const activeLevels = Array.isArray(curr)
+                    ? curr.filter((lv) => lv && !lv.comingSoon && Array.isArray(lv.lessons) && lv.lessons.length > 0)
+                    : [];
+                let targetLv = 1;
+                if (activeLevels.length > 0) {
+                    const firstIncomplete = activeLevels.find((lv) => {
+                        const prog = activeProgress?.getLevelProgress ? activeProgress.getLevelProgress(lv.level) : null;
+                        return !prog || !prog.completed;
+                    });
+                    targetLv = firstIncomplete
+                        ? firstIncomplete.level
+                        : activeLevels[activeLevels.length - 1].level;
+                }
                 this.selectedLevelNumber = targetLv;
                 this.selectedLevelByInstrument[this.activeInstrument] = targetLv;
                 this.renderLearnView();
@@ -4726,7 +4786,8 @@ export class PianoApp {
         const nextText = (isSinging || isComplete) && nxt?.text ? `Next: ${nxt.text}` : "";
 
         const key = `${phase}|${lyricState.displayIndex ?? lyricState.activeIndex}|${primaryText}|${translationText}|${nextText}`;
-        if (this._lastLyricKey !== key) {
+        const keyChanged = this._lastLyricKey !== key;
+        if (keyChanged) {
             this._lastLyricKey = key;
 
             bar.style.display = "flex";
@@ -4758,6 +4819,8 @@ export class PianoApp {
 
         if (!wasVisible && typeof this._handleStudioResize === "function") {
             this._handleStudioResize();
+        } else if (this._timingDriftVisible && keyChanged) {
+            this._syncStageBottomBarOffset();
         }
     }
 
@@ -4828,6 +4891,8 @@ export class PianoApp {
         }
         if (!wasVisible && typeof this._handleStudioResize === "function") {
             this._handleStudioResize();
+        } else if (this._timingDriftVisible) {
+            this._syncStageBottomBarOffset();
         }
     }
 
@@ -5250,9 +5315,103 @@ export class PianoApp {
         if (this.dom.importModal) this.dom.importModal.style.display = "flex";
     }
 
+    _syncStageBottomBarOffset() {
+        const toast = this.dom?.timingDriftToast;
+        const stage = toast && toast.parentElement ? toast.parentElement : null;
+        if (!stage || !stage.style || typeof stage.style.setProperty !== "function") return;
+        const bottomBar = typeof stage.querySelector === "function"
+            ? stage.querySelector(".stage-bottom-bar")
+            : null;
+        const h = bottomBar && Number.isFinite(bottomBar.offsetHeight) ? Math.max(0, Math.round(bottomBar.offsetHeight)) : 0;
+        stage.style.setProperty("--stage-bottom-bar-h", `${h}px`);
+    }
+
+    showTimingDriftToast(alert) {
+        if (!alert || typeof alert !== "object") return false;
+        const el = this.dom?.timingDriftToast;
+        const suppress = () => {
+            if (this.game && typeof this.game.resetTimingDriftMonitor === "function") {
+                this.game.resetTimingDriftMonitor({ reason: "ui_suppressed", clearCooldown: false });
+            }
+            return false;
+        };
+        if (!el) return suppress();
+        // Only surface in Studio view and never interrupt active modals
+        if (this.currentView && this.currentView !== "studio") return suppress();
+        if (
+            this.audioSyncModal?.isOpen ||
+            this.ukuleleTuner?.isOpen ||
+            this.guitarTuner?.isOpen ||
+            this.trainer?.isOpen ||
+            this._chordUnlockState?.open ||
+            this._sessionFeedbackModalOpen
+        ) {
+            return suppress();
+        }
+
+        const direction = alert.direction === "early" ? "early" : "late";
+        const absMs = Math.max(1, Math.round(Number(alert.absMedianMs) || Math.abs(Number(alert.medianDeltaMs) || 0) || 180));
+        const signedLabel = `${direction === "late" ? "+" : "-"}${absMs} ms`;
+        const title = (typeof alert.headline === "string" && alert.headline.trim())
+            ? alert.headline.trim()
+            : (direction === "late" ? "Notes landing consistently late" : "Notes landing consistently early");
+        const detail = (typeof alert.detail === "string" && alert.detail.trim())
+            ? alert.detail.trim()
+            : (direction === "late"
+                ? `Averaging ~${absMs} ms late. Using Bluetooth earbuds? Sync audio latency for tighter timing.`
+                : `Averaging ~${absMs} ms early. Check Audio Sync if your earbuds or latency offset changed.`);
+
+        if (this.dom.timingDriftTitle) this.dom.timingDriftTitle.textContent = title;
+        if (this.dom.timingDriftOffsetBadge) this.dom.timingDriftOffsetBadge.textContent = signedLabel;
+        if (this.dom.timingDriftDetail) this.dom.timingDriftDetail.textContent = detail;
+
+        el.dataset.direction = direction;
+        this._syncStageBottomBarOffset();
+        el.style.display = "flex";
+        this._timingDriftVisible = true;
+        this._activeTimingDriftAlert = alert;
+        return true;
+    }
+
+    hideTimingDriftToast(opts = null) {
+        const el = this.dom?.timingDriftToast;
+        if (el) {
+            el.style.display = "none";
+        }
+        this._timingDriftVisible = false;
+        this._activeTimingDriftAlert = null;
+
+        const fromMonitor = Boolean(opts && opts.fromMonitor);
+        const reason = (opts && typeof opts.reason === "string") ? opts.reason : "";
+        if (!fromMonitor && this.game) {
+            if (reason === "sync_open") {
+                if (typeof this.game.dismissTimingDriftAlert === "function") {
+                    this.game.dismissTimingDriftAlert();
+                }
+            } else if (
+                reason !== "dismissed" &&
+                reason !== "calibration" &&
+                typeof this.game.resetTimingDriftMonitor === "function"
+            ) {
+                this.game.resetTimingDriftMonitor({
+                    reason: reason || "ui_hidden",
+                    clearCooldown: false
+                });
+            }
+        }
+    }
+
+    dismissTimingDriftToast() {
+        this.hideTimingDriftToast({ reason: "dismissed" });
+        if (this.game && typeof this.game.dismissTimingDriftAlert === "function") {
+            this.game.dismissTimingDriftAlert();
+        }
+    }
+
     _handleStudioResize() {
         if (this.currentView !== "studio" || !this.renderer) return;
         this.renderer.resize();
+        this._syncStageBottomBarOffset();
         if (this._fingerLegendOpen) {
             this._positionFingerLegendPopover();
         }
@@ -5264,6 +5423,7 @@ export class PianoApp {
             window.requestAnimationFrame(() => {
                 if (this.currentView !== "studio" || !this.renderer) return;
                 this.renderer.resize();
+                this._syncStageBottomBarOffset();
                 if (this._fingerLegendOpen) {
                     this._positionFingerLegendPopover();
                 }
@@ -5799,6 +5959,7 @@ export class PianoApp {
         const enriched = rawNotes.map((n) => ({
             ...n,
             chordSymbol: n.chordSymbol || guide?.symbol || brick?.chordSymbol || null,
+            playStyle: n.playStyle || "strum",
             isChordNote: true,
             lane: "chords"
         }));
@@ -7655,6 +7816,10 @@ export class PianoApp {
                 }
                 if (this._chordHelpState && this._chordHelpState.visible) {
                     this.closeChordHelpPopover();
+                    return;
+                }
+                if (this._timingDriftVisible) {
+                    this.dismissTimingDriftToast();
                     return;
                 }
                 if (this._chordUnlockState && this._chordUnlockState.open) {

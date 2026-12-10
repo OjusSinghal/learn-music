@@ -50,7 +50,7 @@ val syncWebAssets by tasks.registering(Sync::class) {
         exclude("**/.DS_Store")
     }
     from(File(repoRootDir, "audio_backing")) {
-        // Bundles active L1-L2 curriculum backing stems (audio_backing/l1_l2/);
+        // Bundles active L1-L3 curriculum backing stems (audio_backing/l1_l2/ & audio_backing/l3_l4/);
         // excludes retired audio_backing/demos/ and never copies gitignored audio_packs/ or learning_feedback/
         into("audio_backing")
         exclude("demos/**")

@@ -2,12 +2,13 @@
  * Structured Ukulele Conservatory Curriculum (Levels 1–9)
  *
  * Mirrors the exact conservatory schema & O(1) lookup API of `js/curriculum/index.js`:
- *   - Playable Levels 1–2 (`uku_level_1`, `uku_level_2`): 8 verified Worldwide-PD real-song
- *     lessons · 24 musical-form parts (3 Solo · 4 Chords · 1 Combined; 100% open-strings-only
- *     L1.1 *Rain, Rain, Go Away*, streamlined 2-part non-repetitive L1.2 *Row, Row, Row Your Boat*,
- *     frets 0–3, 0 skips on fretted solos, 0 identical parts; <= 1 new chord/lesson:
- *     C -> Am -> F -> G7) from `../curriculum/real_songs_l1_l2.js`.
- *   - Levels 3–9 (`uku_level_3` .. `uku_level_9`): Structured Coming Soon roadmap stubs
+ *   - Playable Levels 1–3 (`uku_level_1`, `uku_level_2`, `uku_level_3`): 12 verified
+ *     Worldwide-PD real-song lessons · 37 musical-form parts (4 Solo · 6 Chords · 2 Combined;
+ *     100% open-strings-only L1.1 *Rain, Rain, Go Away*, frets 0–3 in L1–L2 & 0–5 in L3,
+ *     Island Strum & Amazing Grace Tier 1, 0 skips on fretted solos, 0 identical parts;
+ *     <= 1 new chord/lesson: C -> Am -> F -> G7 -> G -> D -> Em) from
+ *     `../curriculum/real_songs_l1_l2.js` and `../curriculum/real_songs_l3.js`.
+ *   - Levels 4–9 (`uku_level_4` .. `uku_level_9`): Structured Coming Soon roadmap stubs
  *     (`comingSoon: true, lessons: []`) sourced from `../curriculum/chord_theory.js`.
  *
  * Standard Re-Entrant High-G Tuning (`G4-C4-E4-A4`, frets `0..12`, MIDI `60..81`).
@@ -15,6 +16,7 @@
  */
 
 import { UKULELE_REAL_SONG_LEVELS_1_2 } from "../curriculum/real_songs_l1_l2.js";
+import { UKULELE_REAL_SONG_LEVEL_3 } from "../curriculum/real_songs_l3.js";
 import { LEVELS_3_TO_9_ROADMAP } from "../curriculum/chord_theory.js";
 
 /**
@@ -288,16 +290,19 @@ export function getUkuleleStrumPatternMeta(patternName) {
     };
 }
 
-const UKULELE_L3_L9_STUBS = (LEVELS_3_TO_9_ROADMAP.ukulele || []).map((lvl) => ({
-    ...lvl,
-    instrument: "ukulele",
-    comingSoon: true,
-    lessons: []
-}));
+const UKULELE_L4_L9_STUBS = (LEVELS_3_TO_9_ROADMAP.ukulele || [])
+    .filter((lvl) => lvl.level >= 4)
+    .map((lvl) => ({
+        ...lvl,
+        instrument: "ukulele",
+        comingSoon: true,
+        lessons: []
+    }));
 
 const RAW_UKULELE_CURRICULUM = [
     ...UKULELE_REAL_SONG_LEVELS_1_2,
-    ...UKULELE_L3_L9_STUBS
+    ...UKULELE_REAL_SONG_LEVEL_3,
+    ...UKULELE_L4_L9_STUBS
 ];
 
 export const UKULELE_CURRICULUM = [...RAW_UKULELE_CURRICULUM].sort((a, b) => a.level - b.level);
@@ -339,7 +344,7 @@ for (const level of UKULELE_CURRICULUM) {
     }
 }
 
-/** Returns sorted array of all 9 Ukulele curriculum levels (Levels 1–2 playable, 3–9 Coming Soon). */
+/** Returns sorted array of all 9 Ukulele curriculum levels (Levels 1–3 playable, 4–9 Coming Soon). */
 export function getUkuleleCurriculumLevels() {
     return UKULELE_CURRICULUM;
 }

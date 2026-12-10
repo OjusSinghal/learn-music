@@ -221,6 +221,7 @@ class LocalAppServerTest {
             "/js/curriculum/index.js" to "application/javascript",
             "/js/curriculum/chord_theory.js" to "application/javascript",
             "/js/curriculum/real_songs_l1_l2.js" to "application/javascript",
+            "/js/curriculum/real_songs_l3.js" to "application/javascript",
             "/js/curriculum/demo_songs.js" to "application/javascript",
             "/js/curriculum/levels_1_to_4.js" to "application/javascript",
             "/js/curriculum/levels_5_to_9.js" to "application/javascript",
@@ -250,6 +251,8 @@ class LocalAppServerTest {
             "/assets/soundfonts/studio_band.sf3" to "application/octet-stream",
             "/audio_backing/l1_l2/auld_lang_syne_band.m4a" to "audio/mp4",
             "/audio_backing/l1_l2/frere_jacques_vocal.m4a" to "audio/mp4",
+            "/audio_backing/l3_l4/brahms_lullaby_pno_band.m4a" to "audio/mp4",
+            "/audio_backing/l3_l4/sloop_john_b_vocal.m4a" to "audio/mp4",
             "/api/songs" to "application/json",
             "/api/backing/packs" to "application/json",
             "/api/feedback" to "application/json",
@@ -274,6 +277,15 @@ class LocalAppServerTest {
         } finally {
             pool.shutdownNow()
         }
+
+        // Verify /api/backing/packs inventories both L1-L2 and L3-L4 curriculum packs
+        val (packsCode, _, packsBody) = httpGet("/api/backing/packs")
+        assertEquals(200, packsCode)
+        val packsJson = JSONObject(packsBody.decodeToString())
+        assertEquals(34, packsJson.getInt("total_l1_l2"))
+        assertEquals(16, packsJson.getInt("total_l3_l4"))
+        assertEquals(50, packsJson.getInt("total_curriculum_tracks"))
+        assertEquals(16, packsJson.getJSONArray("l3_l4").length())
     }
 
     @Test

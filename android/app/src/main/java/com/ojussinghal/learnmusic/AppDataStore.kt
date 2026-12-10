@@ -1032,6 +1032,7 @@ class AppDataStore(
         }
 
         val l1L2Arr = JSONArray()
+        val l3L4Arr = JSONArray()
         val curriculumTracksArr = JSONArray()
         for (batchName in CURRICULUM_BACKING_BATCHES) {
             for (fname in safeListBundledAssets("audio_backing/$batchName").sorted()) {
@@ -1044,6 +1045,14 @@ class AppDataStore(
                 val mime = LocalAppServer.guessMimeType(fname)
                 if (batchName == "l1_l2") {
                     l1L2Arr.put(
+                        JSONObject()
+                            .put("filename", fname)
+                            .put("url", url)
+                            .put("mimeType", mime)
+                            .put("sizeBytes", sizeBytes)
+                    )
+                } else if (batchName == "l3_l4") {
+                    l3L4Arr.put(
                         JSONObject()
                             .put("filename", fname)
                             .put("url", url)
@@ -1136,6 +1145,8 @@ class AppDataStore(
             .put("total_demos", demosArr.length())
             .put("l1_l2", l1L2Arr)
             .put("total_l1_l2", l1L2Arr.length())
+            .put("l3_l4", l3L4Arr)
+            .put("total_l3_l4", l3L4Arr.length())
             .put("curriculum_tracks", curriculumTracksArr)
             .put("total_curriculum_tracks", curriculumTracksArr.length())
             .put("soundfonts", soundfontsArr)

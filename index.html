@@ -473,6 +473,30 @@
         <main class="main-stage">
             <canvas id="stageCanvas"></canvas>
 
+            <!-- Subtle Non-Pausing Earbud / Audio Latency Sync Suggestion Corner Popup -->
+            <aside id="timingDriftToast" class="timing-drift-toast" role="status" aria-live="polite" aria-label="Audio timing sync suggestion" style="display: none;">
+                <div class="timing-drift-body">
+                    <span class="timing-drift-dot" aria-hidden="true"></span>
+                    <div class="timing-drift-copy">
+                        <div class="timing-drift-heading-row">
+                            <span id="timingDriftTitle" class="timing-drift-title">Notes landing consistently late</span>
+                            <span id="timingDriftOffsetBadge" class="timing-drift-offset-badge">+210 ms</span>
+                        </div>
+                        <p id="timingDriftDetail" class="timing-drift-detail">Using Bluetooth earbuds? Sync audio latency for tighter timing.</p>
+                    </div>
+                </div>
+                <div class="timing-drift-actions">
+                    <button id="btnTimingDriftSync" type="button" class="btn-timing-drift-sync" title="Pause lesson and open Audio &amp; Earbuds Latency Sync">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+                            <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+                        </svg>
+                        <span>Sync Earbuds</span>
+                    </button>
+                    <button id="btnTimingDriftDismiss" type="button" class="btn-timing-drift-dismiss" aria-label="Dismiss timing sync suggestion" title="Dismiss and keep playing">Dismiss</button>
+                </div>
+            </aside>
+
             <!-- Non-Overlapping Slim Bottom Bar inside .main-stage (0px when both hidden) -->
             <div class="stage-bottom-bar">
                 <!-- Translucent Synced Multilingual Karaoke Lyrics Ribbon (Hidden when song has no lyrics or in Vocal mode) -->
@@ -712,7 +736,7 @@
                 <textarea id="resultsFeedbackComment" class="feedback-comment-input" rows="2" maxlength="4000" placeholder="Optional note — how did the song, tempo, sync, or tone feel?"></textarea>
 
                 <div class="results-feedback-footer">
-                    <span class="results-feedback-hint">Optional — helps tune upcoming Levels 3–9</span>
+                    <span class="results-feedback-hint">Optional — helps tune upcoming Real-Song Levels</span>
                     <button id="btnSaveResultsFeedback" type="button" class="btn-feedback-save">Save Feedback</button>
                 </div>
             </div>
@@ -1245,7 +1269,7 @@ Bass: B2:0.5, G2:0.5, B2:0.5, D3:1 | A2:1.5, B2:0.5 | B2:1, G2:0.5, B2:0.5 | D3:
                         <h2 id="sessionFeedbackTitle" class="feedback-modal-title">Session Feedback</h2>
                         <span class="results-feedback-opt-pill">Optional</span>
                     </div>
-                    <span class="feedback-modal-subtitle">Share quick ratings or notes anytime — your feedback guides Levels 3–9.</span>
+                    <span class="feedback-modal-subtitle">Share quick ratings or notes anytime — your feedback guides upcoming Real-Song Levels.</span>
                 </div>
                 <button id="btnCloseSessionFeedback" type="button" class="btn-close-modal" title="Close Session Feedback (Esc)" aria-label="Close Session Feedback">✕</button>
             </div>

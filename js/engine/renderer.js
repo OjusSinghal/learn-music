@@ -799,6 +799,69 @@ export class PianoStageRenderer {
         });
     }
 
+    /**
+     * Returns the Set of 0-based measure indices where at least one currently enabled hand
+     * plays a simultaneous same-hand chord cluster (>= 2 distinct pitches within 55 ms).
+     * Single-note solo melodies and single-note two-hand counterpoint yield an empty Set so
+     * backing-track `song.chords` never leak onto individual-note parts.
+     */
+    getActiveChordMeasures(song, measureDuration) {
+        const chordMeasures = new Set();
+        if (!song || !Array.isArray(song.notes) || song.notes.length === 0 || !(measureDuration > 1e-4)) {
+            return chordMeasures;
+        }
+        const leftOn = Boolean(this.activeHands?.left);
+        const rightOn = Boolean(this.activeHands?.right);
+        if (!leftOn && !rightOn) return chordMeasures;
+
+        const cacheKey = `${leftOn ? 1 : 0}:${rightOn ? 1 : 0}:${measureDuration.toFixed(4)}:${song.notes.length}`;
+        if (
+            this._chordMeasuresCache &&
+            this._chordMeasuresCache.song === song &&
+            this._chordMeasuresCache.key === cacheKey
+        ) {
+            return this._chordMeasuresCache.measures;
+        }
+
+        const CHORD_WINDOW_SEC = 0.055;
+        const enabledHands = [];
+        if (rightOn) enabledHands.push("right");
+        if (leftOn) enabledHands.push("left");
+
+        for (let h = 0; h < enabledHands.length; h++) {
+            const targetHand = enabledHands[h];
+            const handNotes = [];
+            for (let i = 0; i < song.notes.length; i++) {
+                const n = song.notes[i];
+                if (!n || typeof n.time !== "number") continue;
+                const nHand = (n.hand === "left" || n.hand === "right")
+                    ? n.hand
+                    : (n.clef === "bass" ? "left" : "right");
+                if (nHand === targetHand) handNotes.push(n);
+            }
+            handNotes.sort((a, b) => a.time - b.time);
+
+            for (let i = 0; i < handNotes.length; i++) {
+                const base = handNotes[i];
+                let hasDistinctSibling = false;
+                for (let j = i + 1; j < handNotes.length; j++) {
+                    if (handNotes[j].time - base.time > CHORD_WINDOW_SEC) break;
+                    if (handNotes[j].pitch !== base.pitch) {
+                        hasDistinctSibling = true;
+                        break;
+                    }
+                }
+                if (hasDistinctSibling) {
+                    const mIdx = Math.floor((base.time + 0.02) / measureDuration);
+                    if (mIdx >= 0) chordMeasures.add(mIdx);
+                }
+            }
+        }
+
+        this._chordMeasuresCache = { song, key: cacheKey, measures: chordMeasures };
+        return chordMeasures;
+    }
+
     _drawBeatAndChordLabels(ctx, labelBandTopY, state) {
         const {
             w,
@@ -834,18 +897,26 @@ export class PianoStageRenderer {
             }
         }
 
-        // Measure Chord Symbols (m >= 0)
-        const chords = (song && song.chords) ? song.chords : ["G", "A", "Bm", "G"];
-        for (let m = Math.max(0, startMeasure); m <= endMeasure; m++) {
-            const measureTime = m * measureDuration;
-            const barX = playheadX + (measureTime - songTimeOffset) * this.pixelsPerSecond;
-            if (barX >= 0 && barX <= w) {
-                const chordName = chords[m % chords.length];
-                if (chordName) {
-                    ctx.fillStyle = "rgba(226, 232, 240, 0.74)";
-                    ctx.font = "600 13px -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif";
-                    ctx.textAlign = "left";
-                    ctx.fillText(chordName, barX + 9, labelBandTopY + 15);
+        // Measure Chord Symbols (m >= 0): only show on measures where enabled hands actually play
+        // simultaneous same-hand chords (never leak backing-track song.chords onto single-note solo parts).
+        const chords = (song && Array.isArray(song.chords) && song.chords.length > 0) ? song.chords : null;
+        const activeChordMeasures = chords ? this.getActiveChordMeasures(song, measureDuration) : null;
+        this._lastDrawnChordLabels = [];
+
+        if (chords && activeChordMeasures && activeChordMeasures.size > 0) {
+            for (let m = Math.max(0, startMeasure); m <= endMeasure; m++) {
+                if (!activeChordMeasures.has(m)) continue;
+                const measureTime = m * measureDuration;
+                const barX = playheadX + (measureTime - songTimeOffset) * this.pixelsPerSecond;
+                if (barX >= 0 && barX <= w) {
+                    const chordName = chords[m % chords.length];
+                    if (chordName) {
+                        ctx.fillStyle = "rgba(226, 232, 240, 0.74)";
+                        ctx.font = "600 13px -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif";
+                        ctx.textAlign = "left";
+                        ctx.fillText(chordName, barX + 9, labelBandTopY + 15);
+                        this._lastDrawnChordLabels.push({ measure: m, symbol: String(chordName) });
+                    }
                 }
             }
         }

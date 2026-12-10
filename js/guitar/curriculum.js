@@ -3,10 +3,12 @@
  *
  * Mirrors the exact conservatory schema & O(1) lookup API of `js/curriculum/index.js`
  * and `js/ukulele/curriculum.js`:
- *   - Playable Levels 1–2 (`gtr_level_1`, `gtr_level_2`): 8 verified Worldwide-PD real-song
- *     lessons · 25 musical-form parts (3 Solo · 4 Chords · 1 Combined; frets 0–3, 0 skips;
- *     <= 1 new chord/lesson: Em -> D -> G -> C) from `../curriculum/real_songs_l1_l2.js`.
- *   - Levels 3–9 (`gtr_level_3` .. `gtr_level_9`): Structured Coming Soon roadmap stubs
+ *   - Playable Levels 1–3 (`gtr_level_1`, `gtr_level_2`, `gtr_level_3`): 12 verified
+ *     Worldwide-PD real-song lessons · 38 musical-form parts (4 Solo · 6 Chords · 2 Combined;
+ *     frets 0–3 in L1–L2 & 0–4 in L3, Campfire Strum, 0 skips; <= 1 new chord/lesson:
+ *     Em -> D -> G -> C -> A -> E -> Am) from `../curriculum/real_songs_l1_l2.js` and
+ *     `../curriculum/real_songs_l3.js`.
+ *   - Levels 4–9 (`gtr_level_4` .. `gtr_level_9`): Structured Coming Soon roadmap stubs
  *     (`comingSoon: true, lessons: []`) sourced from `../curriculum/chord_theory.js`.
  *
  * Standard Linear 6-String Steel-String Acoustic Guitar Tuning (`E2-A2-D3-G3-B3-E4`, frets `0..12`, MIDI `40..76`).
@@ -14,6 +16,7 @@
  */
 
 import { GUITAR_REAL_SONG_LEVELS_1_2 } from "../curriculum/real_songs_l1_l2.js";
+import { GUITAR_REAL_SONG_LEVEL_3 } from "../curriculum/real_songs_l3.js";
 import { LEVELS_3_TO_9_ROADMAP } from "../curriculum/chord_theory.js";
 
 /**
@@ -325,16 +328,19 @@ export function getGuitarStrumPatternMeta(patternName) {
     };
 }
 
-const GUITAR_L3_L9_STUBS = (LEVELS_3_TO_9_ROADMAP.guitar || []).map((lvl) => ({
-    ...lvl,
-    instrument: "guitar",
-    comingSoon: true,
-    lessons: []
-}));
+const GUITAR_L4_L9_STUBS = (LEVELS_3_TO_9_ROADMAP.guitar || [])
+    .filter((lvl) => lvl.level >= 4)
+    .map((lvl) => ({
+        ...lvl,
+        instrument: "guitar",
+        comingSoon: true,
+        lessons: []
+    }));
 
 const RAW_GUITAR_CURRICULUM = [
     ...GUITAR_REAL_SONG_LEVELS_1_2,
-    ...GUITAR_L3_L9_STUBS
+    ...GUITAR_REAL_SONG_LEVEL_3,
+    ...GUITAR_L4_L9_STUBS
 ];
 
 export const GUITAR_CURRICULUM = [...RAW_GUITAR_CURRICULUM].sort((a, b) => a.level - b.level);
@@ -376,7 +382,7 @@ for (const level of GUITAR_CURRICULUM) {
     }
 }
 
-/** Returns sorted array of all 9 Acoustic Guitar curriculum levels (Levels 1–2 playable, 3–9 Coming Soon). */
+/** Returns sorted array of all 9 Acoustic Guitar curriculum levels (Levels 1–3 playable, 4–9 Coming Soon). */
 export function getGuitarCurriculumLevels() {
     return GUITAR_CURRICULUM;
 }

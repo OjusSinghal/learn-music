@@ -1179,7 +1179,7 @@ export class GuitarFretboard {
             });
         }
 
-        if (meta && meta.chordSymbol) {
+        if (meta && meta.chordSymbol && this._isStrumChordNote(meta)) {
             this._updateChordBadge(meta.chordSymbol);
         }
     }
@@ -1197,6 +1197,13 @@ export class GuitarFretboard {
                 this._applyCellVisual(Number(sStr), Number(fStr));
             }
         }
+    }
+
+    _isStrumChordNote(noteObj) {
+        if (!noteObj || typeof noteObj !== "object") return false;
+        if (noteObj.playStyle === "strum") return true;
+        if (noteObj.playStyle === "melody" || noteObj.playStyle === "arpeggio") return false;
+        return Boolean(noteObj.isChordNote || noteObj.lane === "chords");
     }
 
     setTargetNotes(notes = []) {
@@ -1221,11 +1228,12 @@ export class GuitarFretboard {
                 : (this.tuning[pos.string].openMidi + pos.fret);
             const style = _resolveFingerStyle(noteObj.finger, pos.fret, noteObj.fingerColor || null);
             const key = this._cellKey(pos.string, pos.fret);
+            const isStrum = this._isStrumChordNote(noteObj);
 
-            if (!chordSymbol && noteObj.chordSymbol) {
+            if (!chordSymbol && isStrum && noteObj.chordSymbol) {
                 chordSymbol = noteObj.chordSymbol;
             }
-            if (noteObj.isChordNote || noteObj.lane === "chords") {
+            if (isStrum) {
                 hasChordNote = true;
             }
             targetStrings.add(pos.string);
@@ -1241,14 +1249,14 @@ export class GuitarFretboard {
                 fret: pos.fret,
                 finger: style.finger,
                 style,
-                chordSymbol: noteObj.chordSymbol || null
+                chordSymbol: isStrum ? (noteObj.chordSymbol || null) : null
             });
 
             this._applyCellVisual(pos.string, pos.fret);
         }
 
-        // Apply chord-level muted-string X marks & barre span bar when chord shape is present
-        if (chordSymbol && (hasChordNote || notes.length >= 2)) {
+        // Apply chord-level muted-string X marks & barre span bar when strum chord shape is present
+        if (chordSymbol && hasChordNote) {
             const shape = lookupGuitarChord(chordSymbol);
             if (shape) {
                 const fretsTab = Array.isArray(shape.fretsTab)

@@ -2046,7 +2046,7 @@ export const LEVELS_3_TO_9_ROADMAP = {
             id: "level_3",
             title: "Primary Chords, Dominant 7th & Broken Waves",
             subtitle: "Zero-jump G7 shell, D Minor, legato vs. staccato contrast, and flowing broken-chord accompaniment",
-            comingSoon: true,
+            comingSoon: false,
             focusTags: ["G7 Close Shell", "D Minor", "Broken Triads", "Legato & Staccato"],
             plannedChords: [
                 { symbol: "G7", displayName: "G Dominant 7th", lessonSlot: "Lesson 1" },
@@ -2224,7 +2224,7 @@ export const LEVELS_3_TO_9_ROADMAP = {
             id: "uku_level_3",
             title: "Key of G Major, Island Strum & Folk Melodies",
             subtitle: "Unlock G, D, and Em, master the iconic syncopated Island Strum, and read 1st-position G Major melodies",
-            comingSoon: true,
+            comingSoon: false,
             focusTags: ["G · D · Em", "Island Strum", "3/4 Waltz Sway", "Amazing Grace · Tier 1"],
             plannedChords: [
                 { symbol: "G", displayName: "G Major", lessonSlot: "Lesson 1" },
@@ -2403,7 +2403,7 @@ export const LEVELS_3_TO_9_ROADMAP = {
             id: "gtr_level_3",
             title: "Full Cowboy Chords (A, E, Am) & Campfire Strumming",
             subtitle: "Complete your open cowboy chord toolkit, lock in the Campfire Strum, and start alternate picking",
-            comingSoon: true,
+            comingSoon: false,
             focusTags: ["A · E · Am", "Campfire Strum", "Alternate Picking", "4/5/6-Str Aim"],
             plannedChords: [
                 { symbol: "A", displayName: "A Major", lessonSlot: "Lesson 1" },
@@ -2576,13 +2576,19 @@ export const LEVELS_3_TO_9_ROADMAP = {
     ]
 };
 
+export const LEVELS_4_TO_9_ROADMAP = {
+    piano: LEVELS_3_TO_9_ROADMAP.piano.filter((lv) => lv.level >= 4),
+    ukulele: LEVELS_3_TO_9_ROADMAP.ukulele.filter((lv) => lv.level >= 4),
+    guitar: LEVELS_3_TO_9_ROADMAP.guitar.filter((lv) => lv.level >= 4)
+};
+
 /**
- * Returns a fresh deep-cloned array of Levels 3–9 Coming Soon level metadata objects
+ * Returns a fresh deep-cloned array of Coming Soon roadmap level metadata objects (Levels 4–9)
  * for `"piano"`, `"ukulele"`, or `"guitar"`.
  */
 export function getComingSoonLevelsForInstrument(instrument) {
     const inst = normalizeInstrument(instrument);
-    const list = LEVELS_3_TO_9_ROADMAP[inst] || [];
+    const list = (LEVELS_3_TO_9_ROADMAP[inst] || []).filter((lv) => lv.comingSoon !== false);
     return list.map((lv) => ({
         ...lv,
         focusTags: lv.focusTags.slice(),

@@ -1,6 +1,6 @@
 # Attributions & Open Licenses
 
-Music Learner's Levels 1 & 2 Real-Song Curricula (`audio_backing/l1_l2/`), Famous Beginner Demo archive tracks (`audio_backing/demos/`), stereo multi-sampled SoundFont band (`assets/soundfonts/studio_band.sf3`), client audio worklets (`js/vendor/`), and local `$0.00` production tooling rely exclusively on **2026 Public Domain** musical compositions, strict-MIT SoundFonts, Apache-2.0 / MIT open-weight audio models, and permissively licensed open-source software (zero paid APIs or proprietary sample packs).
+Music Learner's Levels 1–3 Real-Song Curricula (`audio_backing/l1_l2/` & `audio_backing/l3_l4/`), Famous Beginner Demo archive tracks (`audio_backing/demos/`), stereo multi-sampled SoundFont band (`assets/soundfonts/studio_band.sf3`), client audio worklets (`js/vendor/`), and local `$0.00` production tooling rely exclusively on **2026 Public Domain** musical compositions, strict-MIT SoundFonts, Apache-2.0 / MIT open-weight audio models, and permissively licensed open-source software (zero paid APIs or proprietary sample packs).
 
 ---
 
@@ -8,7 +8,7 @@ Music Learner's Levels 1 & 2 Real-Song Curricula (`audio_backing/l1_l2/`), Famou
 
 All **19** active public-domain track arrangements spanning **24 playable lessons / 74 musical-form parts** (`Solo`, `Chords`, `Combined`) across Piano, Ukulele, and Acoustic Guitar Levels 1 & 2 (**15 Lyrical + 4 Chamber Instrumental**) are verified **Worldwide 2026 Public Domain** compositions (pre-1900 / Traditional), produced locally at `$0.00` (`34` 44.1 kHz AAC-LC `.m4a` stems, `11.43 MiB` total) with **0% target-instrument bleed**, **0 clipped samples** (`peak < 0.99`), exact **`t = 0.000s` Bar 1 Beat 1** sync, and measured active-vocal synced lyrics on all lyrical tracks.
 
-*(Retired Levels 3–4 preview stems — `minuet_in_g_pno_band.m4a`, `fur_elise_pno_band.m4a`, `aura_lee_{pno,gtr,vocal}.m4a`, `canon_in_c_uku_band.m4a`, `greensleeves_gtr_band.m4a`, `frere_jacques_uku_gtr_band.m4a`, `la_bamba_uku_gtr_band.m4a`, and `amazing_grace_pno_band.m4a` — are archived outside the active app bundle in `~/music-factory/reserved_l3_l4/` for future Levels 3–4 release.)*
+*(Remaining Level 4+ preview stems — `minuet_in_g_pno_band.m4a`, `fur_elise_pno_band.m4a`, `aura_lee_{pno,gtr,vocal}.m4a`, `greensleeves_gtr_band.m4a`, and `amazing_grace_pno_band.m4a` — remain archived outside the active app bundle in `~/music-factory/reserved_l3_l4/` for future Level 4 release; `la_bamba_uku_gtr_band.m4a`, `frere_jacques_uku_gtr_band.m4a`, and `canon_in_c_band.m4a` were promoted into `audio_backing/l3_l4/` for Level 3.)*
 
 ### A. Fifteen Famous Lyrical Tracks (`audio_backing/l1_l2/` — 30 `.m4a` Stems · 9.92 MiB)
 *Production Provenance (`$0.00` Open-License Pipeline): Score-locked organic vocal covers generated locally with **ACE-Step 1.5** (`ACE-Music/ACE-Step-1.5`, **MIT License**), lead vocals isolated via **BS-RoFormer** (`model_bs_roformer_ep_317_sdr_12.9755.ckpt` via `python-audio-separator`, **MIT License**), target instrument stems removed via Meta's **`htdemucs_6s`** (**MIT License**), subtly glued with click-locked stereo **MuseScore_General.sf3** / acoustic studio accompaniment (**MIT License**) where needed, lag-aligned to `t = 0.000s`, and encoded via macOS CoreAudio AAC-LC (`44.1 kHz`, `64 kbps` stereo bands, `48 kbps` mono vocals).*
@@ -70,6 +70,48 @@ All **19** active public-domain track arrangements spanning **24 playable lesson
     - `audio_backing/l1_l2/brahms_lullaby_gtr_band.m4a`
 19. ***Auld Lang Syne*** — Traditional Scottish folk melody & poem by Robert Burns (1788) (**Public Domain**) · Piano Level 2.4 (`72 BPM` · `4/4` · `C Major` · `C–G–Am–F`)
     - `audio_backing/l1_l2/auld_lang_syne_band.m4a` (0% Piano, Ukulele & Guitar)
+
+---
+
+## 1b. Level 3 Real-Song Curriculum Tracks (`audio_backing/l3_l4/`)
+
+All **12** Level 3 playable lessons (**39 musical-form parts**: `1 Solo · 2 Chords · 1 Combined` per instrument across Piano, Ukulele, and Acoustic Guitar; **9 Lyrical + 3 Chamber Instrumental**) are verified **Worldwide 2026 Public Domain** compositions (all pre-1927 / Traditional), backed by **`16` 44.1 kHz AAC-LC `.m4a` stems (`4.85 MiB` total)** in `audio_backing/l3_l4/` plus zero-byte cross-instrument vocal/band stem reuse from `audio_backing/l1_l2/` (`amazing_grace`, `la_bamba`, `frere_jacques`), with **0% target-instrument bleed**, **0 clipped samples** (`peak <= 0.965`), exact **`t = 0.000s` Bar 1 Beat 1** sync, and RMS-tightened `mlx-whisper` synced lyrics on every lyrical part.
+
+### A. Five New Level 3 Lyrical Tracks (`audio_backing/l3_l4/` — 10 `.m4a` Stems · 2.89 MiB)
+*Production Provenance (`$0.00` Open-License Pipeline): Score-locked studio vocal covers rendered locally with **ACE-Step 1.5** (**MIT License**), lead vocals isolated via **BS-RoFormer** (`model_bs_roformer_ep_317_sdr_12.9755.ckpt`, **MIT License**), target instrument stems removed via Meta's **`htdemucs_6s`** (**MIT License**), subtly glued with click-locked stereo **MuseScore_General.sf3** / `studio_band.sf3` (**MIT License**) zero-bleed stems, lag-aligned to `t = 0.000s`, lyrics aligned via offline **`mlx-whisper`** (**MIT License**), and encoded via macOS CoreAudio AAC-LC (`44.1 kHz`, `64 kbps` stereo bands, `48 kbps` mono vocals).*
+
+1. ***Scarborough Fair (A Minor)*** — Traditional English ballad (17th century) (**Public Domain**) · Piano Level 3.1 (`80 BPM` · `3/4` · `A Minor` · `Am–C–G–F–G7` · English)
+   - `audio_backing/l3_l4/scarborough_fair_am_band.m4a` (0% Piano & Vocal)
+   - `audio_backing/l3_l4/scarborough_fair_am_vocal.m4a` (isolated lead vocal)
+2. ***Wayfaring Stranger*** — Traditional American spiritual (c. 1858, *Bever's Christian Songster*) (**Public Domain**) · Piano Level 3.3 (`82 BPM` · `4/4` · `A Minor` · `Am–Dm–F–G7–C` · English)
+   - `audio_backing/l3_l4/wayfaring_stranger_band.m4a` (0% Piano & Vocal)
+   - `audio_backing/l3_l4/wayfaring_stranger_vocal.m4a` (isolated lead vocal)
+3. ***Sloop John B (The John B. Sails)*** — Traditional Bahamian folk song (first published 1916 / Carl Sandburg *The American Songbag* 1927; pre-1927 **Public Domain**) · Ukulele Level 3.4 Capstone (`92 BPM` · `4/4` · `G Major` · `G–Em–C–D` · English)
+   - `audio_backing/l3_l4/sloop_john_b_uku_band.m4a` (0% Ukulele & Vocal)
+   - `audio_backing/l3_l4/sloop_john_b_vocal.m4a` (isolated lead vocal)
+4. ***Tom Dooley*** — Traditional Appalachian folk ballad (1868, North Carolina; pre-1900 **Public Domain**) · Acoustic Guitar Level 3.1 (`88 BPM` · `4/4` · `D Major` · `D–A` · English)
+   - `audio_backing/l3_l4/tom_dooley_gtr_band.m4a` (0% Guitar & Vocal)
+   - `audio_backing/l3_l4/tom_dooley_vocal.m4a` (isolated lead vocal)
+5. ***Red River Valley*** — Traditional North American folk ballad (c. 1879–1896) (**Public Domain**) · Acoustic Guitar Level 3.3 (`84 BPM` · `4/4` · `A Major` · `A–E–D` · English)
+   - `audio_backing/l3_l4/red_river_valley_gtr_band.m4a` (0% Guitar & Vocal)
+   - `audio_backing/l3_l4/red_river_valley_vocal.m4a` (isolated lead vocal)
+
+### B. Six Chamber Instrumental & Cross-Instrument Band Stems (`audio_backing/l3_l4/` — 6 `.m4a` Stems · 1.97 MiB)
+*Production Provenance (`$0.00` Open-License Pipeline): Rendered directly from canonical master scores using vendored **SpessaSynth** (**Apache-2.0**) + stereo **MuseScore_General.sf3** / `studio_band.sf3` (**MIT License**) chamber/acoustic ensembles strictly excluding Piano, Ukulele, and Guitar (`0%` bleed), mastered with warm acoustic reverb & zero-clipping headroom, and encoded to `64 kbps` stereo 44.1 kHz AAC-LC (`+0.000 ms` Bar 1 Beat 1 lock).*
+
+6. ***Brahms' Lullaby (C Major)*** — Johannes Brahms (*Wiegenlied*, Op. 49 No. 4, 1868) (**Public Domain**) · Piano Level 3.2 Solo (`78 BPM` · `3/4` · `C Major` · Instrumental Chamber)
+   - `audio_backing/l3_l4/brahms_lullaby_pno_band.m4a` (0% Piano, Ukulele & Guitar)
+7. ***Canon in C*** — Johann Pachelbel (c. 1680) (**Public Domain**) · Piano Level 3.4 Capstone (`72 BPM` · `4/4` · `C Major` · Instrumental Chamber)
+   - `audio_backing/l3_l4/canon_in_c_band.m4a` (0% Piano, Ukulele & Guitar)
+8. ***La Bamba (Ukulele/Guitar Band)*** — Traditional Mexican *son jarocho* (17th–18th c.) (**Public Domain**) · Ukulele Level 3.1 (`88 BPM` · `4/4` · `C Major` · `C–F–G` · Spanish + EN subtitles; reuses `audio_backing/l1_l2/la_bamba_vocal.m4a`)
+   - `audio_backing/l3_l4/la_bamba_uku_gtr_band.m4a` (0% Ukulele, Guitar & Vocal)
+9. ***Frère Jacques (Ukulele Solo Band)*** — Traditional 18th-century French round (**Public Domain**) · Ukulele Level 3.3 (`84 BPM` · `4/4` · `C Major` · French + EN subtitles; reuses `audio_backing/l1_l2/frere_jacques_vocal.m4a`)
+   - `audio_backing/l3_l4/frere_jacques_uku_gtr_band.m4a` (0% Ukulele, Guitar & Vocal)
+10. ***Scarborough Fair (E Minor)*** — Traditional English ballad (17th century) (**Public Domain**) · Acoustic Guitar Level 3.2 Solo (`80 BPM` · `3/4` · `E Minor` · Instrumental Chamber)
+    - `audio_backing/l3_l4/scarborough_fair_em_gtr_band.m4a` (0% Guitar, Ukulele & Piano)
+11. ***Frère Jacques (Guitar C–Am–G Band)*** — Traditional 18th-century French round (**Public Domain**) · Acoustic Guitar Level 3.4 Capstone (`84 BPM` · `4/4` · `C Major` · `C–Am–G` · French + EN subtitles; reuses `audio_backing/l1_l2/frere_jacques_vocal.m4a`)
+    - `audio_backing/l3_l4/frere_jacques_gtr_am_band.m4a` (0% Guitar, Ukulele & Piano)
+12. ***Amazing Grace (Ukulele Tier 1 of 3)*** — Traditional melody (*New Britain*, 1835) & lyrics by John Newton (1779) (**Public Domain**) · Ukulele Level 3.2 (`68 BPM` · `3/4` · `G Major` · `G–C–D` · zero-byte reuse of `audio_backing/l1_l2/amazing_grace_uku_gtr_band.m4a` & `amazing_grace_vocal.m4a`)
 
 ---
 

@@ -13,6 +13,7 @@
 import { NoteEvaluator, FEEDBACK_COLORS } from "./evaluator.js";
 import { PianoFingeringEngine } from "./fingering.js";
 import { BackingTrackEngine } from "../audio/backing_track.js";
+import { TimingDriftMonitor } from "../audio/timing_drift_monitor.js";
 import { getUkuleleChordGuide } from "../ukulele/chords.js";
 import { getGuitarChordGuide } from "../guitar/chords.js";
 
@@ -400,6 +401,28 @@ export class GameEngine {
         this.onSeek = options.onSeek || null;
         this.onLyricChange = options.onLyricChange || null;
         this.onBackingStateChange = options.onBackingStateChange || null;
+        this.onTimingDrift = typeof options.onTimingDrift === "function" ? options.onTimingDrift : null;
+        this.onTimingDriftClear = typeof options.onTimingDriftClear === "function" ? options.onTimingDriftClear : null;
+
+        // Flow-mode systematic early/late drift monitor (never pauses playback)
+        this.timingDriftMonitor = new TimingDriftMonitor({
+            ...(options.timingDriftOptions && typeof options.timingDriftOptions === "object" ? options.timingDriftOptions : {}),
+            onDriftDetected: (alert) => {
+                if (typeof this.onTimingDrift === "function") {
+                    try { this.onTimingDrift(alert); } catch (_) {}
+                }
+            },
+            onRecover: (prevAlert) => {
+                if (typeof this.onTimingDriftClear === "function") {
+                    try { this.onTimingDriftClear("recovered", prevAlert); } catch (_) {}
+                }
+            },
+            onReset: (reason, hadAlert) => {
+                if (hadAlert && typeof this.onTimingDriftClear === "function") {
+                    try { this.onTimingDriftClear(reason, null); } catch (_) {}
+                }
+            }
+        });
     }
 
     _isUkuleleMode() {
@@ -587,6 +610,9 @@ export class GameEngine {
             this.renderer.resetEffects();
         }
         this._chordPreviewNotes = null;
+        if (this.timingDriftMonitor) {
+            this.timingDriftMonitor.reset({ reason: "instrument_switch", clearCooldown: true });
+        }
 
         if (instrument === "piano" || instrument === "ukulele" || instrument === "guitar" || instrument === "vocal") {
             this.instrument = instrument;
@@ -681,6 +707,9 @@ export class GameEngine {
         const wasWaiting = this.isWaiting;
         this.mode = mode;
         this.evaluator.setMode(mode);
+        if (this.timingDriftMonitor) {
+            this.timingDriftMonitor.reset({ reason: "mode_change", clearCooldown: false });
+        }
         if (this.isWaiting && mode !== "wait") {
             this.isWaiting = false;
         }
@@ -910,6 +939,9 @@ export class GameEngine {
 
         this.evaluator.loadSong(this.song);
         this.evaluator.setActiveHands(this.activeHands);
+        if (this.timingDriftMonitor) {
+            this.timingDriftMonitor.reset({ reason: "song_load", clearCooldown: true });
+        }
         if (this.song && this.song.instrument === "vocal") {
             if (typeof this.evaluator.setVocalConfig === "function") {
                 this.evaluator.setVocalConfig(this.vocalConfig);
@@ -1031,10 +1063,21 @@ export class GameEngine {
     setLatencyCalibration(config = {}) {
         const prevAudioTime = this.song ? this._getClampedAudioScheduleTime().audioScheduleTime : null;
         this.latencyCalibration = _normalizeLatencyCalibration(config, this.latencyCalibration);
+        if (this.timingDriftMonitor) {
+            this.timingDriftMonitor.onCalibrationApplied(this.latencyCalibration);
+        }
         if (this.song && prevAudioTime !== null) {
             this._resyncAudioSchedulingCursor(prevAudioTime, { releaseVoices: true });
         }
         return this.getLatencyCalibration();
+    }
+
+    dismissTimingDriftAlert(nowMs) {
+        return this.timingDriftMonitor ? this.timingDriftMonitor.dismiss(nowMs) : false;
+    }
+
+    resetTimingDriftMonitor(options = {}) {
+        return this.timingDriftMonitor ? this.timingDriftMonitor.reset(options) : false;
     }
 
     /**
@@ -1869,6 +1912,13 @@ export class GameEngine {
 
         this.isWaiting = false;
         this._chordPreviewNotes = null;
+        if (this.timingDriftMonitor) {
+            const isRestart = Boolean(options && options.isRestart);
+            this.timingDriftMonitor.reset({
+                reason: isRestart ? "restart" : "seek",
+                clearCooldown: isRestart
+            });
+        }
         if (this.renderer && typeof this.renderer.clearWrongHints === "function") {
             this.renderer.clearWrongHints();
         }
@@ -2033,12 +2083,20 @@ export class GameEngine {
                     const hitQuality = res.quality || (res.note && res.note.hitQuality) || _normalizeHitQuality(res.status);
                     const qStyle = _resolveQualityFeedback(hitQuality);
                     const fStyle = res.note ? this._resolveNoteFingerStyle(res.note) : null;
+                    const isStrumChordNote = Boolean(
+                        res.note && (
+                            res.note.playStyle === "strum" ||
+                            (res.note.playStyle !== "melody" && res.note.playStyle !== "arpeggio" && (res.note.isChordNote || res.note.lane === "chords"))
+                        )
+                    );
                     const noteMeta = res.note ? {
                         string: Number.isInteger(res.note.string) ? res.note.string : undefined,
                         fret: Number.isInteger(res.note.fret) ? res.note.fret : undefined,
                         finger: Number.isInteger(res.note.finger) ? res.note.finger : (fStyle ? fStyle.finger : undefined),
                         fingerColor: res.note.fingerColor || (fStyle ? fStyle.primary : undefined),
-                        chordSymbol: res.note.chordSymbol || undefined,
+                        chordSymbol: isStrumChordNote ? (res.note.chordSymbol || undefined) : undefined,
+                        playStyle: res.note.playStyle || undefined,
+                        isChordNote: Boolean(res.note.isChordNote),
                         strumDir: res.note.strumDir || undefined,
                         lane: res.note.lane || undefined,
                         swaraOffset: Number.isFinite(res.note.swaraOffset) ? res.note.swaraOffset : undefined
@@ -2277,6 +2335,25 @@ export class GameEngine {
                 songTimeSec: this.currentTime
             });
         }
+        if (this.timingDriftMonitor && this.mode === "flow" && typeof delta === "number" && Number.isFinite(delta)) {
+            const isStrum = Boolean(
+                note && (
+                    note.playStyle === "strum" ||
+                    note.chordGroupId ||
+                    (note.playStyle !== "melody" && note.playStyle !== "arpeggio" && (note.isChordNote || note.lane === "chords"))
+                )
+            );
+            this.timingDriftMonitor.recordHit({
+                expectedTime: note && typeof note.time === "number" ? note.time : null,
+                timingDeltaSec: delta,
+                mode: this.mode,
+                chordGroupId: note && note.chordGroupId ? String(note.chordGroupId) : null,
+                isStrum,
+                instrument: this.instrument,
+                quality: qStyle.quality,
+                tempoMultiplier: this.tempoMultiplier
+            });
+        }
         if (!this.renderer) return;
         const isTreble = this._resolveFeedbackStaff(pitch, note);
         const hand = note ? NoteEvaluator.getNoteHand(note) : (isTreble ? "right" : "left");
@@ -2383,6 +2460,10 @@ export class GameEngine {
     _highlightTargetNoteOnKeyboard(note) {
         if (!this.keyboard || !note || this.keyboard.activeKeys.has(note.pitch)) return;
         const style = this._resolveNoteFingerStyle(note);
+        const isStrumChordNote = Boolean(
+            note.playStyle === "strum" ||
+            (note.playStyle !== "melody" && note.playStyle !== "arpeggio" && (note.isChordNote || note.lane === "chords"))
+        );
         this.keyboard.pressKey(note.pitch, style.primary, "preview", {
             lightColor: style.light,
             darkColor: style.dark,
@@ -2393,7 +2474,9 @@ export class GameEngine {
             hand: NoteEvaluator.getNoteHand(note),
             string: Number.isInteger(note.string) ? note.string : undefined,
             fret: Number.isInteger(note.fret) ? note.fret : undefined,
-            chordSymbol: note.chordSymbol || undefined,
+            chordSymbol: isStrumChordNote ? (note.chordSymbol || undefined) : undefined,
+            playStyle: note.playStyle || undefined,
+            isChordNote: Boolean(note.isChordNote),
             strumDir: note.strumDir || undefined,
             lane: note.lane || undefined
         });

@@ -58,6 +58,7 @@ SESSION_INDEX_LOCK = threading.Lock()
 AUDIO_BACKING_DIR = os.path.join(BASE_DIR, "audio_backing")
 AUDIO_BACKING_DEMOS_DIR = os.path.join(AUDIO_BACKING_DIR, "demos")
 AUDIO_BACKING_L1_L2_DIR = os.path.join(AUDIO_BACKING_DIR, "l1_l2")
+AUDIO_BACKING_L3_L4_DIR = os.path.join(AUDIO_BACKING_DIR, "l3_l4")
 CURRICULUM_BACKING_BATCHES = ("l1_l2", "l3_l4", "l5_l6", "l7_l8", "l9")
 SOUNDFONTS_DIR = os.path.join(BASE_DIR, "assets", "soundfonts")
 JS_VENDOR_DIR = os.path.join(BASE_DIR, "js", "vendor")
@@ -669,6 +670,7 @@ def _list_backing_packs():
                 })
 
     l1_l2 = []
+    l3_l4 = []
     curriculum_tracks = []
     for batch_name in CURRICULUM_BACKING_BATCHES:
         batch_dir = os.path.join(AUDIO_BACKING_DIR, batch_name)
@@ -687,6 +689,8 @@ def _list_backing_packs():
                 }
                 if batch_name == "l1_l2":
                     l1_l2.append(dict(entry))
+                elif batch_name == "l3_l4":
+                    l3_l4.append(dict(entry))
                 curriculum_tracks.append({
                     "batch": batch_name,
                     **entry,
@@ -764,6 +768,8 @@ def _list_backing_packs():
         "total_demos": len(demos),
         "l1_l2": l1_l2,
         "total_l1_l2": len(l1_l2),
+        "l3_l4": l3_l4,
+        "total_l3_l4": len(l3_l4),
         "curriculum_tracks": curriculum_tracks,
         "total_curriculum_tracks": len(curriculum_tracks),
         "soundfonts": soundfonts,

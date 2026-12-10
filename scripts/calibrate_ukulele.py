@@ -998,13 +998,17 @@ class UkuleleDetectorPy:
         self.key_h1_jumped = [False] * TOTAL_PITCHES
         self.prev_rms = 0.0
         self.prev_win_rms = 0.0
+        self.prev2_win_rms = 0.0
         self.prev_flux = 0.0
+        self.last_rms_attack_ms = -1e9
         self.strum_buffer = {}
         self.strum_meta = {}
         self.strum_active_seen = {}
         self.strum_active = False
         self.strum_had_attack = False
         self.strum_min_win_rms = float("inf")
+        self.strum_entry_win_rms = 0.0
+        self.strum_peak_win_rms = 0.0
         self.strum_start_ms = 0.0
 
     def _build_basis(self):
@@ -1048,20 +1052,37 @@ class UkuleleDetectorPy:
 
     def _flush_strum(self, now_ms, frame_midi_set, exp_set, early_expected=False, chord_exp=False):
         kept = []
-        for m, n in self.strum_buffer.items():
-            meta = self.strum_meta.get(m, {"lastSeenMs": now_ms, "seenFrames": 1, "peakAct": 0.0})
-            is_exp = bool(exp_set and m in exp_set)
-            still_alive = m in frame_midi_set
-            sustained = meta["seenFrames"] >= 4
-            if early_expected:
-                if is_exp or (still_alive and meta["seenFrames"] >= 3):
+        monotonic_decay_buffer = (
+            (not self.strum_had_attack)
+            and self.strum_entry_win_rms > 0.0
+            and self.strum_peak_win_rms <= self.strum_entry_win_rms * 1.06
+        )
+        has_isolated_strong_pluck = False
+        if monotonic_decay_buffer:
+            for m, meta in self.strum_meta.items():
+                if (
+                    m in frame_midi_set
+                    and meta.get("peakAct", 0.0) >= 24.0
+                    and meta.get("seenFrames", 0) >= 3
+                    and meta.get("entryH1JumpRatio", 0.0) >= 3.0
+                ):
+                    has_isolated_strong_pluck = True
+                    break
+        if (not monotonic_decay_buffer) or has_isolated_strong_pluck:
+            for m, n in self.strum_buffer.items():
+                meta = self.strum_meta.get(m, {"lastSeenMs": now_ms, "seenFrames": 1, "peakAct": 0.0})
+                is_exp = bool(exp_set and m in exp_set)
+                still_alive = m in frame_midi_set
+                sustained = meta["seenFrames"] >= 4
+                if early_expected:
+                    if is_exp or (still_alive and meta["seenFrames"] >= 3):
+                        kept.append(n)
+                elif is_exp or still_alive or sustained:
                     kept.append(n)
-            elif is_exp or still_alive or sustained:
-                kept.append(n)
-        if not kept and self.strum_buffer:
-            best_m = max(self.strum_meta.items(), key=lambda kv: (kv[1]["seenFrames"], kv[1]["peakAct"]))[0]
-            if self.strum_meta.get(best_m, {}).get("seenFrames", 0) >= 3 and best_m in self.strum_buffer:
-                kept = [self.strum_buffer[best_m]]
+            if not kept and self.strum_buffer:
+                best_m = max(self.strum_meta.items(), key=lambda kv: (kv[1]["seenFrames"], kv[1]["peakAct"]))[0]
+                if self.strum_meta.get(best_m, {}).get("seenFrames", 0) >= 3 and best_m in self.strum_buffer:
+                    kept = [self.strum_buffer[best_m]]
         if chord_exp and exp_set and len(exp_set) >= 2 and self.strum_had_attack and kept:
             kept_set = {n["midi"] for n in kept}
             for m, seen in self.strum_active_seen.items():
@@ -1072,7 +1093,7 @@ class UkuleleDetectorPy:
                     continue
                 if (now_ms - self.last_trigger_ms[ki]) < 170.0 or self.last_trigger_ms[ki] >= self.strum_start_ms - 90.0:
                     continue
-                if m in frame_midi_set and (seen["seenFrames"] >= 2 or seen["peakRel"] >= 0.12) and seen["peakRel"] >= 0.08:
+                if m in frame_midi_set and ((seen["seenFrames"] >= 2 and seen["peakRel"] >= 0.05) or seen["peakRel"] >= 0.12):
                     kept.append(dict(seen["noteObj"]))
                     kept_set.add(m)
                     self.last_trigger_ms[ki] = now_ms
@@ -1085,6 +1106,15 @@ class UkuleleDetectorPy:
                 reverse=True,
             )
             kept = kept[: self.max_voices]
+        emitted_set = {n["midi"] for n in kept}
+        for m, meta in self.strum_meta.items():
+            if m not in emitted_set:
+                ki = m - ABS_MIN_MIDI
+                prev_t = meta.get("prevTriggerMs")
+                if 0 <= ki < TOTAL_PITCHES and prev_t is not None:
+                    self.last_trigger_ms[ki] = prev_t
+        if kept:
+            self.last_rms_attack_ms = -1e9
         kept = sorted(kept, key=lambda x: x["midi"])
         self.strum_buffer.clear()
         self.strum_meta.clear()
@@ -1092,6 +1122,8 @@ class UkuleleDetectorPy:
         self.strum_active = False
         self.strum_had_attack = False
         self.strum_min_win_rms = float("inf")
+        self.strum_entry_win_rms = 0.0
+        self.strum_peak_win_rms = 0.0
         return kept
 
     def detect_frame(self, frame, now_ms=0.0, expected_midis=None, is_chord_expected=None):
@@ -1103,6 +1135,7 @@ class UkuleleDetectorPy:
 
         if rms < rms_gate or (self.use_window_edge_gate and win_rms < rms_gate * 0.90):
             self.prev_rms = rms * 0.5
+            self.prev2_win_rms = self.prev_win_rms * 0.5
             self.prev_win_rms = win_rms * 0.5
             for ki in range(TOTAL_PITCHES):
                 self.streak_frames[ki] = 0
@@ -1128,6 +1161,7 @@ class UkuleleDetectorPy:
         edge_ratio_gate = 0.52 if (chord_exp and (self.strum_active or win_rms >= rms_gate * 5.5)) else 0.70
         if self.use_window_edge_gate and win_rms < rms * edge_ratio_gate:
             self.prev_rms = rms
+            self.prev2_win_rms = self.prev_win_rms
             self.prev_win_rms = win_rms
             held = []
             for midi in range(self.min_midi, self.max_midi + 1):
@@ -1161,6 +1195,7 @@ class UkuleleDetectorPy:
         min_clean_floor = max(0.18, rms_gate * 72.0) if self.use_window_edge_gate else 1e-4
         if max_clean <= min_clean_floor:
             self.prev_rms = rms
+            self.prev2_win_rms = self.prev_win_rms
             self.prev_win_rms = win_rms
             return {"silence": True, "activeMidis": [], "onsetMidis": [], "centsOff": None, "strumPending": self.strum_active}
 
@@ -1192,6 +1227,7 @@ class UkuleleDetectorPy:
             pk_ratio = pk_energy / (total_energy + 1e-9)
             if sfm > 0.44 and pk_ratio < 0.24:
                 self.prev_rms = rms
+                self.prev2_win_rms = self.prev_win_rms
                 self.prev_win_rms = win_rms
                 self.prev_flux = spectral_flux
                 return {
@@ -1224,13 +1260,22 @@ class UkuleleDetectorPy:
                     total_sig_w += wh
                 best_pk = 0.0
                 best_k = -1
+                allow_soft_harm = h_idx >= 1 and has_h1
                 for k in range(k_lo, k_hi + 1):
-                    if is_peak[k] and clean[k] > best_pk:
+                    pk_valid = is_peak[k] or (
+                        allow_soft_harm and clean[k] > 0.0 and clean[k] >= clean[k - 1] and clean[k] >= clean[k + 1]
+                    )
+                    if pk_valid and clean[k] > best_pk:
                         best_pk = clean[k]
                         best_k = k
                 if h_idx < 6:
                     h_peaks[h_idx + 1] = best_pk
-                if best_pk > max_clean * 0.022:
+                h_thresh = (
+                    min(max_clean * 0.022, max(min_clean_floor * 0.85, h_peaks[1] * 0.055))
+                    if allow_soft_harm
+                    else max_clean * 0.022
+                )
+                if best_pk > h_thresh:
                     if wh >= 0.07:
                         matched_w += wh
                     if best_pk > max_k_pk:
@@ -1251,7 +1296,7 @@ class UkuleleDetectorPy:
             if midi >= 60:
                 if not has_h1 or h_peaks[1] < max_clean * 0.025:
                     continue
-                min_comp = 0.44 if midi >= 76 else 0.48
+                min_comp = 0.44 if (midi >= 76 or (h_peaks[1] >= max_clean * 0.04 and h_peaks[1] >= 8.0)) else 0.48
                 if comp < min_comp:
                     continue
             else:
@@ -1271,6 +1316,7 @@ class UkuleleDetectorPy:
                 self.prev2_key_h1[ki] = self.prev_key_h1[ki]
                 self.prev_key_h1[ki] = curr_h1[ki]
             self.prev_rms = rms
+            self.prev2_win_rms = self.prev_win_rms
             self.prev_win_rms = win_rms
             self.prev_flux = spectral_flux
             return {"silence": False, "activeMidis": [], "onsetMidis": [], "centsOff": None, "strumPending": self.strum_active}
@@ -1306,6 +1352,7 @@ class UkuleleDetectorPy:
                 self.prev2_key_h1[ki] = self.prev_key_h1[ki]
                 self.prev_key_h1[ki] = curr_h1[ki]
             self.prev_rms = rms
+            self.prev2_win_rms = self.prev_win_rms
             self.prev_win_rms = win_rms
             return {"silence": False, "activeMidis": [], "onsetMidis": [], "centsOff": None, "strumPending": self.strum_active}
 
@@ -1341,7 +1388,7 @@ class UkuleleDetectorPy:
                     if (
                         high_h2_pk >= max_clean * 0.018
                         and h4_ex >= 1.6
-                        and high_h1_pk >= high_h2_pk * 0.65
+                        and high_h1_pk >= high_h2_pk * 0.35
                         and high_h1_pk >= max_clean * 0.05
                     ):
                         tmpl_h2 = max(0.20, self.templates.get(m, [0.75, 0.35])[1] or 0.35)
@@ -1354,10 +1401,11 @@ class UkuleleDetectorPy:
                 is_exp
                 and chord_exp
                 and st["has_h1"]
-                and st["h_peaks"][1] >= max_clean * 0.045
-                and st["completeness"] >= 0.55
+                and st["h_peaks"][1] >= max_clean * 0.042
+                and st["h_peaks"][1] >= 7.5
+                and st["completeness"] >= 0.44
             )
-            floor_rel = 0.055 if expected_chord_soft_voice else 0.11
+            floor_rel = 0.042 if expected_chord_soft_voice else 0.11
             if act < ref_act * floor_rel:
                 continue
             rel = act / ref_act
@@ -1393,6 +1441,8 @@ class UkuleleDetectorPy:
                             high_h1 = st["h_peaks"][1]
                             high_has_real_h1 = high_h1 >= high_h2 * 0.65
                             low_odd_proves_parent = low_h3 > high_h2 * 1.5 and low_h3 > low_h1 * 0.55
+                            low_h5 = low_st["h_peaks"][5]
+                            low_odd_high = low_h3 if low_h3 > low_h5 else low_h5
                             strong_indep = (
                                 (not low_odd_proves_parent)
                                 and high_has_real_h1
@@ -1404,6 +1454,7 @@ class UkuleleDetectorPy:
                                 and high_has_real_h1
                                 and act >= low_act * 0.34
                                 and oct_excess >= 1.48
+                                and high_h2 > low_odd_high * 1.15
                                 and (high_h2 > low_h3 * 0.90 or h4_excess >= 2.8)
                             )
                             clear_h4_proof = (
@@ -1411,14 +1462,19 @@ class UkuleleDetectorPy:
                                 and act >= low_act * 0.16
                                 and h4_excess >= 3.2
                                 and high_h2 > max_clean * 0.035
-                                and high_h2 > low_h3 * 0.90
+                                and high_h2 > low_odd_high * 1.15
                             )
                             if not (strong_indep or clear_h2_excess or clear_h4_proof):
                                 is_overtone = True
                                 break
                     elif diff in (19, 24):
                         min_r = 0.18 if is_exp else 0.55
-                        if act < low_act * min_r:
+                        single_bin_double_oct = (
+                            (not is_exp)
+                            and diff == 24
+                            and st["h_peaks"][2] < st["h_peaks"][1] * 0.06
+                        )
+                        if act < low_act * min_r or single_bin_double_oct:
                             is_overtone = True
                             break
 
@@ -1426,7 +1482,7 @@ class UkuleleDetectorPy:
                 continue
 
             if exp_set is not None:
-                min_th = (0.06 if expected_chord_soft_voice else 0.12) if is_exp else 0.36
+                min_th = (0.048 if expected_chord_soft_voice else 0.12) if is_exp else 0.36
             elif self.use_unison_scaling and strong_poly_count >= 3 and st["completeness"] >= 0.78:
                 min_th = 0.12
             else:
@@ -1451,8 +1507,27 @@ class UkuleleDetectorPy:
             frame_accepted = sorted(frame_accepted[: self.max_voices], key=lambda x: x["midi"])
 
         win_rms_jump = win_rms - self.prev_win_rms
-        is_rms_attack = win_rms_jump > max(0.005, self.prev_win_rms * 0.30)
-        is_attack = is_rms_attack or spectral_flux > max(12.0, self.prev_flux * 1.55)
+        min_prev2_win_rms = min(self.prev_win_rms, self.prev2_win_rms)
+        is_rms_attack = (
+            win_rms_jump > max(0.005, self.prev_win_rms * 0.30)
+            or (
+                min_prev2_win_rms >= rms_gate * 1.1
+                and win_rms >= rms_gate * 1.8
+                and win_rms > self.prev_win_rms * 1.03
+                and (win_rms - min_prev2_win_rms) > max(0.006, min_prev2_win_rms * 0.26)
+            )
+        )
+        normalized_flux = spectral_flux / max(0.01, win_rms)
+        is_broadband_strum_burst = (
+            win_rms >= rms_gate * 2.5
+            and spectral_flux >= 400.0
+            and normalized_flux >= 6500.0
+        )
+        if is_rms_attack or is_broadband_strum_burst:
+            self.last_rms_attack_ms = now_ms
+        recent_rms_attack = (now_ms - self.last_rms_attack_ms) <= 65.0
+        is_non_falling_win_rms = self.prev_win_rms <= 1e-6 or win_rms >= self.prev_win_rms * 0.985
+        is_attack = is_rms_attack or (is_non_falling_win_rms and spectral_flux > max(12.0, self.prev_flux * 1.55))
         is_still_rising = self.prev_win_rms > 1e-6 and win_rms > self.prev_win_rms * 1.12
         frame_ki_set = {x["ki"] for x in frame_accepted}
         frame_midi_set = {x["midi"] for x in frame_accepted}
@@ -1503,9 +1578,11 @@ class UkuleleDetectorPy:
             elif h1_jump:
                 self.key_h1_jumped[ki] = True
 
-            if item["is_exp"] and (is_rms_attack or (key_jump and h1_jump)):
+            if item["is_exp"] and (is_rms_attack or (key_jump and h1_jump and (self.strum_active or is_non_falling_win_rms or recent_rms_attack))):
                 min_f = 1
             elif bypass_strum and exp_set is not None and not item["is_exp"]:
+                min_f = 4
+            elif (not item["is_exp"]) and win_rms < rms_gate * 1.85 and (not is_rms_attack):
                 min_f = 4
             else:
                 min_f = 2
@@ -1513,14 +1590,21 @@ class UkuleleDetectorPy:
                 continue
 
             low_ki = ki - 12
-            low_recently_triggered = low_ki >= 0 and (now_ms - self.last_trigger_ms[low_ki] <= 320.0)
+            low_ki24 = ki - 24
+            low_recently_triggered = (
+                (low_ki >= 0 and (now_ms - self.last_trigger_ms[low_ki] <= 450.0))
+                or (low_ki24 >= 0 and (now_ms - self.last_trigger_ms[low_ki24] <= 450.0))
+            )
+            low_held = (
+                (low_ki >= 0 and self.active_hold_frames[low_ki] > 0)
+                or (low_ki24 >= 0 and self.active_hold_frames[low_ki24] > 0)
+            )
             is_beating_or_decaying_oct = (
                 self.use_overtone_verifier
                 and not item["is_exp"]
-                and low_ki >= 0
-                and self.active_hold_frames[low_ki] > 0
                 and (
-                    ((not self.key_h1_jumped[ki]) and win_rms < self.prev_win_rms * 0.98)
+                    (low_held and (not self.key_h1_jumped[ki]) and win_rms < self.prev_win_rms * 0.98)
+                    or (low_ki24 >= 0 and self.active_hold_frames[low_ki24] > 0 and (not is_rms_attack))
                     or (
                         low_recently_triggered
                         and (not is_rms_attack)
@@ -1541,10 +1625,10 @@ class UkuleleDetectorPy:
                 (
                     act > max(12.0, prev_e * 2.4)
                     and h1_now > max(10.0, h1_max_prev * 1.85)
-                    and (self.strum_active or is_still_rising or win_rms >= self.prev_win_rms * 0.96)
+                    and (self.strum_active or is_still_rising or recent_rms_attack or win_rms >= self.prev_win_rms * 0.96)
                 )
                 or (
-                    self.strum_active
+                    (self.strum_active or recent_rms_attack)
                     and item["is_exp"]
                     and chord_exp
                     and (now_ms - self.last_trigger_ms[ki] >= 160.0)
@@ -1557,12 +1641,38 @@ class UkuleleDetectorPy:
             self.active_hold_frames[ki] = 4
 
             is_new = False
-            if (not is_beating_or_decaying_oct) and (not is_decaying_reentry) and (now_ms - self.last_trigger_ms[ki] > 90.0):
-                if (not was_held) or (is_attack and key_jump) or strong_string_reattack:
+            prev_trigger_ms = self.last_trigger_ms[ki]
+            if (not is_beating_or_decaying_oct) and (not is_decaying_reentry) and (now_ms - prev_trigger_ms > 90.0):
+                if not was_held:
                     is_new = True
+                elif exp_set is not None and (not item["is_exp"]):
+                    strong_non_exp_reattack = (
+                        (
+                            h1_now > max(18.0, h1_max_prev * 2.8)
+                            and key_stats[m]["h_peaks"][2] >= h1_now * 0.12
+                            and act > max(14.0, prev_e * 2.4)
+                        )
+                        if bypass_strum
+                        else (
+                            strong_string_reattack
+                            or (is_attack and key_jump and h1_now > max(10.0, h1_max_prev * 2.5))
+                        )
+                    )
+                    if strong_non_exp_reattack:
+                        is_new = True
+                elif (is_attack and key_jump) or strong_string_reattack:
+                    is_new = True
+                if is_new:
                     self.last_trigger_ms[ki] = now_ms
 
-            n_obj = {"midi": m, "rel": item["rel"], "cents": item["cents"], "act": act}
+            n_obj = {
+                "midi": m,
+                "rel": item["rel"],
+                "cents": item["cents"],
+                "act": act,
+                "prevTriggerMs": prev_trigger_ms,
+                "entryH1JumpRatio": h1_now / max(1.0, h1_max_prev),
+            }
             active_notes.append(n_obj)
             stage5_active_notes.append(n_obj)
             if is_new:
@@ -1594,13 +1704,17 @@ class UkuleleDetectorPy:
         if bypass_strum:
             if self.strum_active and self.strum_buffer:
                 emitted_onsets = self._flush_strum(now_ms, frame_midi_set, exp_set, early_expected=False, chord_exp=False)
+            if raw_onsets:
+                self.last_rms_attack_ms = -1e9
             emitted_onsets.extend(raw_onsets)
         else:
             if raw_onsets:
                 if not self.strum_active:
                     self.strum_active = True
-                    self.strum_had_attack = bool(is_rms_attack)
+                    self.strum_had_attack = bool(is_rms_attack or recent_rms_attack)
                     self.strum_min_win_rms = win_rms
+                    self.strum_entry_win_rms = win_rms
+                    self.strum_peak_win_rms = win_rms
                     self.strum_start_ms = now_ms
                     self.strum_buffer.clear()
                     self.strum_meta.clear()
@@ -1608,6 +1722,8 @@ class UkuleleDetectorPy:
                 else:
                     if win_rms < self.strum_min_win_rms:
                         self.strum_min_win_rms = win_rms
+                    if win_rms > self.strum_peak_win_rms:
+                        self.strum_peak_win_rms = win_rms
                     if (
                         (not self.strum_had_attack)
                         and is_rms_attack
@@ -1615,9 +1731,15 @@ class UkuleleDetectorPy:
                         and win_rms > max(rms_gate * 3.0, self.strum_min_win_rms * 1.8)
                     ):
                         self.strum_start_ms = now_ms
+                        self.strum_entry_win_rms = win_rms
+                        self.strum_peak_win_rms = win_rms
                         self.strum_active_seen.clear()
                         for m_old in list(self.strum_buffer.keys()):
                             if m_old not in frame_midi_set:
+                                old_meta = self.strum_meta.get(m_old)
+                                old_ki = m_old - ABS_MIN_MIDI
+                                if old_meta and 0 <= old_ki < TOTAL_PITCHES and old_meta.get("prevTriggerMs") is not None:
+                                    self.last_trigger_ms[old_ki] = old_meta["prevTriggerMs"]
                                 self.strum_buffer.pop(m_old, None)
                                 self.strum_meta.pop(m_old, None)
                     if is_rms_attack or (
@@ -1636,13 +1758,19 @@ class UkuleleDetectorPy:
                             "seenFrames": 1,
                             "peakAct": n["act"],
                             "lastAct": n["act"],
+                            "prevTriggerMs": n.get("prevTriggerMs", -1e9),
+                            "entryH1JumpRatio": n.get("entryH1JumpRatio", 0.0),
                         }
                     else:
                         self.strum_meta[m]["lastSeenMs"] = now_ms
                         self.strum_meta[m]["seenFrames"] += 1
+                        if n.get("entryH1JumpRatio", 0.0) > self.strum_meta[m].get("entryH1JumpRatio", 0.0):
+                            self.strum_meta[m]["entryH1JumpRatio"] = n.get("entryH1JumpRatio", 0.0)
             if self.strum_active:
                 if win_rms < self.strum_min_win_rms:
                     self.strum_min_win_rms = win_rms
+                if win_rms > self.strum_peak_win_rms:
+                    self.strum_peak_win_rms = win_rms
                 is_gradual_rise = (
                     win_rms >= self.strum_min_win_rms * 1.45
                     and win_rms > self.prev_win_rms * 1.08
@@ -1656,9 +1784,15 @@ class UkuleleDetectorPy:
                         and win_rms > max(rms_gate * 3.0, self.strum_min_win_rms * 1.8)
                     ):
                         self.strum_start_ms = now_ms
+                        self.strum_entry_win_rms = win_rms
+                        self.strum_peak_win_rms = win_rms
                         self.strum_active_seen.clear()
                         for m_old in list(self.strum_buffer.keys()):
                             if m_old not in frame_midi_set:
+                                old_meta = self.strum_meta.get(m_old)
+                                old_ki = m_old - ABS_MIN_MIDI
+                                if old_meta and 0 <= old_ki < TOTAL_PITCHES and old_meta.get("prevTriggerMs") is not None:
+                                    self.last_trigger_ms[old_ki] = old_meta["prevTriggerMs"]
                                 self.strum_buffer.pop(m_old, None)
                                 self.strum_meta.pop(m_old, None)
                     self.strum_had_attack = True
@@ -1693,6 +1827,7 @@ class UkuleleDetectorPy:
                     emitted_onsets = self._flush_strum(now_ms, frame_midi_set, exp_set, early_expected=all_exp, chord_exp=chord_exp)
 
         self.prev_rms = rms
+        self.prev2_win_rms = self.prev_win_rms
         self.prev_win_rms = win_rms
         self.prev_flux = spectral_flux
 

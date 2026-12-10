@@ -22,7 +22,7 @@
    - `js/audio/calibrated_profile.js` (zero-dependency ES module for browser & AudioWorklet)
    - `audio_dataset/calibrated_profile.json`
    - Repairs legacy `2285.7 Hz` metadata on `step_27` & `step_28` in `audio_dataset/manifest.json`
-   - `CALIBRATION_BENCHMARK_REPORT.md` with full metrics & slice analysis.
+   - `docs/dsp/piano/calibration-benchmark.md` with full metrics & slice analysis.
 """
 
 import cmath
@@ -40,7 +40,7 @@ SAMPLES_DIR = DATASET_DIR / "samples"
 MANIFEST_PATH = DATASET_DIR / "manifest.json"
 PROFILE_JSON_PATH = DATASET_DIR / "calibrated_profile.json"
 PROFILE_JS_PATH = ROOT_DIR / "js" / "audio" / "calibrated_profile.js"
-REPORT_PATH = ROOT_DIR / "CALIBRATION_BENCHMARK_REPORT.md"
+REPORT_PATH = ROOT_DIR / "docs" / "dsp" / "piano" / "calibration-benchmark.md"
 
 MIN_MIDI = 36  # C2 (Key #1)
 MAX_MIDI = 96  # C7 (Key #61)
@@ -1240,6 +1240,7 @@ Following rigorous evaluation best practices:
 | :--- | :--- | :--- | :--- | :--- | :--- |
 {chr(10).join(step_rows)}
 """
+    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(REPORT_PATH, "w", encoding="utf-8") as f:
         f.write(report_md)
 

@@ -1472,13 +1472,16 @@ export class GuitarTabRenderer {
             }
         }
 
-        // 2. Chronological chord markers (prefer explicit note.chordSymbol; fallback to song.chords per measure)
+        // 2. Chronological chord markers strictly from active-lane strummed chords
+        // (never leak chord names onto solo melody notes, arpeggios, disabled chord lanes, or via song.chords fallback).
         const chordMarkers = [];
         let lastChordSym = null;
         let lastChordMeasureIdx = -Infinity;
         for (let i = 0; i < allNotes.length; i++) {
             const n = allNotes[i];
             if (!n || !n.chordSymbol) continue;
+            if (!this.isNoteLaneEnabled(n)) continue;
+            if (!this._isStrumCandidateNote(n)) continue;
             const sym = String(n.chordSymbol).trim();
             if (!sym) continue;
             // Emit badge once on chord change OR at the first onset of a new measure (never duplicate on beat 3.5 up-strums)
@@ -1492,17 +1495,7 @@ export class GuitarTabRenderer {
                 lastChordMeasureIdx = measureIdx;
             }
         }
-
-        if (chordMarkers.length === 0 && song && Array.isArray(song.chords) && song.chords.length > 0) {
-            const startM = Math.max(0, Math.floor((currentTime - (playheadX / this.pixelsPerSecond)) / measureDuration));
-            const endM = Math.ceil((currentTime + ((w - playheadX) / this.pixelsPerSecond)) / measureDuration);
-            for (let m = startM; m <= endM; m++) {
-                const sym = song.chords[m % song.chords.length];
-                if (sym) {
-                    chordMarkers.push({ time: m * measureDuration, symbol: String(sym) });
-                }
-            }
-        }
+        this._lastChordRailMarkers = chordMarkers;
 
         let activeIdx = -1;
         for (let i = 0; i < chordMarkers.length; i++) {
@@ -2837,10 +2830,11 @@ export class GuitarTabRenderer {
             const activeChord = Array.isArray(waitTargetChord) && waitTargetChord.length > 0
                 ? waitTargetChord
                 : [waitTargetNote];
-            const chordName = activeChord.find((n) => n && n.chordSymbol)?.chordSymbol || null;
+            const strumNotes = activeChord.filter((n) => this._isStrumCandidateNote(n));
+            const chordName = strumNotes.find((n) => n && n.chordSymbol)?.chordSymbol || null;
 
             const segments = [];
-            if (chordName && activeChord.length >= 2) {
+            if (chordName && strumNotes.length >= 2) {
                 segments.push({ label: `${chordName} chord`, color: "#E9D5A1" });
             } else {
                 const seen = new Set();

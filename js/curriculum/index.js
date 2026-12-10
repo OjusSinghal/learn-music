@@ -4,8 +4,8 @@
  * Combines Levels 1–4 (`./levels_1_to_4.js`) and Levels 5–9 (`./levels_5_to_9.js`)
  * into a unified, sorted 9-level conservatory curriculum (`PIANO_CURRICULUM`) and
  * provides fast O(1) lookup helpers for levels, lessons, parts, sequential part
- * progression, and curriculum songs. Cleanly supports Coming Soon roadmap levels
- * (`comingSoon: true, lessons: []`) in Levels 3–9.
+ * progression, and curriculum songs. Playable Levels 1–3 are active; Levels 4–9
+ * remain Coming Soon roadmap levels (`comingSoon: true, lessons: []`).
  */
 
 import { PianoFingeringEngine } from "../engine/fingering.js";

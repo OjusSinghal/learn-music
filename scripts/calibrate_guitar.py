@@ -2307,7 +2307,9 @@ class GuitarDetectorPy:
 
         # Stage 6: Multi-Frame Confirmation, Sympathetic-Ring Guard & Adaptive 145ms Strum Aggregation
         win_rms_jump = win_rms - self.prev_win_rms
-        is_attack = win_rms_jump > max(0.005, self.prev_win_rms * 0.30) or spectral_flux > max(12.0, self.prev_flux * 1.55)
+        is_rms_attack = win_rms_jump > max(0.005, self.prev_win_rms * 0.30)
+        is_non_falling_win_rms = self.prev_win_rms <= 1e-6 or win_rms >= self.prev_win_rms * 0.985
+        is_attack = is_rms_attack or (is_non_falling_win_rms and spectral_flux > max(12.0, self.prev_flux * 1.55))
         is_still_rising = self.prev_win_rms > 1e-6 and win_rms > self.prev_win_rms * 1.12
         frame_ki_set = {x["ki"] for x in frame_accepted}
         frame_midi_set = {x["midi"] for x in frame_accepted}

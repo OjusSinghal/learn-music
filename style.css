@@ -11723,3 +11723,233 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
         width: 32px;
     }
 }
+
+/* ==========================================================================
+   Non-Pausing Earbud / Audio Latency Drift Corner Suggestion Popup
+   (Frosted Studio Obsidian + Warm Ochre #D9B86C Timing Accent)
+   ========================================================================== */
+
+.timing-drift-toast {
+    position: absolute;
+    right: max(12px, env(safe-area-inset-right));
+    bottom: calc(var(--stage-bottom-bar-h, 0px) + 12px);
+    z-index: 14;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: min(332px, calc(100% - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+    padding: 10px 12px;
+    border-radius: 12px;
+    background: rgba(14, 19, 30, 0.92);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border: 1px solid rgba(217, 184, 108, 0.34);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    color: #F5F0E6;
+    pointer-events: auto;
+    animation: timingDriftEnter 0.22s var(--ease-smooth);
+}
+
+@keyframes timingDriftEnter {
+    from {
+        opacity: 0;
+        transform: translateY(8px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.timing-drift-body {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    min-width: 0;
+}
+
+.timing-drift-dot {
+    width: 8px;
+    height: 8px;
+    margin-top: 4px;
+    border-radius: 50%;
+    background: #D9B86C;
+    box-shadow: 0 0 8px rgba(217, 184, 108, 0.48);
+    flex-shrink: 0;
+}
+
+.timing-drift-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.timing-drift-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+
+.timing-drift-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: #F5F0E6;
+    line-height: 1.3;
+    letter-spacing: -0.005em;
+}
+
+.timing-drift-offset-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    background: rgba(217, 184, 108, 0.14);
+    border: 1px solid rgba(217, 184, 108, 0.34);
+    color: #E6CC8C;
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.timing-drift-detail {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.38;
+    color: #B8C4D4;
+}
+
+.timing-drift-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 7px;
+}
+
+.btn-timing-drift-sync {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: rgba(217, 184, 108, 0.18);
+    border: 1px solid rgba(217, 184, 108, 0.46);
+    color: #F5E7C4;
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s var(--ease-smooth), border-color 0.15s var(--ease-smooth), transform 0.12s ease;
+    touch-action: manipulation;
+}
+
+.btn-timing-drift-sync:hover,
+.btn-timing-drift-sync:focus-visible {
+    background: rgba(217, 184, 108, 0.28);
+    border-color: rgba(230, 204, 140, 0.68);
+    color: #FFF7E2;
+    outline: none;
+}
+
+.btn-timing-drift-sync:active {
+    transform: translateY(0.5px);
+}
+
+.btn-timing-drift-dismiss {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 5px 9px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: #9FB0C4;
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.15s var(--ease-smooth), color 0.15s var(--ease-smooth);
+    touch-action: manipulation;
+}
+
+.btn-timing-drift-dismiss:hover,
+.btn-timing-drift-dismiss:focus-visible {
+    background: rgba(255, 255, 255, 0.10);
+    color: #E2E8F0;
+    outline: none;
+}
+
+@media (max-width: 640px) {
+    .timing-drift-toast {
+        right: max(10px, env(safe-area-inset-right));
+        bottom: calc(var(--stage-bottom-bar-h, 0px) + 8px);
+        width: min(312px, calc(100% - 20px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+        padding: 9px 10px;
+        gap: 7px;
+    }
+
+    .timing-drift-title {
+        font-size: 11.5px;
+    }
+
+    .timing-drift-detail {
+        font-size: 10.5px;
+    }
+
+    .btn-timing-drift-sync,
+    .btn-timing-drift-dismiss {
+        min-height: 30px;
+        padding: 5px 9px;
+    }
+}
+
+@media (max-height: 520px) {
+    .timing-drift-toast {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        width: auto;
+        max-width: calc(100% - 20px - env(safe-area-inset-left) - env(safe-area-inset-right));
+        right: max(10px, env(safe-area-inset-right));
+        bottom: calc(var(--stage-bottom-bar-h, 0px) + 6px);
+        padding: 5px 9px;
+        gap: 9px;
+    }
+
+    .timing-drift-body {
+        align-items: center;
+        gap: 7px;
+    }
+
+    .timing-drift-dot {
+        margin-top: 0;
+    }
+
+    .timing-drift-detail {
+        display: none;
+    }
+
+    .timing-drift-title {
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .timing-drift-actions {
+        flex-shrink: 0;
+        gap: 5px;
+    }
+
+    .btn-timing-drift-sync,
+    .btn-timing-drift-dismiss {
+        min-height: 26px;
+        padding: 3px 8px;
+        font-size: 10.5px;
+    }
+}

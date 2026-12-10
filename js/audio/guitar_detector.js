@@ -1617,9 +1617,11 @@ export class GuitarPolyphonicDetector {
 
         // Stage 6: Multi-Frame Hysteresis, 5-Frame Sustain Bridge, Sympathetic-Ring Guard & 145 ms Strum Aggregation
         const winRmsJump = winRms - this.prevWinRms;
+        const isRmsAttack = winRmsJump > Math.max(0.0045, this.prevWinRms * 0.28);
+        const isNonFallingWinRms = winRms >= this.prevWinRms * 0.985;
         const isPluckAttack =
-            winRmsJump > Math.max(0.0045, this.prevWinRms * 0.28) ||
-            spectralFlux > Math.max(12.0, this.prevFlux * 1.50);
+            isRmsAttack ||
+            (isNonFallingWinRms && spectralFlux > Math.max(12.0, this.prevFlux * 1.50));
         const isStillRising = this.prevWinRms > 1e-6 && winRms > this.prevWinRms * 1.12;
 
         const frameKeySet = new Set(frameAccepted.map((n) => n.ki));

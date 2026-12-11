@@ -218,6 +218,8 @@ class LocalAppServerTest {
             "/js/audio/acoustic_guide_sampler.js" to "application/javascript",
             "/js/audio/latency_calibrator.js" to "application/javascript",
             "/js/audio/latency_modal.js" to "application/javascript",
+            "/js/audio/timing_drift_monitor.js" to "application/javascript",
+            "/js/engine/tempo_assist_monitor.js" to "application/javascript",
             "/js/curriculum/index.js" to "application/javascript",
             "/js/curriculum/chord_theory.js" to "application/javascript",
             "/js/curriculum/real_songs_l1_l2.js" to "application/javascript",

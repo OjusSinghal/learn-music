@@ -316,6 +316,13 @@ export class PianoApp {
         this.selectedLevelByInstrument = { piano: 1, ukulele: 1, guitar: 1, vocal: 1 };
         this.activeCurriculumPartId = null;
         this.collapsedLessonIds = new Set();
+        this._userToggledLessonIds = new Map();
+        this._studioSettingsOpen = false;
+        this._resumeAfterSettings = false;
+        this._isFretboardLabOpen = false;
+        this._fretboardLabActiveChord = null;
+        this._tempoAssistVisible = false;
+        this._activeTempoAssistAlert = null;
         this.songsFilter = "all"; // "all" | "completed" | "in_progress"
         this.songsSearchQuery = "";
 
@@ -407,6 +414,8 @@ export class PianoApp {
                 this.ukuleleSynth.init();
                 Promise.resolve(this.ukuleleSynth.resume()).catch(() => {});
                 this.ukuleleSynth.playNote(midi, 0.55, 0.85, info);
+                // In Interactive Fretboard Lab, audition via synth ONLY — never pollute song scoring!
+                if (this._isFretboardLabOpen) return;
                 this.game.handleUserInputNote(midi, true, info ? {
                     string: info.string,
                     fret: info.fret,
@@ -421,6 +430,8 @@ export class PianoApp {
                 this.guitarSynth.init();
                 Promise.resolve(this.guitarSynth.resume()).catch(() => {});
                 this.guitarSynth.playNote(midi, 0.72, 0.85, info);
+                // In Interactive Fretboard Lab, audition via synth ONLY — never pollute song scoring!
+                if (this._isFretboardLabOpen) return;
                 this.game.handleUserInputNote(midi, true, info ? {
                     string: info.string,
                     fret: info.fret,
@@ -463,6 +474,11 @@ export class PianoApp {
             onBackingStateChange: (backingState) => this.updateSpeakerSafePillUI(backingState),
             onTimingDrift: (alert) => this.showTimingDriftToast(alert),
             onTimingDriftClear: (reason) => this.hideTimingDriftToast({ reason, fromMonitor: true }),
+            onTempoAssistAlert: (payload) => this.showTempoAssistToast(payload),
+            onTempoAssistClear: (opts) => this.hideTempoAssistToast({
+                reason: typeof opts === "string" ? opts : (opts?.reason || "monitor_clear"),
+                fromMonitor: true
+            }),
             onSeek: (timeSec, opts) => {
                 if (typeof this.closeChordHelpPopover === "function") {
                     this.closeChordHelpPopover();
@@ -477,6 +493,13 @@ export class PianoApp {
                 }
             }
         });
+        if (this.game) {
+            this.game.onTempoAssistAlert = (payload) => this.showTempoAssistToast(payload);
+            this.game.onTempoAssistClear = (opts) => this.hideTempoAssistToast({
+                reason: typeof opts === "string" ? opts : (opts?.reason || "monitor_clear"),
+                fromMonitor: true
+            });
+        }
 
         // Setup Microphone Listener (Calibrated 61-Key Piano, G-C-E-A Ukulele & Hindustani Vocal Detectors)
         this.mic = new PianoMicrophone(this.pianoSynth.ctx, {
@@ -680,6 +703,23 @@ export class PianoApp {
             viewSongs: document.getElementById("viewSongs"),
             viewStudio: document.getElementById("viewStudio"),
             studioHeaderControls: document.getElementById("studioHeaderControls"),
+            studioVocalSaPill: document.getElementById("studioVocalSaPill"),
+            studioVocalSaPillText: document.getElementById("studioVocalSaPillText"),
+            btnOpenStudioSettings: document.getElementById("btnOpenStudioSettings"),
+            studioSettingsWarnDot: document.getElementById("studioSettingsWarnDot"),
+            studioSettingsSyncBadge: document.getElementById("studioSettingsSyncBadge"),
+            studioSettingsModal: document.getElementById("studioSettingsModal"),
+            studioSettingsPausedPill: document.getElementById("studioSettingsPausedPill"),
+            btnCloseStudioSettings: document.getElementById("btnCloseStudioSettings"),
+            btnStudioSettingsDone: document.getElementById("btnStudioSettingsDone"),
+            studioSettingsFooterHint: document.getElementById("studioSettingsFooterHint"),
+            settingsVocalStemRow: document.getElementById("settingsVocalStemRow"),
+            settingsVocalRouteText: document.getElementById("settingsVocalRouteText"),
+            btnSettingsVocalToggle: document.getElementById("btnSettingsVocalToggle"),
+            settingsVocalToggleBadge: document.getElementById("settingsVocalToggleBadge"),
+            btnOpenFretboardLab: document.getElementById("btnOpenFretboardLab"),
+            handSwitchGroup: document.getElementById("handSwitchGroup"),
+            shortcutHandItem: document.getElementById("shortcutHandItem"),
             vocalControlWrap: document.getElementById("vocalControlWrap"),
             btnVoiceMale: document.getElementById("btnVoiceMale"),
             btnVoiceFemale: document.getElementById("btnVoiceFemale"),
@@ -725,6 +765,23 @@ export class PianoApp {
             btnTimingDriftSync: document.getElementById("btnTimingDriftSync"),
             btnTimingDriftDismiss: document.getElementById("btnTimingDriftDismiss"),
 
+            // Calm Conservatory Slow-Down Tempo Suggestion Corner Popup (Flow Mode)
+            tempoAssistToast: document.getElementById("tempoAssistToast"),
+            tempoAssistTitle: document.getElementById("tempoAssistTitle"),
+            tempoAssistBpmBadge: document.getElementById("tempoAssistBpmBadge"),
+            tempoAssistDetail: document.getElementById("tempoAssistDetail"),
+            btnTempoAssistDecrease: document.getElementById("btnTempoAssistDecrease"),
+            btnTempoAssistKeep: document.getElementById("btnTempoAssistKeep"),
+            btnTempoAssistSuppress: document.getElementById("btnTempoAssistSuppress"),
+
+            // Dedicated Interactive Fretboard Lab Header Controls
+            fretboardLabHeader: document.getElementById("fretboardLabHeader"),
+            fretboardLabTitle: document.getElementById("fretboardLabTitle"),
+            fretboardLabTuningBadge: document.getElementById("fretboardLabTuningBadge"),
+            fretboardLabChordChips: document.getElementById("fretboardLabChordChips"),
+            btnFretboardLabStrum: document.getElementById("btnFretboardLabStrum"),
+            btnCloseFretboardLab: document.getElementById("btnCloseFretboardLab"),
+
             // Header Gamification Pill
             headerGamificationPill: document.getElementById("headerGamificationPill"),
             headerStreakCount: document.getElementById("headerStreakCount"),
@@ -756,6 +813,7 @@ export class PianoApp {
             btnHomeOpenTuner: document.getElementById("btnHomeOpenTuner"),
             homeTunerLabel: document.getElementById("homeTunerLabel"),
             homeTunerBadge: document.getElementById("homeTunerBadge"),
+            btnHomeOpenFretboard: document.getElementById("btnHomeOpenFretboard"),
             btnHomeOpenTrainer: document.getElementById("btnHomeOpenTrainer"),
             homeTrainerLabel: document.getElementById("homeTrainerLabel"),
             homeTrainerBadge: document.getElementById("homeTrainerBadge"),
@@ -933,6 +991,7 @@ export class PianoApp {
             chordHelpTip: document.getElementById("chordHelpTip"),
             btnAuditionChordStrum: document.getElementById("btnAuditionChordStrum"),
             chordHelpAuditionLabel: document.getElementById("chordHelpAuditionLabel"),
+            btnChordHelpExploreFretboard: document.getElementById("btnChordHelpExploreFretboard"),
             chordHelpFooterHint: document.getElementById("chordHelpFooterHint"),
 
             // Interactive Finger Color Guide Popover Elements
@@ -1127,10 +1186,12 @@ export class PianoApp {
         if (this.trainer && this.trainer.isOpen) {
             this.trainer.close();
         }
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
         this.hideTimingDriftToast({ reason: "modal_open" });
+        this.hideTempoAssistToast({ reason: "modal_open" });
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         this.closeModal();
@@ -1161,10 +1222,12 @@ export class PianoApp {
         if (this.trainer && this.trainer.isOpen) {
             this.trainer.close();
         }
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
         this.hideTimingDriftToast({ reason: "modal_open" });
+        this.hideTempoAssistToast({ reason: "modal_open" });
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         this.closeModal();
@@ -1192,10 +1255,12 @@ export class PianoApp {
         if (this.trainer && this.trainer.isOpen) {
             this.trainer.close();
         }
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
         this.hideTimingDriftToast({ reason: "sync_open" });
+        this.hideTempoAssistToast({ reason: "modal_open" });
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         this.closeModal();
@@ -1268,6 +1333,16 @@ export class PianoApp {
             this.dom.btnOpenAudioSync.title = hasWarn
                 ? `Audio Sync (${avMs} ms) — Bluetooth headset mic warning. Click to switch to Built-In Mic.`
                 : `Audio Sync: ${avMs} ms (${presetLabel}) · Click to calibrate or adjust Bluetooth latency`;
+        }
+        if (this.dom?.btnOpenStudioSettings) {
+            this.dom.btnOpenStudioSettings.classList?.toggle("has-warning", hasWarn);
+        }
+        if (this.dom?.studioSettingsWarnDot) {
+            this.dom.studioSettingsWarnDot.style.display = hasWarn ? "inline-block" : "none";
+        }
+        if (this.dom?.studioSettingsSyncBadge) {
+            this.dom.studioSettingsSyncBadge.style.display = (isActive && !hasWarn) ? "inline-flex" : "none";
+            this.dom.studioSettingsSyncBadge.textContent = `${avMs}ms`;
         }
     }
 
@@ -1414,42 +1489,18 @@ export class PianoApp {
     }
 
     handleNativeBack() {
-        if (this._fingerLegendOpen) {
-            this.closeFingerLegendPopover();
-            return true;
-        }
-        if (this._chordHelpState && this._chordHelpState.visible) {
-            this.closeChordHelpPopover();
-            return true;
-        }
-        if (this._timingDriftVisible) {
-            this.dismissTimingDriftToast();
-            return true;
-        }
-        if (this._chordUnlockState && this._chordUnlockState.open) {
-            this.closeChordUnlockModal();
-            return true;
-        }
-        if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
-            this.ukuleleTuner.close();
-            return true;
-        }
-        if (this.guitarTuner && this.guitarTuner.isOpen) {
-            this.guitarTuner.close();
-            return true;
-        }
-        if (this.audioSyncModal && this.audioSyncModal.isOpen) {
-            this.audioSyncModal.close();
-            return true;
-        }
-        if (this.trainer && this.trainer.isOpen) {
-            this.trainer.close();
-            return true;
-        }
-        if (this._sessionFeedbackModalOpen) {
-            this.closeSessionFeedbackModal();
-            return true;
-        }
+        if (this._fingerLegendOpen) { this.closeFingerLegendPopover(); return true; }
+        if (this._chordHelpState?.visible) { this.closeChordHelpPopover(); return true; }
+        if (this._timingDriftVisible) { this.dismissTimingDriftToast(); return true; }
+        if (this._tempoAssistVisible) { this.dismissTempoAssistToast(); return true; }
+        if (this._chordUnlockState?.open) { this.closeChordUnlockModal(); return true; }
+        if (this.ukuleleTuner?.isOpen) { this.ukuleleTuner.close(); return true; }
+        if (this.guitarTuner?.isOpen) { this.guitarTuner.close(); return true; }
+        if (this.audioSyncModal?.isOpen) { this.audioSyncModal.close(); return true; }
+        if (this.trainer?.isOpen) { this.trainer.close(); return true; }
+        if (this._sessionFeedbackModalOpen) { this.closeSessionFeedbackModal(); return true; }
+        if (this._studioSettingsOpen) { this.closeStudioSettingsModal({ resumeIfWasPlaying: false }); return true; }
+        if (this._isFretboardLabOpen) { this.closeFretboardLab(); return true; }
         if (this.dom.completionModal && this.dom.completionModal.style.display !== "none") {
             this.closeCompletionModal();
             return true;
@@ -1469,6 +1520,8 @@ export class PianoApp {
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         this.hideTimingDriftToast({ reason: "app_pause" });
+        this.hideTempoAssistToast({ reason: "app_pause" });
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
         this.closeChordUnlockModal();
         this.closeSessionFeedbackModal();
         if (this.ukuleleTuner && this.ukuleleTuner.isOpen) {
@@ -1726,6 +1779,10 @@ export class PianoApp {
                 ? "Equal Temperament (12-TET) — Click for Pure 5-Limit Just Intonation"
                 : "Pure 5-Limit Just Intonation (Natural Tanpura Harmonics) — Click for 12-TET";
         }
+        if (this.dom.studioVocalSaPillText) {
+            const saName = this._getVocalSaNoteName(this.vocalConfig.saMidi);
+            this.dom.studioVocalSaPillText.textContent = `Sa · ${saName} · ${is12Tet ? "12-TET" : "Just"}`;
+        }
     }
 
     /**
@@ -1935,21 +1992,21 @@ export class PianoApp {
         }
         if (this.dom.homeLearnDesc) {
             this.dom.homeLearnDesc.textContent = isVocal
-                ? "Step-by-step Hindustani Classical vocal syllabus from Swara Sthapana & Bilawal foundations to all 10 Thaats, Raga Alankars, Meend, Taans, and Bandishes with Tanpura & Tabla accompaniment."
+                ? "Swara, Raga Alankar, and Bandish progression with Tanpura & Tabla."
                 : (isGuitar
-                    ? "Step-by-step steel-string acoustic guitar progression from first-touch single notes and open chords to folk strumming, fingerstyle, and barre mastery — with dedicated Solo, Chord, and Combined real songs."
+                    ? "Guided acoustic guitar lessons from open notes and chords to full songs."
                     : (isUku
-                        ? "Step-by-step ukulele progression from first-touch melody and one-finger chords to island strumming, fingerpicking, and concert chord-melody — with dedicated Solo, Chord, and Combined real songs."
-                        : "Step-by-step 61-key piano progression from first-touch white-key melodies and triads to inversions, Alberti bass, and expressive two-hand pieces — with dedicated Solo, Chord, and Combined real songs."));
+                        ? "Guided ukulele lessons from melody and chords to island strumming."
+                        : "Guided real-song lessons from first notes to full two-hand performance."));
         }
         if (this.dom.homeSongsDesc) {
             this.dom.homeSongsDesc.textContent = isVocal
-                ? "Sing 8 authentic Raga Bandishes, Sargam Geets, and Taranas — plus automatic movable-Sa Sargam arrangements of every library or imported song with live Tanpura & Tabla backing."
+                ? "Sing authentic Raga Bandishes and Sargam play-alongs with live backing."
                 : (isGuitar
-                    ? "Every built-in, saved, and imported song automatically arranged for 6-string steel-string acoustic guitar tab & chords with stereo headphone accompaniment — toggle guide guitar notes anytime."
+                    ? "Play 6-string guitar tabs and chords with stereo headphone backing."
                     : (isUku
-                        ? "Every built-in, saved, and imported song automatically arranged for 4-string ukulele tab & chords with stereo headphone accompaniment — toggle guide ukulele notes anytime."
-                        : "Full 61-key repertoire and imported arrangements backed by warm stereo headphone accompaniment — toggle Play-Along piano notes ON or OFF while the song band plays on."));
+                        ? "Play 4-string ukulele tabs and chords with stereo headphone backing."
+                        : "Play full repertoire and imported scores with stereo headphone backing."));
         }
         if (this.dom.homeTrainerLabel) {
             this.dom.homeTrainerLabel.textContent = isVocal
@@ -1983,12 +2040,12 @@ export class PianoApp {
         }
         if (this.dom.learnSubtitle) {
             this.dom.learnSubtitle.textContent = isVocal
-                ? "Every lesson develops pure Swara intonation, Alankar & Raga Pakad fluency, and complete Bandish performance with Tanpura & Tabla headphone accompaniment."
+                ? "Swara intonation, Alankars, and complete Bandishes with Tanpura & Tabla."
                 : (isGuitar
-                    ? "Master acoustic guitar through dedicated Solo, Chord, and Combined real-song lessons broken into progressive musical sections with interactive chord guides and stereo headphone backing."
+                    ? "Progressive Solo, Chord, and Combined guitar songs with headphone backing."
                     : (isUku
-                        ? "Master ukulele through dedicated Solo, Chord, and Combined real-song lessons broken into progressive musical sections with interactive chord guides and stereo headphone backing."
-                        : "Master 61-key piano through dedicated Solo, Chord, and Combined real-song lessons broken into progressive musical sections with interactive chord guides and stereo headphone backing."));
+                        ? "Progressive Solo, Chord, and Combined ukulele songs with headphone backing."
+                        : "Progressive real-song Solo, Chord, and Combined lessons with stereo backing."));
         }
 
         // Songs View Copy
@@ -2003,23 +2060,34 @@ export class PianoApp {
         }
         if (this.dom.songsSubtitle) {
             this.dom.songsSubtitle.textContent = isVocal
-                ? `Sing authentic Raga compositions or auto-arranged Sargam melodies transposed to your active Tonic Sa (${saName} · ${tuningShort}) with live Tanpura & Tabla.`
-                : (isGuitar
-                    ? "Play any built-in or imported song arranged automatically for 6-string steel-string guitar tab & chords with stereo headphone backing music."
-                    : (isUku
-                        ? "Play any built-in or imported song arranged automatically for 4-string ukulele tab & chords with stereo headphone backing music."
-                        : "Play full 61-key arrangements with stereo backing music in your headphones. Toggle guide piano notes anytime in Studio."));
+                ? `Authentic Ragas and Sargam melodies in Sa ${saName} (${tuningShort}).`
+                : "Full arrangements with stereo headphone backing.";
         }
 
-        // Studio Toolbar & Dock Labels
+        // Studio Toolbar & Settings Labels
         if (this.dom.vocalControlWrap) {
             this.dom.vocalControlWrap.style.display = isVocal ? "inline-flex" : "none";
+        }
+        if (this.dom.studioVocalSaPill) {
+            this.dom.studioVocalSaPill.style.display = isVocal ? "inline-flex" : "none";
+        }
+        if (this.dom.studioVocalSaPillText) {
+            this.dom.studioVocalSaPillText.textContent = `Sa · ${saName} · ${tuningShort}`;
         }
         if (this.dom.btnHomeOpenTuner) {
             this.dom.btnHomeOpenTuner.style.display = isFretted ? "inline-flex" : "none";
             this.dom.btnHomeOpenTuner.title = isGuitar
                 ? "Open Interactive Acoustic Guitar Tuner (Standard, Drop D, Eb, DADGAD, Open G, Open D & Chromatic)"
                 : "Open Interactive Ukulele Tuner (G·C·E·A, Low-G, D-Tuning, Baritone & Chromatic)";
+        }
+        if (this.dom.btnHomeOpenFretboard) {
+            this.dom.btnHomeOpenFretboard.style.display = isFretted ? "inline-flex" : "none";
+            this.dom.btnHomeOpenFretboard.title = isGuitar
+                ? "Open full-width Interactive Guitar Fretboard & Chord Explorer"
+                : "Open full-width Interactive Ukulele Fretboard & Chord Explorer";
+        }
+        if (this.dom.btnOpenFretboardLab) {
+            this.dom.btnOpenFretboardLab.style.display = isFretted ? "inline-flex" : "none";
         }
         if (this.dom.btnLearnOpenTuner) {
             this.dom.btnLearnOpenTuner.style.display = isFretted ? "inline-flex" : "none";
@@ -2152,6 +2220,9 @@ export class PianoApp {
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
+        this.closeFretboardLab();
+        this.hideTempoAssistToast({ reason: "instrument_switch" });
         if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
             this.game.pause();
             this.updatePlayLoadingUI(false);
@@ -2255,6 +2326,9 @@ export class PianoApp {
                 keyboard: this.keyboard,
                 synth: this.synth
             });
+            if (typeof this.game.setLiveKeyboardHighlightsEnabled === "function") {
+                this.game.setLiveKeyboardHighlightsEnabled(next === "piano" || next === "vocal");
+            }
             if (next === "vocal" && typeof this.game.setVocalConfig === "function") {
                 this.game.setVocalConfig({
                     voiceType: this.vocalConfig.voiceType,
@@ -2294,6 +2368,7 @@ export class PianoApp {
         this.populateSongSelector();
         this._syncVocalControlsUI();
         this.updateInstrumentCopyUI();
+        this.updateHandToggleUI(this.game?.getActiveHands?.());
 
         // Reload active Studio content seamlessly when switching instruments
         if (!initial) {
@@ -2405,7 +2480,10 @@ export class PianoApp {
         if (this.currentView === "studio" && target !== "studio") {
             this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
+            this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
+            this.closeFretboardLab();
             this.hideTimingDriftToast({ reason: "view_switch" });
+            this.hideTempoAssistToast({ reason: "view_switch" });
             if (this.game && this.game.isPlaying) {
                 this.game.pause();
                 if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
@@ -2550,6 +2628,9 @@ export class PianoApp {
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
+        this.closeFretboardLab();
+        this.hideTempoAssistToast({ reason: "song_change" });
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         if (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading) {
@@ -2583,6 +2664,9 @@ export class PianoApp {
 
         this.game.setTempoMultiplier(defaultMult);
         this.game.loadSong(partSong, { activeHands: targetHands });
+        if (this.game && typeof this.game.setCurrentSongAssistKey === "function") {
+            this.game.setCurrentSongAssistKey(this.activeCurriculumPartId || partSong?.id || partSong?.title || "default");
+        }
         if (this.game && typeof this.game.setOutputRouteType === "function") {
             this.game.setOutputRouteType(this._activeOutputRouteType || "speaker");
         }
@@ -2634,6 +2718,9 @@ export class PianoApp {
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
+        this.closeFretboardLab();
+        this.hideTempoAssistToast({ reason: "song_change" });
         this.closeSessionFeedbackModal();
         this.closeCompletionModal();
         if (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading) {
@@ -2672,6 +2759,16 @@ export class PianoApp {
         }
         if (this.dom.btnOpenGuitarTuner) {
             this.dom.btnOpenGuitarTuner.style.display = this.activeInstrument === "guitar" ? "inline-flex" : "none";
+        }
+        if (this.dom.btnStudioFreeMode) {
+            this.dom.btnStudioFreeMode.style.display = inCurriculumMode ? "inline-flex" : "none";
+        }
+        if (this.dom.btnOpenFretboardLab) {
+            const isFretted = this.activeInstrument === "ukulele" || this.activeInstrument === "guitar";
+            this.dom.btnOpenFretboardLab.style.display = isFretted ? "inline-flex" : "none";
+        }
+        if (this.dom.studioVocalSaPill) {
+            this.dom.studioVocalSaPill.style.display = this.activeInstrument === "vocal" ? "inline-flex" : "none";
         }
 
         if (!inCurriculumMode) {
@@ -2889,12 +2986,18 @@ export class PianoApp {
         }
 
         if (this.dom.homeAchievementsRow) {
-            this.dom.homeAchievementsRow.innerHTML = achievements.map((ach) => `
-                <span class="achievement-chip${ach.unlocked ? " unlocked" : ""}" title="${escapeHtml(ach.title)} — ${escapeHtml(ach.description)}">
+            const totalAch = Array.isArray(achievements) ? achievements.length : 0;
+            const unlockedList = Array.isArray(achievements) ? achievements.filter((a) => a && a.unlocked) : [];
+            const chips = unlockedList.slice(0, 4).map((ach) => `
+                <span class="achievement-chip unlocked" title="${escapeHtml(ach.title)} — ${escapeHtml(ach.description)}">
                     <span class="achievement-dot" aria-hidden="true"></span>
                     <span>${escapeHtml(ach.title)}</span>
                 </span>
             `).join("");
+            const summaryChip = totalAch > 0
+                ? `<span class="achievement-summary-chip" title="${unlockedList.length} of ${totalAch} conservatory milestones unlocked">Milestones (${unlockedList.length}/${totalAch})</span>`
+                : "";
+            this.dom.homeAchievementsRow.innerHTML = `${chips}${summaryChip}`;
         }
     }
 
@@ -3259,17 +3362,20 @@ export class PianoApp {
             this.dom.selectedLevelProgressFill.style.width = `${lvProg.progressPercent}%`;
         }
 
-        // 3. Render Active Lessons & Multi-Part Rows (supports 3, 4, or N musical-form parts)
+        // 3. Render Active Lessons & Multi-Part Rows (expand ONLY active in-progress lesson by default)
         const lessons = Array.isArray(activeLevelObj.lessons) ? activeLevelObj.lessons : [];
-        const activeSaName = this._getVocalSaNoteName(this.vocalConfig?.saMidi);
+        const firstIncompleteLesson = lessons.find((l) => !activeProgress.getLessonProgress(l.id).completed);
+        const defaultExpandedLessonId = (firstIncompleteLesson || lessons[0])?.id || null;
         this.dom.lessonsListContainer.innerHTML = lessons.map((lesson, idx) => {
             const lProg = activeProgress.getLessonProgress(lesson.id);
-            const isCollapsed = this.collapsedLessonIds.has(lesson.id);
+            const defaultCollapsed = lesson.id !== defaultExpandedLessonId;
+            const isCollapsed = this._userToggledLessonIds && this._userToggledLessonIds.has(lesson.id)
+                ? Boolean(this._userToggledLessonIds.get(lesson.id))
+                : (this.collapsedLessonIds.has(lesson.id) || defaultCollapsed);
             const lessonOrder = lesson.order || idx + 1;
             const orderStr = String(lessonOrder).padStart(2, "0");
 
             const typeBadge = this._formatLessonTypeBadge(lesson, isVocal);
-            const spiralBadgeHtml = !isVocal ? this._formatSpiralSeriesBadge(lesson.spiralSeries, activeLevelObj.level) : "";
             const newChordSym = (!isVocal && typeof lesson.newChordUnlocked === "string")
                 ? lesson.newChordUnlocked.trim()
                 : "";
@@ -3278,7 +3384,7 @@ export class PianoApp {
                 : "";
 
             const statusText = lProg.completed
-                ? `✓ Lesson Complete · ★ ${lProg.stars}/${lProg.maxStars}`
+                ? `✓ Complete · ★ ${lProg.stars}/${lProg.maxStars}`
                 : `${lProg.completedParts}/${lProg.totalParts} Parts · ★ ${lProg.stars}/${lProg.maxStars}`;
 
             const partsHtml = (lesson.parts || []).map((part) => {
@@ -3287,52 +3393,9 @@ export class PianoApp {
                 const pTypeLabel = secBadge.label;
                 const pTypeClass = secBadge.cls;
 
-                const hands = part.targetHands || { left: true, right: true };
-                const baseBpm = Math.round(part.song?.bpm || 90);
-                const rawMult = Number(part.defaultTempoMultiplier ?? part.song?.defaultTempoMultiplier ?? 1.0);
-                const effBpm = (Number.isFinite(rawMult) && rawMult > 0 && rawMult < 0.99)
-                    ? Math.round(baseBpm * rawMult)
-                    : baseBpm;
-                const bpmText = effBpm !== baseBpm
-                    ? `${effBpm} BPM (${Math.round(rawMult * 100)}%)`
-                    : `${baseBpm} BPM`;
-
-                let metaMicroText;
-                if (isVocal) {
-                    const partTaal = part.song?.taal || lesson.taal || "Teentaal";
-                    const partDrone = part.song?.tanpuraTuning || "Pa";
-                    metaMicroText = `Sa ${activeSaName} · ${partTaal} · ${partDrone}-Drone · ${baseBpm} BPM`;
-                } else {
-                    const handTag = isFretted
-                        ? (hands.left && hands.right ? "Chords+Melody" : (hands.left ? "Chords" : "Melody"))
-                        : (hands.left && hands.right ? "LH+RH" : (hands.left ? "LH" : "RH"));
-                    const keySig = part.song?.keySignature || "C";
-                    metaMicroText = `${handTag} · Key ${keySig} · ${bpmText}`;
-                }
-
                 const accDisplay = pProg.bestAccuracy > 0
                     ? `${Math.round(pProg.bestAccuracy)}%`
                     : (pProg.completed ? "Done" : "—");
-                const latestPartFb = this.feedbackManager?.getLatestForPart(part.id);
-                const partRatingHtml = (latestPartFb && latestPartFb.rating)
-                    ? `<span class="part-rating-badge" title="Your saved session rating: ${latestPartFb.rating}/5">★ ${latestPartFb.rating}/5</span>`
-                    : "";
-
-                let patternChipHtml = "";
-                if (isFretted) {
-                    const sp = (part.strumPattern && typeof part.strumPattern === "object")
-                        ? part.strumPattern
-                        : ((part.song?.strumPattern && typeof part.song.strumPattern === "object") ? part.song.strumPattern : null);
-                    if (sp && (sp.name || sp.notation)) {
-                        const spLabel = sp.name && sp.notation
-                            ? `${sp.name} · ${sp.notation}`
-                            : (sp.name || sp.notation);
-                        patternChipHtml = `<span class="meta-micro-pill meta-strum-pill" title="${escapeHtml(sp.description || spLabel)}">${escapeHtml(spLabel)}</span>`;
-                    } else if (part.playStyle === "arpeggio" || part.song?.playStyle === "arpeggio") {
-                        patternChipHtml = `<span class="meta-micro-pill meta-arpeggio-pill" title="Individual plucked strings (Arpeggio)">Arpeggio</span>`;
-                    }
-                }
-
                 const displayPartTitle = part.title || part.shortLabel || `Part ${part.partNumber}`;
 
                 return `
@@ -3346,91 +3409,38 @@ export class PianoApp {
                                 title="${pProg.completed ? "Completed (Click to unmark)" : "Mark part as completed"}">✓</button>
                             <div class="part-text-group">
                                 <div class="part-title-row">
-                                    <span class="part-index-label">Part ${part.partNumber}</span>
                                     <span class="part-title-text">${escapeHtml(displayPartTitle)}</span>
                                     <span class="part-type-pill ${pTypeClass}">${escapeHtml(pTypeLabel)}</span>
-                                    <span class="meta-micro-pill">${escapeHtml(metaMicroText)}</span>
-                                    ${patternChipHtml}
                                 </div>
-                                ${part.subtitle ? `<span class="part-sub-text">${escapeHtml(part.subtitle)}</span>` : ""}
                             </div>
                         </div>
                         <div class="part-row-right">
-                            ${partRatingHtml}
                             ${renderStarsInlineHtml(pProg.stars)}
                             <span class="accuracy-tag${pProg.bestAccuracy >= 90 ? " high" : ""}">${accDisplay}</span>
                             <button
                                 type="button"
                                 class="btn-practice-part"
-                                data-practice-part="${escapeHtml(part.id)}">${pProg.completed ? "Replay" : "Practice"}</button>
+                                data-practice-part="${escapeHtml(part.id)}">${pProg.completed ? "Replay" : "Play"}</button>
                         </div>
                     </div>
                 `;
             }).join("");
 
-            const lessonPartIds = (lesson.parts || []).map((p) => p.id);
-            const latestLessonFb = this.feedbackManager?.getLatestForLesson(lesson.id, lessonPartIds);
-            const lessonRatingHtml = (latestLessonFb && latestLessonFb.rating)
-                ? `<span class="lesson-rating-pill" title="Your saved rating (${latestLessonFb.rating}/5)${latestLessonFb.comment ? `: ${escapeHtml(latestLessonFb.comment.slice(0, 80))}` : ""}">★ ${latestLessonFb.rating}/5</span>`
-                : "";
-
-            let realSongBadgesHtml = "";
-            if (!isVocal && lesson.isRealSong) {
-                const sampleSong = lesson.parts?.[0]?.song || {};
-                const isInst = Boolean(
-                    lesson.isInstrumental
-                    || (!sampleSong.backingConfig?.vocalStemUrl
-                        && (!Array.isArray(sampleSong.lyrics) || sampleSong.lyrics.length === 0))
-                );
-                const typeBadgeClass = isInst ? "badge-instrumental" : "badge-lyrical";
-                const langLabel = isInst
-                    ? "Instrumental"
-                    : (lesson.languageCode && lesson.languageCode !== "EN"
-                        ? `Lyrical · ${lesson.language || lesson.languageCode} + EN Sub`
-                        : `Lyrical · ${lesson.language || "English"}`);
-                const bpmVal = Math.round(sampleSong.bpm || 80);
-                const keySig = sampleSong.keySignature || "C";
-                const ts = Array.isArray(sampleSong.timeSignature) && sampleSong.timeSignature.length === 2
-                    ? `${sampleSong.timeSignature[0]}/${sampleSong.timeSignature[1]}`
-                    : `${sampleSong.beatsPerMeasure || 4}/4`;
-                const chordSummaryText = lesson.chordSummary
-                    || (Array.isArray(lesson.cumulativeChords) && lesson.cumulativeChords.length > 0 && typeBadge.cls !== "type-solo"
-                        ? `Chords: ${lesson.cumulativeChords.join(", ")}`
-                        : "");
-                const chordPill = chordSummaryText
-                    ? `<span class="demo-badge badge-chords">${escapeHtml(chordSummaryText)}</span>`
-                    : "";
-                const bleedPill = lesson.bleedBadge
-                    ? `<span class="demo-badge badge-bleed">${escapeHtml(lesson.bleedBadge)}</span>`
-                    : "";
-                realSongBadgesHtml = `
-                    <div class="lesson-realsong-badges">
-                        <span class="demo-badge ${typeBadgeClass}">${escapeHtml(langLabel)}</span>
-                        ${chordPill}
-                        <span class="demo-badge">Key ${escapeHtml(keySig)} · ${bpmVal} BPM · ${escapeHtml(ts)}</span>
-                        ${bleedPill}
-                    </div>
-                `;
-            }
-
             return `
                 <article class="lesson-card${lProg.completed ? " lesson-complete" : ""}${isCollapsed ? " collapsed" : ""}" data-lesson-card="${escapeHtml(lesson.id)}">
-                    <div class="lesson-card-header" data-toggle-lesson-collapse="${escapeHtml(lesson.id)}">
+                    <div class="lesson-card-header" data-toggle-lesson-collapse="${escapeHtml(lesson.id)}" data-is-collapsed="${isCollapsed ? "1" : "0"}">
                         <div class="lesson-header-left">
                             <span class="lesson-order-badge">${lProg.completed ? "✓" : orderStr}</span>
                             <div class="lesson-title-wrap">
                                 <div class="lesson-title-line">
                                     <h3 class="lesson-title">${escapeHtml(lesson.title)}</h3>
                                     <span class="part-type-pill ${typeBadge.cls}">${escapeHtml(typeBadge.label)}</span>
-                                    ${spiralBadgeHtml}
                                     ${newChordPillHtml}
                                 </div>
-                                <p class="lesson-desc">${escapeHtml(lesson.description || "")}</p>
-                                ${realSongBadgesHtml}
+                                ${lesson.description ? `<p class="lesson-desc">${escapeHtml(lesson.description)}</p>` : ""}
                             </div>
                         </div>
                         <div class="lesson-header-right">
-                            ${lessonRatingHtml}
                             <span class="lesson-status-pill${lProg.completed ? " complete" : ""}">${statusText}</span>
                             <span class="lesson-chevron" aria-hidden="true">▾</span>
                         </div>
@@ -3511,44 +3521,15 @@ export class PianoApp {
             const bpm = Math.round(song.bpm || 100);
             const noteCount = Array.isArray(song.notes) ? song.notes.length : 0;
 
-            let badgesHtml;
-            if (isVocal) {
-                if (song.instrument === "vocal") {
-                    badgesHtml = `
-                        ${song.raga ? `<span class="song-meta-chip chip-raga">Raga ${escapeHtml(song.raga)}</span>` : ""}
-                        ${song.thaat ? `<span class="song-meta-chip">${escapeHtml(song.thaat)} Thaat</span>` : ""}
-                        ${song.taal ? `<span class="song-meta-chip chip-taal">${escapeHtml(song.taal)}</span>` : ""}
-                        <span class="song-meta-chip">Sa ${escapeHtml(activeSaName)}</span>
-                        <span class="song-meta-chip">${bpm} BPM</span>
-                        <span class="song-meta-chip chip-backing">Tanpura + Tabla</span>
-                    `;
-                } else {
-                    badgesHtml = `
-                        <span class="song-meta-chip chip-arranged">Sargam Arranged</span>
-                        <span class="song-meta-chip">Sa ${escapeHtml(activeSaName)}</span>
-                        <span class="song-meta-chip">${ts}</span>
-                        <span class="song-meta-chip">${bpm} BPM</span>
-                        <span class="song-meta-chip">${noteCount} notes</span>
-                        <span class="song-meta-chip chip-backing">Tanpura + Tabla</span>
-                    `;
-                }
-            } else {
-                const texture = isGuitar
-                    ? "6-String Tab + Chords"
-                    : (isUku ? "4-String Tab + Chords" : this._describeSongTexture(song));
-                badgesHtml = `
-                    <span class="song-meta-chip">Key ${escapeHtml(keySig)}</span>
-                    <span class="song-meta-chip">${ts}</span>
-                    <span class="song-meta-chip">${bpm} BPM</span>
-                    <span class="song-meta-chip">${noteCount} notes</span>
-                    <span class="song-meta-chip">${texture}</span>
-                    <span class="song-meta-chip chip-backing">Headphone Band</span>
-                `;
-            }
+            const metaLine = isVocal
+                ? (song.instrument === "vocal"
+                    ? [song.raga ? `Raga ${song.raga}` : null, song.taal || null, `Sa ${activeSaName}`, `${bpm} BPM`].filter(Boolean).join(" · ")
+                    : `Sargam · Sa ${activeSaName} · ${bpm} BPM · ${ts}`)
+                : `Key ${keySig} · ${bpm} BPM · ${ts}`;
 
             const bestText = prog.bestAccuracy > 0
-                ? `Best Accuracy: <strong>${Math.round(prog.bestAccuracy)}%</strong>`
-                : (prog.completed ? `Status: <strong>Completed</strong>` : "Ready for play-along");
+                ? `Best: <strong>${Math.round(prog.bestAccuracy)}%</strong>`
+                : (prog.completed ? `<strong>Completed</strong>` : "Ready");
 
             return `
                 <article class="song-card${prog.completed ? " song-completed" : ""}" data-song-card="${escapeHtml(song.id)}">
@@ -3568,9 +3549,7 @@ export class PianoApp {
                         ${renderStarsInlineHtml(prog.stars)}
                     </div>
 
-                    <div class="song-card-badges">
-                        ${badgesHtml}
-                    </div>
+                    <div class="song-card-meta-line">${escapeHtml(metaLine)}</div>
 
                     <div class="song-card-footer">
                         <span class="song-best-label">${bestText}</span>
@@ -3703,7 +3682,9 @@ export class PianoApp {
         if (!summary) return;
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
         this.hideTimingDriftToast({ reason: "song_complete" });
+        this.hideTempoAssistToast({ reason: "song_complete" });
         if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
 
         // Persist last completed session's mic WAV + synchronized telemetry asynchronously
@@ -4069,9 +4050,11 @@ export class PianoApp {
         if (this.guitarTuner && this.guitarTuner.isOpen) this.guitarTuner.close();
         if (this.audioSyncModal && this.audioSyncModal.isOpen) this.audioSyncModal.close();
         if (this.trainer && this.trainer.isOpen) this.trainer.close();
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
         this.closeFingerLegendPopover();
+        this.hideTempoAssistToast({ reason: "modal_open" });
         this.closeModal();
 
         const ctx = this._buildFeedbackContext(null, null, false);
@@ -4290,6 +4273,7 @@ export class PianoApp {
             }
         });
         this.dom.btnStudioFreeMode?.addEventListener("click", () => {
+            this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
             if (this.game.isPlaying) {
                 this.game.pause();
                 if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
@@ -4302,6 +4286,55 @@ export class PianoApp {
             this.updateStudioCurriculumBar();
             this.renderer.resize();
             this.game.renderCurrentFrame();
+        });
+
+        // Pause-on-Open Studio Settings & Tools Overlay Triggers
+        this.dom.btnOpenStudioSettings?.addEventListener("click", () => this.openStudioSettingsModal());
+        this.dom.studioVocalSaPill?.addEventListener("click", () => this.openStudioSettingsModal());
+        this.dom.btnCloseStudioSettings?.addEventListener("click", () => {
+            this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
+        });
+        this.dom.btnStudioSettingsDone?.addEventListener("click", () => {
+            this.closeStudioSettingsModal({ resumeIfWasPlaying: true });
+        });
+        this.dom.studioSettingsModal?.addEventListener("click", (e) => {
+            if (e.target === this.dom.studioSettingsModal) {
+                this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
+            }
+        });
+        this.dom.btnSettingsVocalToggle?.addEventListener("click", () => {
+            this.toggleDemoVocalStem();
+        });
+
+        // Dedicated Interactive Fretboard Lab Triggers (Guitar & Ukulele)
+        this.dom.btnOpenFretboardLab?.addEventListener("click", () => {
+            this.openFretboardLab(null);
+        });
+        this.dom.btnHomeOpenFretboard?.addEventListener("click", () => {
+            this.openFretboardLab(null);
+        });
+        this.dom.btnCloseFretboardLab?.addEventListener("click", () => {
+            this.closeFretboardLab();
+        });
+        this.dom.btnFretboardLabStrum?.addEventListener("click", () => {
+            this._auditionFretboardLabChord();
+        });
+        this.dom.fretboardLabChordChips?.addEventListener("click", (e) => {
+            const chip = e.target?.closest ? e.target.closest("[data-lab-chord]") : null;
+            if (!chip) return;
+            const sym = chip.dataset.labChord || "";
+            this._selectFretboardLabChord(sym || null);
+        });
+
+        // Calm Conservatory Slow-Down Tempo Assist Toast Actions
+        this.dom.btnTempoAssistDecrease?.addEventListener("click", () => {
+            this.applyTempoAssistSlowDown();
+        });
+        this.dom.btnTempoAssistKeep?.addEventListener("click", () => {
+            this.keepTempoAssist();
+        });
+        this.dom.btnTempoAssistSuppress?.addEventListener("click", () => {
+            this.suppressTempoAssistForCurrentSong();
         });
 
         // Home View Hero & Quick-Utility Actions
@@ -4461,10 +4494,15 @@ export class PianoApp {
             const collapseHeader = e.target.closest("[data-toggle-lesson-collapse]");
             if (collapseHeader) {
                 const lessonId = collapseHeader.dataset.toggleLessonCollapse;
-                if (this.collapsedLessonIds.has(lessonId)) {
-                    this.collapsedLessonIds.delete(lessonId);
-                } else {
+                const currentlyCollapsed = collapseHeader.dataset.isCollapsed === "1";
+                const nextCollapsed = !currentlyCollapsed;
+                if (this._userToggledLessonIds) {
+                    this._userToggledLessonIds.set(lessonId, nextCollapsed);
+                }
+                if (nextCollapsed) {
                     this.collapsedLessonIds.add(lessonId);
+                } else {
+                    this.collapsedLessonIds.delete(lessonId);
                 }
                 this.renderLearnView();
             }
@@ -4562,8 +4600,12 @@ export class PianoApp {
         }
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
+        this.hideTempoAssistToast({ reason: "song_change" });
         this.game.setTempoMultiplier(1.0);
         this.game.loadSong(playableSong, options);
+        if (this.game && typeof this.game.setCurrentSongAssistKey === "function") {
+            this.game.setCurrentSongAssistKey(this.activeCurriculumPartId || playableSong?.id || playableSong?.title || "default");
+        }
         this._prepareSessionRecorder();
         this.updateHandToggleUI(this.game.getActiveHands());
         this.updateStudioStrumPatternIndicator();
@@ -4737,6 +4779,7 @@ export class PianoApp {
         if (this.isVocalMode() || !lyricState || !lyricState.hasLyrics) {
             if (this._lastLyricKey !== "HIDDEN") {
                 bar.style.display = "none";
+                bar.parentElement?.classList?.remove("has-lyrics");
                 bar.classList?.remove("is-singing", "is-karaoke-sweep", "is-preview", "is-line-complete", "is-outro");
                 if (this.dom.studioLyricsCurrent) {
                     this.dom.studioLyricsCurrent.textContent = "";
@@ -4752,6 +4795,7 @@ export class PianoApp {
                 }
                 this._lastLyricKey = "HIDDEN";
                 this._lastLyricProgressStr = null;
+                this._syncStageBottomBarOffset();
                 if (wasVisible && typeof this._handleStudioResize === "function") {
                     this._handleStudioResize();
                 }
@@ -4791,6 +4835,7 @@ export class PianoApp {
             this._lastLyricKey = key;
 
             bar.style.display = "flex";
+            bar.parentElement?.classList?.add("has-lyrics");
             bar.classList?.add("is-karaoke-sweep");
             bar.classList?.toggle("is-singing", isSinging);
             bar.classList?.toggle("is-line-complete", isComplete);
@@ -4819,7 +4864,7 @@ export class PianoApp {
 
         if (!wasVisible && typeof this._handleStudioResize === "function") {
             this._handleStudioResize();
-        } else if (this._timingDriftVisible && keyChanged) {
+        } else if (keyChanged) {
             this._syncStageBottomBarOffset();
         }
     }
@@ -4828,12 +4873,18 @@ export class PianoApp {
         const pill = this.dom?.studioSpeakerSafePill;
         if (!pill) return;
         const wasVisible = pill.style.display !== "none";
+        const bottomBar = pill.parentElement || null;
 
         const song = this.game?.song;
         const hasVocalStem = Boolean(song?.backingConfig?.vocalStemUrl);
         if (this.isVocalMode() || !hasVocalStem) {
             pill.style.display = "none";
             pill.classList?.remove("is-speaker-safe", "is-vocal-muted");
+            bottomBar?.classList?.remove("has-speaker-pill");
+            if (this.dom?.settingsVocalStemRow) {
+                this.dom.settingsVocalStemRow.style.display = "none";
+            }
+            this._syncStageBottomBarOffset();
             if (wasVisible && typeof this._handleStudioResize === "function") {
                 this._handleStudioResize();
             }
@@ -4855,44 +4906,67 @@ export class PianoApp {
             : (routeType === "speaker" && micListening && !state?.vocalUserOverride);
         const vocalAudible = vocalEnabled && !speakerSafeActive;
 
+        let routeDetailText;
+        if (speakerSafeActive) {
+            routeDetailText = "Speaker-Safe · Vocals auto-muted for mic (use headphones)";
+        } else if (routeType === "bluetooth") {
+            routeDetailText = vocalAudible
+                ? "Bluetooth Headphones · Studio Vocals"
+                : "Bluetooth Headphones · Band Only";
+        } else if (routeType === "headphones") {
+            routeDetailText = vocalAudible
+                ? "Wired Headphones · Studio Vocals"
+                : "Wired Headphones · Band Only";
+        } else {
+            routeDetailText = vocalAudible
+                ? "Studio Backing + Vocals · Headphones recommended"
+                : "Studio Band Only · Vocals muted";
+        }
+
         pill.style.display = "inline-flex";
         pill.classList?.toggle("is-speaker-safe", speakerSafeActive);
         pill.classList?.toggle("is-vocal-muted", !vocalAudible);
+        pill.title = routeDetailText;
+        bottomBar?.classList?.add("has-speaker-pill");
 
         if (this.dom.studioSpeakerSafeText) {
-            if (speakerSafeActive) {
-                this.dom.studioSpeakerSafeText.textContent = "Speaker-Safe · Vocals auto-muted for mic (use headphones)";
-            } else if (routeType === "bluetooth") {
-                this.dom.studioSpeakerSafeText.textContent = vocalAudible
-                    ? "Bluetooth Headphones · Studio Vocals"
-                    : "Bluetooth Headphones · Band Only";
-            } else if (routeType === "headphones") {
-                this.dom.studioSpeakerSafeText.textContent = vocalAudible
-                    ? "Wired Headphones · Studio Vocals"
-                    : "Wired Headphones · Band Only";
-            } else {
-                this.dom.studioSpeakerSafeText.textContent = vocalAudible
-                    ? "Studio Backing + Vocals · Headphones recommended"
-                    : "Studio Band Only · Vocals muted";
-            }
+            this.dom.studioSpeakerSafeText.textContent = speakerSafeActive ? "Speaker-Safe" : "";
         }
+
+        const toggleTitle = speakerSafeActive
+            ? "Vocals auto-muted in Speaker Mic mode — click to force vocals ON"
+            : (vocalAudible
+                ? "Mute singing vocal stem (keep band & synced lyrics running)"
+                : "Unmute singing vocal stem");
 
         if (this.dom.btnStudioVocalToggle) {
             this.dom.btnStudioVocalToggle.classList?.toggle("active", vocalAudible);
             this.dom.btnStudioVocalToggle.setAttribute("aria-pressed", vocalAudible ? "true" : "false");
-            this.dom.btnStudioVocalToggle.title = speakerSafeActive
-                ? "Vocals auto-muted in Speaker Mic mode — click to force vocals ON"
-                : (vocalAudible
-                    ? "Mute singing vocal stem (keep band & synced lyrics running)"
-                    : "Unmute singing vocal stem");
+            this.dom.btnStudioVocalToggle.title = toggleTitle;
         }
         if (this.dom.studioVocalToggleBadge) {
             this.dom.studioVocalToggleBadge.textContent = vocalAudible ? "ON" : "OFF";
         }
+
+        // Mirror vocal stem route status & toggle inside Studio Settings -> Audio & Mix
+        if (this.dom?.settingsVocalStemRow) {
+            this.dom.settingsVocalStemRow.style.display = "flex";
+        }
+        if (this.dom?.settingsVocalRouteText) {
+            this.dom.settingsVocalRouteText.textContent = routeDetailText;
+        }
+        if (this.dom?.btnSettingsVocalToggle) {
+            this.dom.btnSettingsVocalToggle.classList?.toggle("active", vocalAudible);
+            this.dom.btnSettingsVocalToggle.setAttribute("aria-pressed", vocalAudible ? "true" : "false");
+            this.dom.btnSettingsVocalToggle.title = toggleTitle;
+        }
+        if (this.dom?.settingsVocalToggleBadge) {
+            this.dom.settingsVocalToggleBadge.textContent = vocalAudible ? "ON" : "OFF";
+        }
+
+        this._syncStageBottomBarOffset();
         if (!wasVisible && typeof this._handleStudioResize === "function") {
             this._handleStudioResize();
-        } else if (this._timingDriftVisible) {
-            this._syncStageBottomBarOffset();
         }
     }
 
@@ -5109,6 +5183,28 @@ export class PianoApp {
             });
         }
 
+        // While Interactive Fretboard Lab is open, reflect live mic notes visually without scoring the paused song
+        if (this._isFretboardLabOpen && this.isFrettedMode()) {
+            if (this.keyboard && typeof this.keyboard.highlightUserNote === "function") {
+                if (Array.isArray(result.onsetNotes) && result.onsetNotes.length > 0) {
+                    result.onsetNotes.forEach((n) => {
+                        if (n && Number.isFinite(n.midi)) {
+                            this.keyboard.highlightUserNote(n.midi, "good", {
+                                string: n.detectedString ?? n.string,
+                                fret: n.detectedFret ?? n.fret
+                            });
+                        }
+                    });
+                } else if (result.isNewNoteOn && result.midi) {
+                    this.keyboard.highlightUserNote(result.midi, "good", {
+                        string: detectedString,
+                        fret: detectedFret
+                    });
+                }
+            }
+            return;
+        }
+
         const onsetDelayMs = Number.isFinite(result.onsetDelayMs)
             ? result.onsetDelayMs
             : (Array.isArray(result.onsetNotes) && Number.isFinite(result.onsetNotes[0]?.onsetDelayMs)
@@ -5290,9 +5386,11 @@ export class PianoApp {
     }
 
     openModal() {
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
         this.closeFingerLegendPopover();
         this.closeChordHelpPopover();
         this.closeChordUnlockModal();
+        this.hideTempoAssistToast({ reason: "modal_open" });
         this.clearToasts();
         if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
             this.game.pause();
@@ -5316,8 +5414,10 @@ export class PianoApp {
     }
 
     _syncStageBottomBarOffset() {
-        const toast = this.dom?.timingDriftToast;
-        const stage = toast && toast.parentElement ? toast.parentElement : null;
+        const toast = this.dom?.timingDriftToast || this.dom?.tempoAssistToast;
+        const stage = (toast && toast.parentElement)
+            || (this.dom?.studioLyricsBar?.parentElement?.parentElement)
+            || null;
         if (!stage || !stage.style || typeof stage.style.setProperty !== "function") return;
         const bottomBar = typeof stage.querySelector === "function"
             ? stage.querySelector(".stage-bottom-bar")
@@ -5336,9 +5436,11 @@ export class PianoApp {
             return false;
         };
         if (!el) return suppress();
-        // Only surface in Studio view and never interrupt active modals
+        // Only surface in Studio view and never interrupt active modals or Fretboard Lab
         if (this.currentView && this.currentView !== "studio") return suppress();
         if (
+            this._studioSettingsOpen ||
+            this._isFretboardLabOpen ||
             this.audioSyncModal?.isOpen ||
             this.ukuleleTuner?.isOpen ||
             this.guitarTuner?.isOpen ||
@@ -5347,6 +5449,11 @@ export class PianoApp {
             this._sessionFeedbackModalOpen
         ) {
             return suppress();
+        }
+
+        // Strict mutual exclusion: hardware Bluetooth sync drift takes precedence over Tempo Assist
+        if (this._tempoAssistVisible) {
+            this.hideTempoAssistToast({ reason: "timing_drift" });
         }
 
         const direction = alert.direction === "early" ? "early" : "late";
@@ -5405,6 +5512,339 @@ export class PianoApp {
         this.hideTimingDriftToast({ reason: "dismissed" });
         if (this.game && typeof this.game.dismissTimingDriftAlert === "function") {
             this.game.dismissTimingDriftAlert();
+        }
+    }
+
+    /* ======================================================================
+       Pause-on-Open Studio Settings & Tools Overlay
+       ====================================================================== */
+
+    openStudioSettingsModal() {
+        const modal = this.dom?.studioSettingsModal;
+        if (!modal) return;
+        const wasPlaying = Boolean(
+            this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)
+        );
+        this._resumeAfterSettings = wasPlaying;
+
+        if (wasPlaying && this.game) {
+            this.game.pause();
+            this.updatePlayLoadingUI(false);
+            if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+        }
+
+        this.closeFingerLegendPopover();
+        this.closeChordHelpPopover();
+        this.hideTimingDriftToast({ reason: "modal_open" });
+        this.hideTempoAssistToast({ reason: "modal_open" });
+
+        if (this.dom.studioSettingsPausedPill) {
+            this.dom.studioSettingsPausedPill.style.display = wasPlaying ? "inline-flex" : "none";
+        }
+        if (this.dom.btnStudioSettingsDone) {
+            this.dom.btnStudioSettingsDone.textContent = wasPlaying ? "Resume Playing" : "Done";
+            this.dom.btnStudioSettingsDone.classList?.toggle("is-resume", wasPlaying);
+        }
+        if (this.dom.studioSettingsFooterHint) {
+            this.dom.studioSettingsFooterHint.textContent = wasPlaying
+                ? "Paused while adjusting settings."
+                : "Changes apply immediately.";
+        }
+
+        this.updateStudioCurriculumBar();
+        this.updateSpeakerSafePillUI();
+        this._updateAudioSyncDockUI();
+
+        this._studioSettingsOpen = true;
+        modal.style.display = "flex";
+    }
+
+    closeStudioSettingsModal({ resumeIfWasPlaying = false } = {}) {
+        const shouldResume = Boolean(resumeIfWasPlaying && this._resumeAfterSettings);
+        this._studioSettingsOpen = false;
+        this._resumeAfterSettings = false;
+        this.closeFingerLegendPopover();
+
+        const modal = this.dom?.studioSettingsModal;
+        if (modal) {
+            modal.style.display = "none";
+        }
+        if (this.dom?.studioSettingsPausedPill) {
+            this.dom.studioSettingsPausedPill.style.display = "none";
+        }
+        if (this.dom?.btnStudioSettingsDone) {
+            this.dom.btnStudioSettingsDone.textContent = "Done";
+            this.dom.btnStudioSettingsDone.classList?.remove("is-resume");
+        }
+
+        if (shouldResume && this.currentView === "studio" && !this._isFretboardLabOpen && this.game) {
+            this.synth?.init?.();
+            const playResult = this.game.play();
+            if (!this._isAudioLoading && !this.game.isLoadingPlayback && this.dom?.playIcon) {
+                this.dom.playIcon.textContent = this.game.isPlaying ? "⏸" : "▶";
+            }
+            if (playResult && typeof playResult.then === "function") {
+                playResult.catch(() => {
+                    this.updatePlayLoadingUI(false);
+                    if (this.dom?.playIcon) {
+                        this.dom.playIcon.textContent = this.game?.isPlaying ? "⏸" : "▶";
+                    }
+                });
+            }
+        }
+    }
+
+    /* ======================================================================
+       Calm Conservatory Slow-Down Tempo Suggestion Corner Popup (#tempoAssistToast)
+       ====================================================================== */
+
+    showTempoAssistToast(payload) {
+        if (!payload || typeof payload !== "object") return false;
+        const el = this.dom?.tempoAssistToast;
+        if (!el) return false;
+
+        // Only surface in live Studio play; never collide with #timingDriftToast or open modals/Fretboard Lab
+        if (this.currentView && this.currentView !== "studio") return false;
+        if (
+            this._timingDriftVisible ||
+            this._studioSettingsOpen ||
+            this._isFretboardLabOpen ||
+            this.audioSyncModal?.isOpen ||
+            this.ukuleleTuner?.isOpen ||
+            this.guitarTuner?.isOpen ||
+            this.trainer?.isOpen ||
+            this._chordUnlockState?.open ||
+            this._sessionFeedbackModalOpen ||
+            (this.dom?.importModal && this.dom.importModal.style.display !== "none") ||
+            (this.dom?.completionModal && this.dom.completionModal.style.display !== "none")
+        ) {
+            return false;
+        }
+
+        const curBpm = Math.max(25, Math.round(Number(payload.currentBpm) || this.game?.getCurrentBpm?.() || 100));
+        const nxtBpm = Math.max(25, Math.round(Number(payload.nextBpm) || Math.round(curBpm * 0.75)));
+        if (this.dom.tempoAssistTitle) {
+            this.dom.tempoAssistTitle.textContent = "Try a steadier pace?";
+        }
+        if (this.dom.tempoAssistBpmBadge) {
+            this.dom.tempoAssistBpmBadge.textContent = `${curBpm} → ${nxtBpm} BPM`;
+        }
+        if (this.dom.tempoAssistDetail) {
+            this.dom.tempoAssistDetail.textContent = "Slowing down by 25% gives your hands extra time to lock in each note.";
+        }
+
+        this._syncStageBottomBarOffset();
+        el.style.display = "flex";
+        this._tempoAssistVisible = true;
+        this._activeTempoAssistAlert = payload;
+        return true;
+    }
+
+    hideTempoAssistToast(opts = null) {
+        const el = this.dom?.tempoAssistToast;
+        if (el) {
+            el.style.display = "none";
+        }
+        const wasVisible = Boolean(this._tempoAssistVisible);
+        this._tempoAssistVisible = false;
+        this._activeTempoAssistAlert = null;
+
+        const fromMonitor = Boolean(opts && opts.fromMonitor);
+        const reason = (opts && typeof opts.reason === "string") ? opts.reason : "ui_hidden";
+        if (!fromMonitor && wasVisible && this.game && typeof this.game.dismissTempoAssistAlert === "function") {
+            this.game.dismissTempoAssistAlert(reason);
+        }
+    }
+
+    applyTempoAssistSlowDown() {
+        const res = this.game && typeof this.game.applyTempoAssistSlowDown === "function"
+            ? this.game.applyTempoAssistSlowDown()
+            : null;
+        this.hideTempoAssistToast({ reason: "applied", fromMonitor: true });
+
+        const nextBpm = Math.max(25, Math.round(Number(res?.nextBpm) || this.game?.getCurrentBpm?.() || 75));
+        const nextMult = Number(res?.nextMultiplier ?? this.game?.tempoMultiplier ?? 0.75);
+        if (this.dom?.tempoSlider) {
+            this.dom.tempoSlider.value = String(nextBpm);
+        }
+        if (this.dom?.presetPills) {
+            this.dom.presetPills.forEach((p) => {
+                const pMult = parseFloat(p.dataset.mult);
+                p.classList.toggle("active", Number.isFinite(pMult) && Math.abs(pMult - nextMult) < 0.015);
+            });
+        }
+        this.updateTempoUI();
+        this.showToast(`Tempo slowed to ${nextBpm} BPM (−25%).`, "info");
+    }
+
+    keepTempoAssist() {
+        if (this.game && typeof this.game.keepTempoAssist === "function") {
+            this.game.keepTempoAssist();
+        }
+        this.hideTempoAssistToast({ reason: "keep", fromMonitor: true });
+    }
+
+    suppressTempoAssistForCurrentSong() {
+        if (this.game && typeof this.game.suppressTempoAssistForCurrentSong === "function") {
+            this.game.suppressTempoAssistForCurrentSong();
+        }
+        this.hideTempoAssistToast({ reason: "suppressed", fromMonitor: true });
+        this.showToast("Slow-down suggestions muted for this song.", "info");
+    }
+
+    dismissTempoAssistToast() {
+        this.keepTempoAssist();
+    }
+
+    /* ======================================================================
+       Dedicated Interactive Fretboard Lab (Guitar & Ukulele Studio Tool)
+       ====================================================================== */
+
+    _collectFretboardLabChords() {
+        const seen = new Set();
+        const ordered = [];
+        const pushSym = (raw) => {
+            if (typeof raw !== "string") return;
+            const clean = raw.trim();
+            if (!clean || clean === "N.C." || seen.has(clean)) return;
+            seen.add(clean);
+            ordered.push(clean);
+        };
+
+        // Prioritize active song/lesson chords first
+        const song = this.game?.song;
+        if (Array.isArray(song?.chords)) {
+            for (const c of song.chords) {
+                pushSym(typeof c === "string" ? c : (c?.symbol || c?.chord || c?.name));
+            }
+        }
+        if (Array.isArray(song?.notes)) {
+            for (const n of song.notes) {
+                if (n && n.chordSymbol) pushSym(n.chordSymbol);
+            }
+        }
+
+        // Essential open chords always available
+        for (const essential of ["C", "G", "Am", "F", "D", "Em", "G7"]) {
+            pushSym(essential);
+        }
+        return ordered.slice(0, 12);
+    }
+
+    _renderFretboardLabChords(activeChord = null) {
+        const wrap = this.dom?.fretboardLabChordChips;
+        if (!wrap) return;
+        const chords = this._collectFretboardLabChords();
+        const clearBtn = `<button type="button" class="btn-lab-chord-chip is-clear${!activeChord ? " active" : ""}" data-lab-chord="">Clear</button>`;
+        const chordBtns = chords.map((sym) => {
+            const isAct = activeChord && sym === activeChord;
+            return `<button type="button" class="btn-lab-chord-chip${isAct ? " active" : ""}" data-lab-chord="${escapeHtml(sym)}">${escapeHtml(sym)}</button>`;
+        }).join("");
+        wrap.innerHTML = `${clearBtn}${chordBtns}`;
+    }
+
+    _selectFretboardLabChord(chordSymbol = null) {
+        const clean = (typeof chordSymbol === "string" && chordSymbol.trim()) ? chordSymbol.trim() : null;
+        this._fretboardLabActiveChord = clean;
+
+        if (this.dom?.fretboardLabChordChips) {
+            const chips = this.dom.fretboardLabChordChips.querySelectorAll("[data-lab-chord]");
+            chips.forEach((chip) => {
+                const val = chip.dataset.labChord || "";
+                chip.classList.toggle("active", clean ? val === clean : val === "");
+            });
+        }
+        if (this.dom?.btnFretboardLabStrum) {
+            this.dom.btnFretboardLabStrum.disabled = !clean;
+        }
+
+        if (!clean) {
+            this.keyboard?.clearTargetHighlights?.();
+            return;
+        }
+
+        const guide = this.isGuitarMode()
+            ? getGuitarChordGuide(clean, "down")
+            : getUkuleleChordGuide(clean, "down");
+        if (guide && Array.isArray(guide.notes) && guide.notes.length > 0 && this.keyboard?.setTargetNotes) {
+            this.keyboard.setTargetNotes(guide.notes);
+        } else {
+            this.keyboard?.clearTargetHighlights?.();
+        }
+    }
+
+    _auditionFretboardLabChord() {
+        if (!this._isFretboardLabOpen || !this._fretboardLabActiveChord || !this.isFrettedMode()) return;
+        const guide = this.isGuitarMode()
+            ? getGuitarChordGuide(this._fretboardLabActiveChord, "down")
+            : getUkuleleChordGuide(this._fretboardLabActiveChord, "down");
+        const notes = Array.isArray(guide?.notes) ? guide.notes : null;
+        if (!notes || notes.length === 0) return;
+
+        this.pianoSynth?.init?.();
+        this.synth?.init?.();
+        Promise.resolve(this.synth?.resume?.()).catch(() => {});
+        if (this.synth && typeof this.synth.playStrum === "function") {
+            this.synth.playStrum(notes, "down", {
+                duration: 1.15,
+                velocity: 0.86,
+                ignoreMute: true
+            });
+        }
+    }
+
+    openFretboardLab(initialChord = null) {
+        if (!this.isFrettedMode()) return;
+
+        if (this.game && (this.game.isPlaying || this.game.isLoadingPlayback || this._isAudioLoading)) {
+            this.game.pause();
+            this.updatePlayLoadingUI(false);
+            if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
+        }
+
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
+        this.closeFingerLegendPopover();
+        this.closeChordHelpPopover();
+        this.closeChordUnlockModal();
+        this.closeSessionFeedbackModal();
+        this.closeCompletionModal();
+        this.closeModal();
+        this.hideTimingDriftToast({ reason: "fretboard_lab" });
+        this.hideTempoAssistToast({ reason: "fretboard_lab" });
+
+        if (this.currentView !== "studio") {
+            this.switchView("studio");
+        }
+
+        this._isFretboardLabOpen = true;
+        this.dom?.viewStudio?.classList?.add("is-fretboard-lab");
+
+        const isGtr = this.isGuitarMode();
+        if (this.dom?.fretboardLabTitle) {
+            this.dom.fretboardLabTitle.textContent = isGtr
+                ? "Interactive Guitar Fretboard"
+                : "Interactive Ukulele Fretboard";
+        }
+        if (this.dom?.fretboardLabTuningBadge) {
+            this.dom.fretboardLabTuningBadge.textContent = isGtr ? "E-A-D-G-B-E" : "G-C-E-A";
+        }
+
+        const cleanInitial = (typeof initialChord === "string" && initialChord.trim()) ? initialChord.trim() : null;
+        this._renderFretboardLabChords(cleanInitial);
+        this._selectFretboardLabChord(cleanInitial);
+    }
+
+    closeFretboardLab() {
+        if (!this._isFretboardLabOpen) return;
+        this._isFretboardLabOpen = false;
+        this._fretboardLabActiveChord = null;
+        this.dom?.viewStudio?.classList?.remove("is-fretboard-lab");
+        this.ukuleleFretboard?.clearTargetHighlights?.();
+        this.guitarFretboard?.clearTargetHighlights?.();
+
+        if (this.currentView === "studio") {
+            this._handleStudioResize();
+            this.game?.renderCurrentFrame?.();
         }
     }
 
@@ -6354,6 +6794,12 @@ export class PianoApp {
             this._auditionCurrentChordHelp();
         });
 
+        this.dom.btnChordHelpExploreFretboard?.addEventListener("click", () => {
+            const sym = this._chordHelpState?.guide?.symbol || this._chordHelpState?.brick?.chordSymbol || null;
+            this.closeChordHelpPopover();
+            this.openFretboardLab(sym);
+        });
+
         // Allow tapping individual finger dots / open strings in the chord SVG to audition that string
         this.dom.chordHelpDiagramWrap?.addEventListener("click", (e) => {
             const target = e.target?.closest ? e.target.closest("[data-audition-midi]") : null;
@@ -6633,8 +7079,11 @@ export class PianoApp {
             this.updatePlayLoadingUI(false);
             if (this.dom.playIcon) this.dom.playIcon.textContent = "▶";
         }
+        this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
         this.closeChordHelpPopover();
         this.closeFingerLegendPopover();
+        this.hideTimingDriftToast({ reason: "modal_open" });
+        this.hideTempoAssistToast({ reason: "modal_open" });
 
         const info = typeof getChordUnlockInfo === "function"
             ? getChordUnlockInfo(inst, sym)
@@ -7515,10 +7964,12 @@ export class PianoApp {
 
         // Acoustic Sound & Data Collection Trainer
         this.dom.btnOpenTrainer?.addEventListener("click", () => {
+            this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
             this.closeFingerLegendPopover();
             this.closeChordHelpPopover();
             this.closeChordUnlockModal();
             this.closeSessionFeedbackModal();
+            this.hideTempoAssistToast({ reason: "modal_open" });
             if (this.audioSyncModal && this.audioSyncModal.isOpen) {
                 this.audioSyncModal.close();
             }
@@ -7737,13 +8188,44 @@ export class PianoApp {
         if (this.dom.modalStatusText) this.dom.modalStatusText.textContent = text;
     }
 
+    _getEffectiveAvailableHands() {
+        if (this.isVocalMode()) {
+            return { left: true, right: true, hasBoth: true, canToggle: true };
+        }
+        const avail = this.game && typeof this.game.getAvailableHands === "function"
+            ? this.game.getAvailableHands()
+            : null;
+        if (avail && typeof avail === "object") {
+            const hasBoth = Boolean(avail.hasBoth ?? (avail.left && avail.right));
+            return {
+                left: Boolean(avail.left),
+                right: Boolean(avail.right),
+                hasBoth,
+                canToggle: Boolean(avail.canToggle ?? hasBoth)
+            };
+        }
+        return { left: true, right: true, hasBoth: true, canToggle: true };
+    }
+
     toggleHandPractice(hand) {
         if (!this.game) return;
+        const avail = this._getEffectiveAvailableHands();
+        if (!this.isVocalMode() && !avail.canToggle) {
+            return;
+        }
         const updatedHands = this.game.toggleHand(hand);
         this.updateHandToggleUI(updatedHands);
     }
 
     updateHandToggleUI(hands) {
+        const avail = this._getEffectiveAvailableHands();
+        const showToggles = this.isVocalMode() || avail.canToggle;
+        if (this.dom?.handSwitchGroup) {
+            this.dom.handSwitchGroup.style.display = showToggles ? "flex" : "none";
+        }
+        if (this.dom?.shortcutHandItem) {
+            this.dom.shortcutHandItem.style.display = showToggles ? "" : "none";
+        }
         if (!hands) return;
         if (this.dom && this.dom.btnHandLeft) {
             this.dom.btnHandLeft.classList.toggle("active", Boolean(hands.left));
@@ -7822,12 +8304,24 @@ export class PianoApp {
                     this.dismissTimingDriftToast();
                     return;
                 }
+                if (this._tempoAssistVisible) {
+                    this.dismissTempoAssistToast();
+                    return;
+                }
                 if (this._chordUnlockState && this._chordUnlockState.open) {
                     this.closeChordUnlockModal();
                     return;
                 }
                 if (this._sessionFeedbackModalOpen) {
                     this.closeSessionFeedbackModal();
+                    return;
+                }
+                if (this._studioSettingsOpen) {
+                    this.closeStudioSettingsModal({ resumeIfWasPlaying: false });
+                    return;
+                }
+                if (this._isFretboardLabOpen) {
+                    this.closeFretboardLab();
                     return;
                 }
                 if (this.dom.completionModal && this.dom.completionModal.style.display !== "none") {
@@ -7849,6 +8343,7 @@ export class PianoApp {
             if (this.audioSyncModal && this.audioSyncModal.isOpen) return;
             if (this._chordUnlockState && this._chordUnlockState.open) return;
             if (this._sessionFeedbackModalOpen) return;
+            if (this._studioSettingsOpen) return;
             if (this.trainer && this.trainer.isOpen) return;
             if (this.dom.importModal && this.dom.importModal.style.display !== "none") return;
             if (this.dom.completionModal && this.dom.completionModal.style.display !== "none") return;
@@ -7862,21 +8357,29 @@ export class PianoApp {
             if (this.currentView !== "studio") return;
 
             if (e.code === "Space") {
+                if (this._isFretboardLabOpen) return;
                 e.preventDefault();
                 this.togglePlayPause();
             } else if (e.code === "ArrowLeft") {
+                if (this._isFretboardLabOpen) return;
                 e.preventDefault();
                 this.game.seek(this.game.currentTime - 3);
             } else if (e.code === "ArrowRight") {
+                if (this._isFretboardLabOpen) return;
                 e.preventDefault();
                 this.game.seek(this.game.currentTime + 3);
             } else if (e.code === "KeyL") {
+                if (this._isFretboardLabOpen) return;
+                if (!this.isVocalMode() && !this._getEffectiveAvailableHands().canToggle) return;
                 e.preventDefault();
                 this.toggleHandPractice("left");
             } else if (e.code === "KeyR") {
+                if (this._isFretboardLabOpen) return;
+                if (!this.isVocalMode() && !this._getEffectiveAvailableHands().canToggle) return;
                 e.preventDefault();
                 this.toggleHandPractice("right");
             } else if (e.code === "KeyM") {
+                if (this._isFretboardLabOpen) return;
                 e.preventDefault();
                 if (this.dom.btnMetronome) {
                     const active = this.dom.btnMetronome.classList.toggle("active");
@@ -7887,6 +8390,7 @@ export class PianoApp {
                 const mapped = UKULELE_KEY_MAP[e.code];
                 this.ukuleleSynth.init();
                 this.ukuleleSynth.playNote(mapped.midi, 0.55, 0.85, mapped);
+                if (this._isFretboardLabOpen) return;
                 this.game.handleUserInputNote(mapped.midi, true, {
                     string: mapped.string,
                     fret: mapped.fret,
@@ -7898,6 +8402,7 @@ export class PianoApp {
                 const mapped = GUITAR_KEY_MAP[e.code];
                 this.guitarSynth.init();
                 this.guitarSynth.playNote(mapped.midi, 0.72, 0.85, mapped);
+                if (this._isFretboardLabOpen) return;
                 this.game.handleUserInputNote(mapped.midi, true, {
                     string: mapped.string,
                     fret: mapped.fret,

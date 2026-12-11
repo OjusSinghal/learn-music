@@ -130,7 +130,7 @@
                     <div class="hero-card-body">
                         <h1 class="hero-title">Learn</h1>
                         <p id="homeLearnDesc" class="hero-desc">
-                            Step-by-step conservatory progression from first-touch foundations and real songs to chord mastery, inversions, and expressive performance — with dedicated Solo, Chord, and Combined lessons.
+                            Guided real-song lessons from first notes to full two-hand performance.
                         </p>
                     </div>
 
@@ -160,7 +160,7 @@
                     <div class="hero-card-body">
                         <h2 class="hero-title">Songs</h2>
                         <p id="homeSongsDesc" class="hero-desc">
-                            Full 61-key repertoire and imported arrangements backed by warm stereo headphone accompaniment — toggle Play-Along piano notes ON or OFF while the song band plays on.
+                            Play full repertoire and imported scores with stereo headphone backing.
                         </p>
                     </div>
 
@@ -203,6 +203,18 @@
                     <span id="homeTunerBadge" class="utility-badge">G·C·E·A</span>
                 </button>
 
+                <button id="btnHomeOpenFretboard" type="button" class="utility-pill utility-pill-fretboard" style="display: none;" title="Open Interactive Fretboard Explorer">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="2" y="6" width="20" height="12" rx="2"></rect>
+                        <line x1="7" y1="6" x2="7" y2="18"></line>
+                        <line x1="12" y1="6" x2="12" y2="18"></line>
+                        <line x1="17" y1="6" x2="17" y2="18"></line>
+                        <line x1="2" y1="10" x2="22" y2="10"></line>
+                        <line x1="2" y1="14" x2="22" y2="14"></line>
+                    </svg>
+                    <span>Interactive Fretboard</span>
+                </button>
+
                 <button id="btnHomeOpenTrainer" type="button" class="utility-pill">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M2 12h3l2.5-6 4 12 3.5-9 2.5 3H22"></path>
@@ -228,7 +240,7 @@
                 <div>
                     <span id="learnEyebrow" class="conservatory-eyebrow">Structured Piano Syllabus · 61 Keys (C2–C7)</span>
                     <h1 id="learnTitle" class="catalog-title">Learn Piano · Levels 1–9</h1>
-                    <p id="learnSubtitle" class="catalog-subtitle">Build real-song fluency through dedicated Solo, Chord, and Combined lessons split into progressive musical sections with stereo headphone backing tracks.</p>
+                    <p id="learnSubtitle" class="catalog-subtitle">Progressive real-song Solo, Chord, and Combined lessons with stereo backing.</p>
                 </div>
                 <div class="catalog-header-right">
                     <span id="learnOverallSummary" class="catalog-summary-pill">0 / 9 Levels · 0 Parts</span>
@@ -284,7 +296,7 @@
                 <div>
                     <span id="songsEyebrow" class="conservatory-eyebrow">Repertoire Library &amp; Headphone Accompaniment</span>
                     <h1 class="catalog-title">Song Play-Alongs</h1>
-                    <p id="songsSubtitle" class="catalog-subtitle">Play full 61-key arrangements with stereo backing music in your headphones. Toggle guide piano notes anytime in Studio.</p>
+                    <p id="songsSubtitle" class="catalog-subtitle">Full arrangements with stereo headphone backing.</p>
                 </div>
                 <div class="catalog-header-right">
                     <span id="songsOverallSummary" class="catalog-summary-pill">0 Pieces · 0 ★</span>
@@ -317,10 +329,10 @@
     </section>
 
     <!-- ==================================================================
-         VIEW 4: STUDIO VIEW (Sub-Bar + 60 FPS Staves + 61-Key Keyboard + 2-Row Deck)
+         VIEW 4: STUDIO VIEW (Minimal Live HUD + 60 FPS Stage + 2-Row Deck)
          ================================================================== -->
     <div id="viewStudio" class="app-view studio-view" style="display: none;">
-        <!-- Studio Contextual Sub-Bar (Mutually exclusive Curriculum vs Song controls + Acoustic Mic/Tuner) -->
+        <!-- Studio Contextual Sub-Bar (Minimal Live Performance Controls) -->
         <div class="studio-toolbar" role="region" aria-label="Studio Piece and Microphone Controls">
             <div id="studioHeaderControls" class="studio-toolbar-left">
                 <!-- Curriculum Lesson Breadcrumb (Shown ONLY when practicing a Level 1–9 Lesson Part) -->
@@ -339,76 +351,25 @@
                     <button id="btnStudioNextPart" type="button" class="btn-crumb-nav btn-crumb-next" title="Advance to Next Lesson Part">
                         <span>Next →</span>
                     </button>
-                    <button id="btnStudioFreeMode" type="button" class="btn-crumb-subtle" title="Exit Lesson Mode to Free Studio &amp; Song Library">
-                        <span>Free Mode</span>
-                    </button>
                 </div>
 
                 <!-- Repertoire Song Selector (Shown ONLY in Song Play-Along / Free Studio Mode) -->
                 <div id="studioSongSelectWrap" class="song-selector-wrap">
-                    <span class="selector-label">Piece</span>
                     <select id="songSelect" class="song-dropdown" aria-label="Select Piece">
                         <!-- Populated dynamically -->
                     </select>
                 </div>
 
-                <!-- Import / Scan Sheet Music Button (Shown ONLY in Song Play-Along / Free Studio Mode) -->
-                <button id="btnOpenImport" type="button" class="btn-import-header" title="Import Sheet Music, MIDI, or MusicXML">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="12" y1="5" x2="12" y2="19"></line>
-                        <line x1="5" y1="12" x2="19" y2="12"></line>
-                    </svg>
-                    <span>Import</span>
-                </button>
-
-                <!-- Subtle Strumming Pattern / Arpeggio Cue Pill (Shown ONLY on Ukulele & Guitar when applicable) -->
+                <!-- Ultra-Compact Strumming Pattern Cue Pill (Shown ONLY on Ukulele & Guitar strum/arpeggio parts) -->
                 <div id="studioStrumPatternPill" class="studio-strum-pattern-pill" style="display: none;" title="Active strumming pattern — pause and hover or tap any chord brick for fingering help">
                     <span id="studioStrumPatternName" class="strum-pattern-name">Island Strum</span>
                     <span class="strum-pattern-sep" aria-hidden="true">·</span>
                     <span id="studioStrumPatternNotation" class="strum-pattern-notation">D - D U - U D U</span>
                 </div>
 
-                <!-- Vocal Voice Preset, Tonic Sa & Intonation Controls (Shown ONLY in Vocal Mode) -->
-                <div id="vocalControlWrap" class="vocal-control-wrap" style="display: none;" role="group" aria-label="Vocal Voice and Tonic Sa Controls">
-                    <div class="vocal-voice-group" role="group" aria-label="Voice Preset">
-                        <button id="btnVoiceMale" type="button" class="vocal-voice-btn active" data-voice="male" aria-pressed="true" title="Male Voice Preset — Default Tonic Sa: C#3 (Kali 1 · 138.6 Hz)">Male · C#3</button>
-                        <button id="btnVoiceFemale" type="button" class="vocal-voice-btn" data-voice="female" aria-pressed="false" title="Female Voice Preset — Default Tonic Sa: G#3 (Kali 4 · 207.7 Hz)">Female · G#3</button>
-                    </div>
-                    <select id="vocalSaSelect" class="vocal-sa-select" aria-label="Select Tonic Sa Scale" title="Select Tonic Sa (Harmonium Kali / Safed Scale)">
-                        <!-- Populated dynamically -->
-                    </select>
-                    <button id="btnVocalTuningToggle" type="button" class="vocal-tuning-btn active" aria-pressed="true" title="Toggle Intonation System: Just Intonation (5-Limit Tanpura Ratios) vs 12-TET Equal Temperament">Just</button>
-                </div>
-
-                <!-- Interactive Ukulele Tuner Button (Shown ONLY in Ukulele Mode) -->
-                <button id="btnOpenUkuleleTuner" type="button" class="btn-trainer-header btn-tuner-header" style="display: none;" title="Open Interactive Ukulele Tuner (G-C-E-A, Low-G, D-Tuning, Baritone &amp; Chromatic · Shortcut: Shift+T)">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M9 3v7a3 3 0 0 0 6 0V3"></path>
-                        <line x1="12" y1="13" x2="12" y2="21"></line>
-                        <circle cx="12" cy="21" r="1"></circle>
-                    </svg>
-                    <span>Tuner</span>
-                    <span id="studioTunerBadge" class="trainer-progress-pill tuner-preset-pill">G·C·E·A</span>
-                </button>
-
-                <!-- Interactive Acoustic Guitar Tuner Button (Shown ONLY in Guitar Mode) -->
-                <button id="btnOpenGuitarTuner" type="button" class="btn-trainer-header btn-tuner-header btn-guitar-tuner-header" style="display: none;" title="Open Interactive Acoustic Guitar Tuner (Standard, Drop D, Eb, DADGAD, Open G, Open D &amp; Chromatic · Shortcut: Shift+T)">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M9 3v7a3 3 0 0 0 6 0V3"></path>
-                        <line x1="12" y1="13" x2="12" y2="21"></line>
-                        <circle cx="12" cy="21" r="1"></circle>
-                    </svg>
-                    <span>Tuner</span>
-                    <span id="studioGuitarTunerBadge" class="trainer-progress-pill tuner-preset-pill">E·A·D·G·B·E</span>
-                </button>
-
-                <!-- Acoustic Data Collection & Sound Calibration Trainer Button -->
-                <button id="btnOpenTrainer" type="button" class="btn-trainer-header" title="Open 61-Key Sound &amp; Data Collection Trainer (Keys #1 C2 to #61 C7)">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M2 12h3l2.5-6 4 12 3.5-9 2.5 3H22"></path>
-                    </svg>
-                    <span>Data Trainer</span>
-                    <span id="trainerProgressBadge" class="trainer-progress-pill">0/28</span>
+                <!-- Compact Vocal Tonic Sa Status Pill (Shown ONLY in Vocal Mode; opens Settings → Vocal Tools) -->
+                <button id="studioVocalSaPill" type="button" class="btn-studio-vocal-sa" style="display: none;" title="Change Voice Preset, Tonic Sa, or Intonation in Studio Settings">
+                    <span id="studioVocalSaPillText">Sa · C#3 · Just</span>
                 </button>
             </div>
 
@@ -419,9 +380,9 @@
                     <span id="studioMidiDeviceName" class="studio-midi-name">MIDI</span>
                 </div>
 
-                <!-- Acoustic Piano Microphone Listener & Live Tuner -->
+                <!-- Compact Acoustic Microphone Listener & Live Note Readout -->
                 <div class="mic-control-bar">
-                    <button id="btnMicToggle" type="button" class="btn-mic" title="Turn On Acoustic Piano Microphone Listening">
+                    <button id="btnMicToggle" type="button" class="btn-mic" title="Turn On Acoustic Microphone Listening">
                         <span class="mic-dot"></span>
                         <svg class="mic-svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <rect x="9" y="2" width="6" height="12" rx="3"></rect>
@@ -431,41 +392,24 @@
                         <span id="micStatusText">Enable Mic</span>
                     </button>
 
-                    <div id="tunerDisplay" class="tuner-display" title="Live calibrated polyphonic note &amp; chord detector (AudioWorklet + 61-Key KL-NMF)">
+                    <div id="tunerDisplay" class="tuner-display" title="Live calibrated polyphonic note &amp; chord detector">
                         <span id="tunerNote" class="tuner-note">--</span>
                         <div class="vu-meter">
                             <div id="vuBar" class="vu-bar"></div>
                         </div>
-                        <span id="tunerCents" class="tuner-cents">Calibrated</span>
-                    </div>
-
-                    <div class="mic-sens-wrap" title="Microphone Sensitivity / Noise Gate">
-                        <span class="sens-label">Gate</span>
-                        <input id="micSensSlider" type="range" min="1" max="100" value="75" class="sens-slider" aria-label="Microphone Noise Gate">
                     </div>
                 </div>
 
-                <div id="studioRightHints" class="studio-right-hints">
-                    <button id="fingerLegendPill" type="button" class="finger-legend-pill is-interactive" aria-haspopup="dialog" aria-expanded="false" aria-controls="fingerLegendPopover" title="Click to open Finger Color Guide">
-                        <span class="finger-legend-title">Fingers</span>
-                        <span id="fingerChip0" class="finger-chip chip-thumb">T</span>
-                        <span class="finger-chip chip-index">1</span>
-                        <span class="finger-chip chip-middle">2</span>
-                        <span class="finger-chip chip-ring">3</span>
-                        <span class="finger-chip chip-pinky">4</span>
-                        <span class="finger-legend-help-glyph" aria-hidden="true">?</span>
-                    </button>
-                    <div id="vocalLegendPill" class="finger-legend-pill vocal-legend-pill" style="display: none;" title="Hindustani Swara Palette — Sa/Pa = Achal Drone Anchors (Sage) • R/G/m &amp; D/N = Shuddha (Azure/Gold) • r/g/d/n = Komal (Indigo) • M = Tivra Ma (Rose)">
-                        <span class="finger-legend-title">Swaras</span>
-                        <span class="vocal-legend-chip chip-achal">Sa/Pa</span>
-                        <span class="vocal-legend-chip chip-shuddha">Shuddha</span>
-                        <span class="vocal-legend-chip chip-komal">Komal</span>
-                        <span class="vocal-legend-chip chip-tivra">Tivra</span>
-                    </div>
-                    <span class="header-shortcuts-hint">
-                        <kbd>Space</kbd> Play <span class="hint-sep">·</span> <kbd>L</kbd><kbd>R</kbd> <span id="shortcutsHandsLabel">Hands</span>
-                    </span>
-                </div>
+                <!-- Pause-on-Open Studio Settings & Tools Trigger -->
+                <button id="btnOpenStudioSettings" type="button" class="btn-studio-settings" aria-haspopup="dialog" aria-controls="studioSettingsModal" title="Open Studio Settings &amp; Tools (pauses playback)">
+                    <span id="studioSettingsWarnDot" class="studio-settings-warn-dot" style="display: none;" aria-hidden="true"></span>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                    </svg>
+                    <span class="studio-settings-btn-label">Settings</span>
+                    <span id="studioSettingsSyncBadge" class="studio-settings-sync-badge" style="display: none;">0ms</span>
+                </button>
             </div>
         </div>
 
@@ -497,9 +441,35 @@
                 </div>
             </aside>
 
-            <!-- Non-Overlapping Slim Bottom Bar inside .main-stage (0px when both hidden) -->
+            <!-- Calm Conservatory Slow-Down Tempo Suggestion Corner Popup (Flow Mode) -->
+            <aside id="tempoAssistToast" class="tempo-assist-toast" role="status" aria-live="polite" aria-label="Tempo slow-down suggestion" style="display: none;">
+                <div class="tempo-assist-body">
+                    <span class="tempo-assist-icon" aria-hidden="true">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M7 21h10L14.5 4h-5L7 21z"></path>
+                            <line x1="12" y1="16" x2="18.5" y2="7.5"></line>
+                        </svg>
+                    </span>
+                    <div class="tempo-assist-copy">
+                        <div class="tempo-assist-heading-row">
+                            <span id="tempoAssistTitle" class="tempo-assist-title">Try a steadier pace?</span>
+                            <span id="tempoAssistBpmBadge" class="tempo-assist-bpm-badge">100 → 75 BPM</span>
+                        </div>
+                        <p id="tempoAssistDetail" class="tempo-assist-detail">Slowing down by 25% gives your hands extra time to lock in each note.</p>
+                    </div>
+                </div>
+                <div class="tempo-assist-actions-wrap">
+                    <div class="tempo-assist-primary-actions">
+                        <button id="btnTempoAssistDecrease" type="button" class="btn-tempo-assist-decrease" title="Slow piece tempo down by 25%">Decrease by 25%</button>
+                        <button id="btnTempoAssistKeep" type="button" class="btn-tempo-assist-keep" title="Dismiss and keep current tempo">Keep this tempo</button>
+                    </div>
+                    <button id="btnTempoAssistSuppress" type="button" class="btn-tempo-assist-suppress" title="Don't show slow-down suggestions again for this song">Don't show again for this song</button>
+                </div>
+            </aside>
+
+            <!-- Non-Overlapping Centered Bottom Lyrics Bar inside .main-stage (0px when hidden) -->
             <div class="stage-bottom-bar">
-                <!-- Translucent Synced Multilingual Karaoke Lyrics Ribbon (Hidden when song has no lyrics or in Vocal mode) -->
+                <!-- Large Dead-Center Synced Multilingual Karaoke Lyrics Ribbon (Hidden when song has no lyrics or in Vocal mode) -->
                 <div id="studioLyricsBar" class="studio-lyrics-bar" aria-live="polite" aria-label="Synced Song Lyrics" style="display: none;">
                     <div class="studio-lyrics-inner">
                         <div class="studio-lyrics-primary">
@@ -510,10 +480,10 @@
                     </div>
                 </div>
 
-                <!-- Compact Speaker-Safe Headphones / Vocal Stem Control Pill (Real-Song Demos only) -->
+                <!-- Ultra-Compact Floating Vocal Stem / Speaker-Safe Pill (Desktop right-edge; mobile only when Speaker-Safe active) -->
                 <div id="studioSpeakerSafePill" class="studio-speaker-safe-pill" role="status" aria-live="polite" style="display: none;">
                     <span class="speaker-safe-dot" aria-hidden="true"></span>
-                    <span id="studioSpeakerSafeText" class="speaker-safe-text">Headphones · Studio Vocals</span>
+                    <span id="studioSpeakerSafeText" class="speaker-safe-text">Speaker-Safe</span>
                     <button id="btnStudioVocalToggle" type="button" class="btn-studio-vocal-toggle" aria-pressed="true" title="Toggle Singing Vocal Stem Audio (Keep Band + Synced Lyrics Active)">
                         <span>Vocals</span>
                         <span id="studioVocalToggleBadge" class="studio-vocal-badge">ON</span>
@@ -522,17 +492,41 @@
             </div>
         </main>
 
-        <!-- Interactive On-Screen Instrument Dock (61-Key Piano / 4-String Ukulele / 6-String Guitar / 3-Saptak Vocal Swara Board) -->
+        <!-- Interactive On-Screen Instrument Dock (Piano & Vocal during play; Guitar & Ukulele via Dedicated Interactive Fretboard Lab) -->
         <section class="keyboard-section">
+            <div id="fretboardLabHeader" class="fretboard-lab-header" style="display: none;">
+                <div class="fretboard-lab-top-row">
+                    <div class="fretboard-lab-title-group">
+                        <h2 id="fretboardLabTitle" class="fretboard-lab-title">Interactive Guitar Fretboard</h2>
+                        <span id="fretboardLabTuningBadge" class="fretboard-lab-tuning-badge">E-A-D-G-B-E</span>
+                    </div>
+                    <div class="fretboard-lab-controls">
+                        <button id="btnFretboardLabStrum" type="button" class="btn-fretboard-lab-strum" disabled title="Audition the highlighted chord shape">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                                <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                            </svg>
+                            <span>Hear Strum</span>
+                        </button>
+                        <button id="btnCloseFretboardLab" type="button" class="btn-fretboard-lab-back" title="Return to Song Studio (Esc)">← Back to Song</button>
+                    </div>
+                </div>
+                <div class="fretboard-lab-chords-row">
+                    <span class="fretboard-lab-chords-label">Chord Explorer</span>
+                    <div id="fretboardLabChordChips" class="fretboard-lab-chord-chips" role="group" aria-label="Preview Chords on Fretboard">
+                        <!-- Dynamically populated: Clear + active song chords + essential open chords -->
+                    </div>
+                </div>
+            </div>
             <div id="pianoKeyboard"></div>
             <div id="ukuleleFretboard" class="ukulele-fretboard-host" style="display: none;"></div>
             <div id="guitarFretboard" class="guitar-fretboard-host" style="display: none;"></div>
             <div id="vocalSwaraBoard" class="vocal-swara-board-host" style="display: none;"></div>
         </section>
 
-        <!-- Bottom 2-Row Playback & Practice Studio Deck -->
+        <!-- Bottom Minimal 2-Row Playback & Practice Studio Deck -->
         <footer class="control-dock">
-            <!-- Top Row: Full-Width Song Timeline Scrubber -->
+            <!-- Row 1: Full-Width Song Timeline Scrubber -->
             <div class="dock-scrubber-row">
                 <div class="timeline-wrap">
                     <span id="timeCurrent" class="time-display">00:00</span>
@@ -541,9 +535,9 @@
                 </div>
             </div>
 
-            <!-- Main Row: Transport/Hands (Left), Tempo/Presets (Center), Headphone Audio Split (Right) -->
+            <!-- Row 2: Airy Single-Row Live Performance Controls -->
             <div class="dock-main-row">
-                <!-- Left: Playback Controls, Mode Switcher & Hand Toggles -->
+                <!-- Left: Playback Transport, Mode Switcher & Contextual Hand/Track Toggles -->
                 <div class="dock-left">
                     <button id="btnPlayPause" type="button" class="btn-play" title="Play / Pause (Space)" aria-label="Play or Pause">
                         <span id="playIcon">▶</span>
@@ -561,8 +555,8 @@
                         <button id="btnModeWait" type="button" class="btn-mode" title="Wait Mode: Pauses gently at each note or chord until played">Wait</button>
                     </div>
 
-                    <!-- Hand / Lane Practice Toggles: Left Hand / Chords & Right Hand / Melody -->
-                    <div class="hand-switch-group" role="group" aria-label="Toggle Left and Right Hand Practice">
+                    <!-- Hand / Lane Practice Toggles (Hidden automatically on single-lane non-Vocal pieces) -->
+                    <div id="handSwitchGroup" class="hand-switch-group" role="group" aria-label="Toggle Left and Right Hand Practice">
                         <button id="btnHandLeft" type="button" class="btn-hand hand-left active" aria-pressed="true" title="Toggle Left Hand / Lower Bass Staff On or Off (Shortcut: L)">
                             <span class="hand-key-pill">L</span>
                             <span id="handLeftLabel" class="hand-label">Left</span>
@@ -576,82 +570,264 @@
                     </div>
                 </div>
 
-                <!-- Center: Tempo Scaling & Presets -->
+                <!-- Center: Compact Tempo Stepper & Slider -->
                 <div class="dock-center">
                     <div class="tempo-control-group">
-                        <span class="tempo-label">Tempo</span>
                         <button id="btnTempoDown" type="button" class="btn-tempo-step" title="Decrease Tempo (-5 BPM)">−5</button>
                         <span id="tempoReadout" class="tempo-readout">100 BPM</span>
                         <button id="btnTempoUp" type="button" class="btn-tempo-step" title="Increase Tempo (+5 BPM)">+5</button>
                         <input id="tempoSlider" type="range" min="25" max="220" value="100" class="tempo-slider" aria-label="Tempo BPM">
                     </div>
-
-                    <div class="preset-pills">
-                        <button type="button" class="btn-pill" data-mult="0.5">50%</button>
-                        <button type="button" class="btn-pill" data-mult="0.75">75%</button>
-                        <button type="button" class="btn-pill active" data-mult="1.0">100%</button>
-                        <button type="button" class="btn-pill" data-mult="1.25">125%</button>
-                    </div>
                 </div>
 
-                <!-- Right: Play-Along Piano Notes Toggle, Always-On Headphone Backing Band, Metronome & Piano Volume -->
+                <!-- Right: Play-Along Guide Notes Toggle -->
                 <div class="dock-right">
-                    <!-- Dedicated Play-Along Piano Guide Notes Toggle (Song Backing Music continues playing in headphones!) -->
-                    <button id="btnPlayAlongToggle" type="button" class="btn-play-along active" title="Play-Along Piano Notes (ON/OFF): Plays or mutes guide piano notes at the playhead while Song Backing Music continues playing in your headphones">
+                    <button id="btnPlayAlongToggle" type="button" class="btn-play-along active" title="Play-Along Guide Notes (ON/OFF): Plays or mutes guide notes at the playhead while Song Backing Music continues in your headphones">
                         <span class="play-along-dot"></span>
-                        <span class="play-along-label">Play-Along</span>
+                        <span class="play-along-label">Guide</span>
                         <span id="playAlongBadge" class="play-along-badge">ON</span>
                     </button>
-
-                    <!-- Headphone Background Song Accompaniment Control (Always ON by default) -->
-                    <div class="backing-audio-capsule" title="Headphone Song Backing Music: Stereo harmonic pad, bass &amp; groove that plays continuously even when Play-Along piano notes are OFF">
-                        <button id="btnBackingToggle" type="button" class="btn-backing-toggle active" aria-pressed="true" aria-label="Toggle Headphone Backing Music">
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
-                                <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
-                            </svg>
-                            <span>Backing</span>
-                            <span id="backingBadge" class="backing-badge">ON</span>
-                        </button>
-                        <input id="backingVolumeSlider" type="range" min="0" max="100" value="65" class="backing-slider" title="Headphone Backing Band Level" aria-label="Headphone Backing Music Volume">
-                    </div>
-
-                    <button id="btnMetronome" type="button" class="btn-icon active" title="Metronome Pulse (On/Off)" aria-label="Toggle Metronome">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M7 21h10L14.5 4h-5L7 21z"></path>
-                            <line x1="12" y1="16" x2="18.5" y2="7.5"></line>
-                        </svg>
-                    </button>
-
-                    <!-- Compact Audio Sync & Bluetooth Latency Calibration Pill -->
-                    <button id="btnOpenAudioSync" type="button" class="btn-audio-sync" title="Audio Sync &amp; Bluetooth Earbuds Latency Calibration" aria-haspopup="dialog" aria-controls="audioSyncModal">
-                        <span id="audioSyncDot" class="audio-sync-dot" aria-hidden="true"></span>
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M2 12h3l2-5 4 10 3-7 2 2h6"></path>
-                        </svg>
-                        <span class="audio-sync-label">Sync</span>
-                        <span id="audioSyncBadge" class="audio-sync-badge">0ms</span>
-                    </button>
-
-                    <!-- Compact Anytime Mid-Session Feedback Pill -->
-                    <button id="btnOpenFeedback" type="button" class="btn-feedback-dock" title="Rate this lesson or share optional session feedback" aria-haspopup="dialog" aria-controls="sessionFeedbackModal">
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
-                        </svg>
-                        <span class="feedback-dock-label">Feedback</span>
-                    </button>
-
-                    <div class="volume-wrap" title="Piano Synthesizer Volume">
-                        <svg class="volume-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-                            <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
-                            <path d="M18.5 6a8.5 8.5 0 0 1 0 12"></path>
-                        </svg>
-                        <input id="volumeSlider" type="range" min="0" max="100" value="80" class="volume-slider" title="Piano Volume" aria-label="Piano Volume">
-                    </div>
                 </div>
             </div>
         </footer>
+    </div>
+
+    <!-- ==================================================================
+         PAUSE-ON-OPEN STUDIO SETTINGS & TOOLS OVERLAY (Outside Header/Toolbar)
+         ================================================================== -->
+    <div id="studioSettingsModal" class="modal-overlay studio-settings-overlay" role="dialog" aria-modal="true" aria-labelledby="studioSettingsTitle" style="display: none;">
+        <div class="studio-settings-card">
+            <div class="studio-settings-header">
+                <div class="studio-settings-heading">
+                    <h2 id="studioSettingsTitle" class="studio-settings-title">Studio Settings &amp; Tools</h2>
+                    <span id="studioSettingsPausedPill" class="studio-settings-paused-pill" style="display: none;">Paused</span>
+                </div>
+                <button id="btnCloseStudioSettings" type="button" class="btn-close-modal" title="Close Studio Settings (Esc)" aria-label="Close Studio Settings">✕</button>
+            </div>
+
+            <div class="studio-settings-body">
+                <!-- Section 1: Audio & Mix -->
+                <section class="settings-section" aria-label="Audio and Mix">
+                    <h3 class="settings-section-title">Audio &amp; Mix</h3>
+
+                    <div class="settings-row">
+                        <div class="settings-row-label">
+                            <span class="settings-field-name">Guide Volume</span>
+                            <span class="settings-field-hint">Instrument synth &amp; audition level</span>
+                        </div>
+                        <div class="volume-wrap settings-slider-wrap" title="Instrument Guide Synthesizer Volume">
+                            <svg class="volume-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                                <path d="M15.5 8.5a5 5 0 0 1 0 7"></path>
+                                <path d="M18.5 6a8.5 8.5 0 0 1 0 12"></path>
+                            </svg>
+                            <input id="volumeSlider" type="range" min="0" max="100" value="80" class="volume-slider" title="Instrument Volume" aria-label="Instrument Volume">
+                        </div>
+                    </div>
+
+                    <div class="settings-row">
+                        <div class="settings-row-label">
+                            <span class="settings-field-name">Headphone Backing</span>
+                            <span class="settings-field-hint">Stereo band / Tanpura &amp; Tabla</span>
+                        </div>
+                        <div class="backing-audio-capsule settings-backing-capsule" title="Headphone Song Backing Music: Stereo harmonic pad, bass &amp; groove that plays continuously even when Play-Along guide notes are OFF">
+                            <button id="btnBackingToggle" type="button" class="btn-backing-toggle active" aria-pressed="true" aria-label="Toggle Headphone Backing Music">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <path d="M3 18v-6a9 9 0 0 1 18 0v6"></path>
+                                    <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"></path>
+                                </svg>
+                                <span>Backing</span>
+                                <span id="backingBadge" class="backing-badge">ON</span>
+                            </button>
+                            <input id="backingVolumeSlider" type="range" min="0" max="100" value="65" class="backing-slider" title="Headphone Backing Band Level" aria-label="Headphone Backing Music Volume">
+                        </div>
+                    </div>
+
+                    <div id="settingsVocalStemRow" class="settings-row" style="display: none;">
+                        <div class="settings-row-label">
+                            <span class="settings-field-name">Studio Vocals</span>
+                            <span id="settingsVocalRouteText" class="settings-field-hint">Headphones recommended</span>
+                        </div>
+                        <button id="btnSettingsVocalToggle" type="button" class="btn-studio-vocal-toggle active" aria-pressed="true" title="Toggle Singing Vocal Stem Audio">
+                            <span>Vocals</span>
+                            <span id="settingsVocalToggleBadge" class="studio-vocal-badge">ON</span>
+                        </button>
+                    </div>
+
+                    <div class="settings-row">
+                        <div class="settings-row-label">
+                            <span class="settings-field-name">Metronome Pulse</span>
+                            <span class="settings-field-hint">Audible beat click (Shortcut: M)</span>
+                        </div>
+                        <button id="btnMetronome" type="button" class="btn-icon settings-metronome-btn active" title="Metronome Pulse (On/Off)" aria-label="Toggle Metronome">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M7 21h10L14.5 4h-5L7 21z"></path>
+                                <line x1="12" y1="16" x2="18.5" y2="7.5"></line>
+                            </svg>
+                        </button>
+                    </div>
+
+                    <div class="settings-row settings-row-stack">
+                        <span class="settings-field-name">Tempo Presets</span>
+                        <div class="preset-pills settings-preset-pills">
+                            <button type="button" class="btn-pill" data-mult="0.5">50%</button>
+                            <button type="button" class="btn-pill" data-mult="0.75">75%</button>
+                            <button type="button" class="btn-pill active" data-mult="1.0">100%</button>
+                            <button type="button" class="btn-pill" data-mult="1.25">125%</button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Section 2: Microphone & Sync -->
+                <section class="settings-section" aria-label="Microphone and Audio Sync">
+                    <h3 class="settings-section-title">Microphone &amp; Sync</h3>
+
+                    <div class="settings-row">
+                        <div class="settings-row-label">
+                            <span class="settings-field-name">Mic Noise Gate</span>
+                            <span id="tunerCents" class="tuner-cents settings-tuner-cents">Calibrated</span>
+                        </div>
+                        <div class="mic-sens-wrap settings-mic-sens" title="Microphone Sensitivity / Noise Gate">
+                            <span class="sens-label">Gate</span>
+                            <input id="micSensSlider" type="range" min="1" max="100" value="75" class="sens-slider" aria-label="Microphone Noise Gate">
+                        </div>
+                    </div>
+
+                    <div class="settings-row">
+                        <div class="settings-row-label">
+                            <span class="settings-field-name">Audio &amp; Bluetooth Sync</span>
+                            <span class="settings-field-hint">Calibrate wireless earbud delay</span>
+                        </div>
+                        <button id="btnOpenAudioSync" type="button" class="btn-audio-sync" title="Audio Sync &amp; Bluetooth Earbuds Latency Calibration" aria-haspopup="dialog" aria-controls="audioSyncModal">
+                            <span id="audioSyncDot" class="audio-sync-dot" aria-hidden="true"></span>
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M2 12h3l2-5 4 10 3-7 2 2h6"></path>
+                            </svg>
+                            <span class="audio-sync-label">Sync</span>
+                            <span id="audioSyncBadge" class="audio-sync-badge">0ms</span>
+                        </button>
+                    </div>
+                </section>
+
+                <!-- Section 3: Instrument Tools -->
+                <section class="settings-section" aria-label="Instrument Tools">
+                    <h3 class="settings-section-title">Instrument Tools</h3>
+
+                    <!-- Vocal Voice Preset, Tonic Sa & Intonation Controls (Shown ONLY in Vocal Mode) -->
+                    <div id="vocalControlWrap" class="vocal-control-wrap settings-vocal-wrap" style="display: none;" role="group" aria-label="Vocal Voice and Tonic Sa Controls">
+                        <div class="vocal-voice-group" role="group" aria-label="Voice Preset">
+                            <button id="btnVoiceMale" type="button" class="vocal-voice-btn active" data-voice="male" aria-pressed="true" title="Male Voice Preset — Default Tonic Sa: C#3 (Kali 1 · 138.6 Hz)">Male · C#3</button>
+                            <button id="btnVoiceFemale" type="button" class="vocal-voice-btn" data-voice="female" aria-pressed="false" title="Female Voice Preset — Default Tonic Sa: G#3 (Kali 4 · 207.7 Hz)">Female · G#3</button>
+                        </div>
+                        <select id="vocalSaSelect" class="vocal-sa-select" aria-label="Select Tonic Sa Scale" title="Select Tonic Sa (Harmonium Kali / Safed Scale)">
+                            <!-- Populated dynamically -->
+                        </select>
+                        <button id="btnVocalTuningToggle" type="button" class="vocal-tuning-btn active" aria-pressed="true" title="Toggle Intonation System: Just Intonation (5-Limit Tanpura Ratios) vs 12-TET Equal Temperament">Just</button>
+                    </div>
+
+                    <div class="settings-tools-grid">
+                        <!-- Dedicated Interactive Fretboard Lab (Shown ONLY for Guitar & Ukulele) -->
+                        <button id="btnOpenFretboardLab" type="button" class="settings-tool-btn" style="display: none;" title="Open full-width Interactive Fretboard &amp; Chord Explorer">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <rect x="2" y="6" width="20" height="12" rx="2"></rect>
+                                <line x1="7" y1="6" x2="7" y2="18"></line>
+                                <line x1="12" y1="6" x2="12" y2="18"></line>
+                                <line x1="17" y1="6" x2="17" y2="18"></line>
+                                <line x1="2" y1="10" x2="22" y2="10"></line>
+                                <line x1="2" y1="14" x2="22" y2="14"></line>
+                            </svg>
+                            <span>Interactive Fretboard</span>
+                        </button>
+
+                        <!-- Interactive Ukulele Tuner (Shown ONLY in Ukulele Mode) -->
+                        <button id="btnOpenUkuleleTuner" type="button" class="btn-trainer-header btn-tuner-header settings-tool-btn" style="display: none;" title="Open Interactive Ukulele Tuner (G-C-E-A, Low-G, D-Tuning, Baritone &amp; Chromatic · Shortcut: Shift+T)">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M9 3v7a3 3 0 0 0 6 0V3"></path>
+                                <line x1="12" y1="13" x2="12" y2="21"></line>
+                                <circle cx="12" cy="21" r="1"></circle>
+                            </svg>
+                            <span>Precision Tuner</span>
+                            <span id="studioTunerBadge" class="trainer-progress-pill tuner-preset-pill">G·C·E·A</span>
+                        </button>
+
+                        <!-- Interactive Acoustic Guitar Tuner (Shown ONLY in Guitar Mode) -->
+                        <button id="btnOpenGuitarTuner" type="button" class="btn-trainer-header btn-tuner-header btn-guitar-tuner-header settings-tool-btn" style="display: none;" title="Open Interactive Acoustic Guitar Tuner (Standard, Drop D, Eb, DADGAD, Open G, Open D &amp; Chromatic · Shortcut: Shift+T)">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M9 3v7a3 3 0 0 0 6 0V3"></path>
+                                <line x1="12" y1="13" x2="12" y2="21"></line>
+                                <circle cx="12" cy="21" r="1"></circle>
+                            </svg>
+                            <span>Precision Tuner</span>
+                            <span id="studioGuitarTunerBadge" class="trainer-progress-pill tuner-preset-pill">E·A·D·G·B·E</span>
+                        </button>
+
+                        <!-- Acoustic Data Collection & Sound Calibration Trainer (Moved completely out of live play!) -->
+                        <button id="btnOpenTrainer" type="button" class="btn-trainer-header settings-tool-btn" title="Open Acoustic Data Collection &amp; Sound Calibration Trainer">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M2 12h3l2.5-6 4 12 3.5-9 2.5 3H22"></path>
+                            </svg>
+                            <span>Data Trainer</span>
+                            <span id="trainerProgressBadge" class="trainer-progress-pill">0/28</span>
+                        </button>
+                    </div>
+
+                    <!-- Color Legend Guide (Fingers / Swaras) -->
+                    <div id="studioRightHints" class="studio-right-hints settings-legend-row">
+                        <button id="fingerLegendPill" type="button" class="finger-legend-pill is-interactive" aria-haspopup="dialog" aria-expanded="false" aria-controls="fingerLegendPopover" title="Click to open Finger Color Guide">
+                            <span class="finger-legend-title">Fingers</span>
+                            <span id="fingerChip0" class="finger-chip chip-thumb">T</span>
+                            <span class="finger-chip chip-index">1</span>
+                            <span class="finger-chip chip-middle">2</span>
+                            <span class="finger-chip chip-ring">3</span>
+                            <span class="finger-chip chip-pinky">4</span>
+                            <span class="finger-legend-help-glyph" aria-hidden="true">?</span>
+                        </button>
+                        <div id="vocalLegendPill" class="finger-legend-pill vocal-legend-pill" style="display: none;" title="Hindustani Swara Palette — Sa/Pa = Achal Drone Anchors (Sage) • R/G/m &amp; D/N = Shuddha (Azure/Gold) • r/g/d/n = Komal (Indigo) • M = Tivra Ma (Rose)">
+                            <span class="finger-legend-title">Swaras</span>
+                            <span class="vocal-legend-chip chip-achal">Sa/Pa</span>
+                            <span class="vocal-legend-chip chip-shuddha">Shuddha</span>
+                            <span class="vocal-legend-chip chip-komal">Komal</span>
+                            <span class="vocal-legend-chip chip-tivra">Tivra</span>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- Section 4: Session & Piece -->
+                <section class="settings-section" aria-label="Session and Piece">
+                    <h3 class="settings-section-title">Session &amp; Piece</h3>
+
+                    <div class="settings-tools-grid">
+                        <button id="btnOpenFeedback" type="button" class="btn-feedback-dock settings-tool-btn" title="Rate this lesson or share optional session feedback" aria-haspopup="dialog" aria-controls="sessionFeedbackModal">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+                            </svg>
+                            <span class="feedback-dock-label">Session Feedback</span>
+                        </button>
+
+                        <button id="btnOpenImport" type="button" class="btn-import-header settings-tool-btn" title="Import Sheet Music, MIDI, or MusicXML">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <line x1="12" y1="5" x2="12" y2="19"></line>
+                                <line x1="5" y1="12" x2="19" y2="12"></line>
+                            </svg>
+                            <span>Import Score</span>
+                        </button>
+
+                        <button id="btnStudioFreeMode" type="button" class="btn-crumb-subtle settings-tool-btn" style="display: none;" title="Exit Lesson Mode to Free Studio &amp; Song Library">
+                            <span>Switch to Free Studio</span>
+                        </button>
+                    </div>
+
+                    <span class="header-shortcuts-hint settings-shortcuts-hint">
+                        <kbd>Space</kbd> Play <span id="shortcutHandItem"><span class="hint-sep">·</span> <kbd>L</kbd><kbd>R</kbd> <span id="shortcutsHandsLabel">Hands</span></span> <span class="hint-sep">·</span> <kbd>M</kbd> Metronome <span class="hint-sep">·</span> <kbd>Esc</kbd> Close
+                    </span>
+                </section>
+            </div>
+
+            <div class="studio-settings-footer">
+                <span id="studioSettingsFooterHint" class="studio-settings-footer-hint">Changes apply immediately.</span>
+                <button id="btnStudioSettingsDone" type="button" class="btn-studio-settings-done">Done</button>
+            </div>
+        </div>
     </div>
 
     <!-- ==================================================================
@@ -973,6 +1149,7 @@ Bass: B2:0.5, G2:0.5, B2:0.5, D3:1 | A2:1.5, B2:0.5 | B2:1, G2:0.5, B2:0.5 | D3:
                 </svg>
                 <span id="chordHelpAuditionLabel">Hear Down Strum</span>
             </button>
+            <button id="btnChordHelpExploreFretboard" type="button" class="btn-chord-help-fretboard" title="Open this chord in Interactive Fretboard Lab">Explore on Fretboard →</button>
             <span id="chordHelpFooterHint" class="chord-help-footer-hint">Click brick to pin · Esc</span>
         </div>
     </aside>

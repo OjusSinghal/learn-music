@@ -153,6 +153,67 @@ export class NoteEvaluator {
     }
 
     /**
+     * Inspects a song's notes to determine which hands/lanes are actually present.
+     * In Hindustani Vocal mode, left/right map to Tanpura/Tabla accompaniment layers and are always toggleable.
+     */
+    static getSongAvailableHands(song, instrument = "piano") {
+        const explicitInst = (typeof instrument === "string" && instrument.trim())
+            ? instrument.trim().toLowerCase()
+            : "";
+        const songInst = (song && typeof song.instrument === "string" && song.instrument.trim())
+            ? song.instrument.trim().toLowerCase()
+            : "";
+        const resolvedInst = (explicitInst && explicitInst !== "piano")
+            ? explicitInst
+            : (songInst || explicitInst || "piano");
+
+        if (resolvedInst === "vocal") {
+            return {
+                left: true,
+                right: true,
+                leftCount: 0,
+                rightCount: 0,
+                hasBoth: true,
+                canToggle: true
+            };
+        }
+
+        const notes = (song && Array.isArray(song.notes)) ? song.notes : [];
+        let leftCount = 0;
+        let rightCount = 0;
+        for (let i = 0; i < notes.length; i++) {
+            const n = notes[i];
+            if (!n) continue;
+            const hand = NoteEvaluator.getNoteHand(n);
+            if (hand === "left") leftCount++;
+            else if (hand === "right") rightCount++;
+        }
+
+        if (leftCount === 0 && rightCount === 0) {
+            return {
+                left: true,
+                right: true,
+                leftCount: 0,
+                rightCount: 0,
+                hasBoth: false,
+                canToggle: false
+            };
+        }
+
+        const left = leftCount > 0;
+        const right = rightCount > 0;
+        const hasBoth = left && right;
+        return {
+            left,
+            right,
+            leftCount,
+            rightCount,
+            hasBoth,
+            canToggle: hasBoth
+        };
+    }
+
+    /**
      * Returns true when the loaded piece is a Ukulele song/arrangement.
      */
     isUkuleleSong() {

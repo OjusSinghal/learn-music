@@ -110,6 +110,7 @@ export class PianoStageRenderer {
 
         // Independent hand state ("left" = lower/bass, "right" = upper/treble)
         this.activeHands = { left: true, right: true };
+        this.availableHands = { left: true, right: true, leftCount: 0, rightCount: 0, hasBoth: true, canToggle: true };
         this.onToggleHand = options.onToggleHand || null;
         this._disabledBadgeRects = [];
 
@@ -186,6 +187,26 @@ export class PianoStageRenderer {
         this.particles = this.particles.filter(keepHand);
         this.ripples = this.ripples.filter(keepHand);
         this.ghostMarks = this.ghostMarks.filter(keepHand);
+    }
+
+    setAvailableHands(avail = null) {
+        if (!avail || typeof avail !== "object") {
+            this.availableHands = { left: true, right: true, leftCount: 0, rightCount: 0, hasBoth: true, canToggle: true };
+            return { ...this.availableHands };
+        }
+        const left = avail.left !== false;
+        const right = avail.right !== false;
+        const hasBoth = avail.hasBoth !== undefined ? Boolean(avail.hasBoth) : (left && right);
+        const canToggle = avail.canToggle !== undefined ? Boolean(avail.canToggle) : hasBoth;
+        this.availableHands = {
+            left,
+            right,
+            leftCount: Number.isFinite(avail.leftCount) ? avail.leftCount : 0,
+            rightCount: Number.isFinite(avail.rightCount) ? avail.rightCount : 0,
+            hasBoth,
+            canToggle
+        };
+        return { ...this.availableHands };
     }
 
     getNoteHand(note) {
@@ -443,7 +464,8 @@ export class PianoStageRenderer {
             isWaiting,
             waitTargetNote,
             waitTargetChord,
-            activeHands
+            activeHands,
+            availableHands
         } = gameState;
 
         if (activeHands) {
@@ -451,6 +473,9 @@ export class PianoStageRenderer {
                 left: activeHands.left !== false,
                 right: activeHands.right !== false
             };
+        }
+        if (availableHands) {
+            this.setAvailableHands(availableHands);
         }
         const rightEnabled = this.activeHands.right;
         const leftEnabled = this.activeHands.left;
@@ -470,7 +495,7 @@ export class PianoStageRenderer {
         ctx.fillRect(0, 0, w, h);
 
         const hasLyrics = Boolean(song && Array.isArray(song.lyrics) && song.lyrics.length > 0);
-        const bottomLyricsPadding = hasLyrics ? 34 : 0;
+        const bottomLyricsPadding = hasLyrics ? 12 : 0;
         const playheadX = this.getPlayheadX();
         const staffSpacing = Math.min(16, Math.max(11, Math.floor((h - bottomLyricsPadding) / 32)));
 
@@ -481,7 +506,7 @@ export class PianoStageRenderer {
         ctx.fillStyle = ambientGrad;
         ctx.fillRect(0, 0, w, h);
 
-        // Layout zones (reserve 34px bottom clearance when synced karaoke lyrics are active)
+        // Layout zones (subtle 12px clearance above flex-sibling .stage-bottom-bar lyrics ribbon)
         const topBarHeight = 40;
         const availableHeight = Math.max(120, h - topBarHeight - bottomLyricsPadding);
         const trebleBandY = topBarHeight;
@@ -763,6 +788,9 @@ export class PianoStageRenderer {
     }
 
     _drawDisabledHandBadge(ctx, hand, screenWidth, bandY) {
+        if (!this.availableHands || !this.availableHands.hasBoth || this.availableHands[hand] === false) {
+            return;
+        }
         const isRight = hand === "right";
         const shortcut = isRight ? "R" : "L";
         const label = isRight
@@ -1580,9 +1608,9 @@ export class PianoStageRenderer {
             ctx.fill();
         }
 
-        // Single-Hand Practice Indicator Pill next to Multiplier when one or both hands are toggled off
+        // Single-Hand Practice Indicator Pill next to Multiplier when one or both hands are toggled off on a two-hand piece
         const hands = (leadInState && leadInState.activeHands) ? leadInState.activeHands : this.activeHands;
-        if (hands && (!hands.left || !hands.right)) {
+        if (this.availableHands && this.availableHands.hasBoth && hands && (!hands.left || !hands.right)) {
             ctx.save();
             const handText = hands.left && !hands.right
                 ? "Left Hand Only"

@@ -185,6 +185,7 @@ for req_asset in (
     "js/curriculum/real_songs_l1_l2.js",
     "js/curriculum/real_songs_l3.js",
     "js/audio/timing_drift_monitor.js",
+    "js/engine/tempo_assist_monitor.js",
     "js/gamification/feedback.js",
     "js/vendor/LICENSES.md",
     "js/vendor/signalsmith_stretch/SignalsmithStretch.mjs",
@@ -309,8 +310,8 @@ app_ids = set(re.findall(r'getElementById\(\s*"([^"]+)"\s*\)', app_js_text))
 missing_ids = sorted(app_ids - html_ids)
 if missing_ids:
     raise RuntimeError(f"js/app.js references missing DOM IDs in index.html: {missing_ids}")
-if len(app_ids) < 268:
-    raise RuntimeError(f"Expected at least 268 getElementById bindings in js/app.js, found {len(app_ids)}")
+if len(app_ids) < 300:
+    raise RuntimeError(f"Expected at least 300 getElementById bindings in js/app.js, found {len(app_ids)}")
 
 VOID_TAGS = {
     "area", "base", "br", "col", "embed", "hr", "img",
@@ -360,7 +361,18 @@ for global_id in ("btnBrandHome", "navBtnHome", "navBtnLearn", "navBtnSongs", "n
     if "app-header" not in layout_parser.id_ancestors.get(global_id, (set(), set()))[1]:
         raise RuntimeError(f"Expected #{global_id} inside global .app-header")
 
-for kb_host_id in ("pianoKeyboard", "ukuleleFretboard", "guitarFretboard", "vocalSwaraBoard"):
+for kb_host_id in (
+    "pianoKeyboard",
+    "ukuleleFretboard",
+    "guitarFretboard",
+    "vocalSwaraBoard",
+    "fretboardLabHeader",
+    "fretboardLabTitle",
+    "fretboardLabTuningBadge",
+    "fretboardLabChordChips",
+    "btnFretboardLabStrum",
+    "btnCloseFretboardLab",
+):
     if "keyboard-section" not in layout_parser.id_ancestors.get(kb_host_id, (set(), set()))[1]:
         raise RuntimeError(f"Expected #{kb_host_id} inside #viewStudio .keyboard-section")
 
@@ -375,35 +387,85 @@ for studio_bar_id in (
     "studioCurriculumBar",
     "studioDemoPartSwitcher",
     "btnStudioChordGuide",
-    "btnStudioFreeMode",
     "studioStrumPatternPill",
     "studioStrumPatternName",
     "studioStrumPatternNotation",
     "studioSongSelectWrap",
-    "btnOpenImport",
-    "vocalControlWrap",
-    "btnVoiceMale",
-    "btnVoiceFemale",
-    "vocalSaSelect",
-    "btnVocalTuningToggle",
-    "btnOpenUkuleleTuner",
-    "studioTunerBadge",
-    "btnOpenGuitarTuner",
-    "studioGuitarTunerBadge",
-    "btnOpenTrainer",
+    "studioVocalSaPill",
+    "studioVocalSaPillText",
+    "studioMidiBadge",
     "btnMicToggle",
     "tunerDisplay",
-    "micSensSlider",
-    "studioRightHints",
-    "fingerLegendPill",
-    "fingerChip0",
-    "vocalLegendPill",
+    "btnOpenStudioSettings",
+    "studioSettingsWarnDot",
+    "studioSettingsSyncBadge",
 ):
     anc_ids, anc_cls = layout_parser.id_ancestors.get(studio_bar_id, (set(), set()))
     if "app-header" in anc_cls:
         raise RuntimeError(f"Studio element #{studio_bar_id} must NOT sit inside global .app-header")
     if "viewStudio" not in anc_ids or "studio-toolbar" not in anc_cls:
         raise RuntimeError(f"Expected #{studio_bar_id} inside #viewStudio > .studio-toolbar")
+
+# Secondary Studio tools (esp. Data Trainer) must NOT clutter live .studio-toolbar or .app-header
+for excluded_toolbar_id in (
+    "btnOpenTrainer",
+    "btnOpenImport",
+    "btnStudioFreeMode",
+    "vocalControlWrap",
+    "btnOpenUkuleleTuner",
+    "btnOpenGuitarTuner",
+    "micSensSlider",
+    "studioRightHints",
+    "fingerLegendPill",
+    "vocalLegendPill",
+):
+    anc_ids_ex, anc_cls_ex = layout_parser.id_ancestors.get(excluded_toolbar_id, (set(), set()))
+    if "app-header" in anc_cls_ex or "studio-toolbar" in anc_cls_ex:
+        raise RuntimeError(f"Secondary Studio tool #{excluded_toolbar_id} must NOT sit inside .app-header or .studio-toolbar")
+
+# Pause-on-open #studioSettingsModal must sit strictly outside .app-header and .studio-toolbar
+if "studioSettingsModal" not in html_ids:
+    raise RuntimeError("Missing required #studioSettingsModal in index.html")
+settings_root_anc_ids, settings_root_anc_cls = layout_parser.id_ancestors.get("studioSettingsModal", (set(), set()))
+if "app-header" in settings_root_anc_cls or "studio-toolbar" in settings_root_anc_cls:
+    raise RuntimeError("#studioSettingsModal must NOT sit inside .app-header or .studio-toolbar")
+
+for settings_child_id in (
+    "studioSettingsTitle",
+    "studioSettingsPausedPill",
+    "btnCloseStudioSettings",
+    "btnStudioSettingsDone",
+    "studioSettingsFooterHint",
+    "settingsVocalStemRow",
+    "btnSettingsVocalToggle",
+    "btnOpenTrainer",
+    "btnOpenAudioSync",
+    "btnOpenFeedback",
+    "btnOpenFretboardLab",
+    "btnOpenUkuleleTuner",
+    "btnOpenGuitarTuner",
+    "btnOpenImport",
+    "btnStudioFreeMode",
+    "vocalControlWrap",
+    "btnVoiceMale",
+    "btnVoiceFemale",
+    "vocalSaSelect",
+    "btnVocalTuningToggle",
+    "micSensSlider",
+    "backingVolumeSlider",
+    "volumeSlider",
+    "btnBackingToggle",
+    "btnMetronome",
+    "studioRightHints",
+    "fingerLegendPill",
+    "fingerChip0",
+    "vocalLegendPill",
+):
+    if settings_child_id not in html_ids:
+        raise RuntimeError(f"Missing required Studio Settings element #{settings_child_id} in index.html")
+    anc_ids_s, anc_cls_s = layout_parser.id_ancestors.get(settings_child_id, (set(), set()))
+    if "studioSettingsModal" not in anc_ids_s or "app-header" in anc_cls_s or "studio-toolbar" in anc_cls_s:
+        raise RuntimeError(f"Expected #{settings_child_id} inside #studioSettingsModal and outside .app-header/.studio-toolbar")
 
 for popover_id in (
     "chordHelpPopover",
@@ -436,7 +498,20 @@ for scrub_id in ("timeCurrent", "timelineSlider", "timeTotal"):
     if "dock-scrubber-row" not in layout_parser.id_ancestors.get(scrub_id, (set(), set()))[1]:
         raise RuntimeError(f"Expected #{scrub_id} inside .dock-scrubber-row")
 
-for main_dock_id in ("btnPlayPause", "btnModeFlow", "btnHandLeft", "tempoSlider", "btnPlayAlongToggle", "btnBackingToggle", "backingVolumeSlider", "btnOpenAudioSync", "btnOpenFeedback", "volumeSlider"):
+for main_dock_id in (
+    "btnPlayPause",
+    "btnRestart",
+    "btnModeFlow",
+    "btnModeWait",
+    "handSwitchGroup",
+    "btnHandLeft",
+    "btnHandRight",
+    "btnTempoDown",
+    "tempoReadout",
+    "btnTempoUp",
+    "tempoSlider",
+    "btnPlayAlongToggle",
+):
     anc_ids_dock, anc_cls_dock = layout_parser.id_ancestors.get(main_dock_id, (set(), set()))
     if "dock-main-row" not in anc_cls_dock or "app-header" in anc_cls_dock or "studio-toolbar" in anc_cls_dock:
         raise RuntimeError(f"Expected #{main_dock_id} inside .dock-main-row and outside .app-header/.studio-toolbar")
@@ -503,6 +578,13 @@ for stage_overlay_id in (
     "timingDriftDetail",
     "btnTimingDriftSync",
     "btnTimingDriftDismiss",
+    "tempoAssistToast",
+    "tempoAssistTitle",
+    "tempoAssistBpmBadge",
+    "tempoAssistDetail",
+    "btnTempoAssistDecrease",
+    "btnTempoAssistKeep",
+    "btnTempoAssistSuppress",
 ):
     anc_ids, anc_cls = layout_parser.id_ancestors.get(stage_overlay_id, (set(), set()))
     if "viewStudio" not in anc_ids or "main-stage" not in anc_cls or "app-header" in anc_cls or "studio-toolbar" in anc_cls:
@@ -584,11 +666,15 @@ for required_css in (
     ".studio-speaker-safe-pill",
     ".timing-drift-toast",
     "--stage-bottom-bar-h",
+    ".btn-studio-settings",
+    ".tempo-assist-toast",
+    ".is-fretboard-lab",
+    ".has-speaker-pill",
 ):
     if required_css not in css_text:
         raise RuntimeError(f"Missing required layout rule '{required_css}' in style.css")
 
-for required_js in ("updateStudioCurriculumBar", "updateStudioStrumPatternIndicator", "bindChordHelpEvents", "closeChordHelpPopover", "bindChordUnlockEvents", "openChordUnlockModal", "closeChordUnlockModal", "_renderPianoChordSvg", "bindFingerLegendEvents", "openFingerLegendPopover", "closeFingerLegendPopover", "_handleStudioResize", "clearToasts", "openUkuleleTuner", "openGuitarTuner", "openActiveInstrumentTuner", "openAudioSyncModal", "handleAudioRouteChange", "bindSessionFeedbackEvents", "openSessionFeedbackModal", "closeSessionFeedbackModal", "showTimingDriftToast", "hideTimingDriftToast", "dismissTimingDriftToast"):
+for required_js in ("updateStudioCurriculumBar", "updateStudioStrumPatternIndicator", "bindChordHelpEvents", "closeChordHelpPopover", "bindChordUnlockEvents", "openChordUnlockModal", "closeChordUnlockModal", "_renderPianoChordSvg", "bindFingerLegendEvents", "openFingerLegendPopover", "closeFingerLegendPopover", "_handleStudioResize", "clearToasts", "openUkuleleTuner", "openGuitarTuner", "openActiveInstrumentTuner", "openAudioSyncModal", "handleAudioRouteChange", "bindSessionFeedbackEvents", "openSessionFeedbackModal", "closeSessionFeedbackModal", "showTimingDriftToast", "hideTimingDriftToast", "dismissTimingDriftToast", "openStudioSettingsModal", "closeStudioSettingsModal", "openFretboardLab", "closeFretboardLab", "showTempoAssistToast", "hideTempoAssistToast", "dismissTempoAssistToast"):
     if required_js not in app_js_text:
         raise RuntimeError(f"Missing required UI lifecycle method '{required_js}' in js/app.js")
 
@@ -625,7 +711,7 @@ for required_srv in ("ThreadingTCPServer", "request_queue_size = 128", "daemon_t
 
 print(
     f"Python syntax, ThreadingTCPServer(q=128), nested docs & zero-broken-links, 50 L1-L3 stems, zero-harsh-red/zero-alert invariants ({len(scan_files)} files), "
-    f"DOM IDs ({len(app_ids)}/{len(app_ids)} matched), and .app-header/.studio-toolbar/#timingDriftToast/2-row dock layout OK."
+    f"DOM IDs ({len(app_ids)}/{len(app_ids)} matched), and .app-header/.studio-toolbar/#studioSettingsModal/#tempoAssistToast/#timingDriftToast/2-row dock layout OK."
 )
 PYEOF
 
@@ -653,6 +739,7 @@ required = [
     str(app_dir / "js" / "audio" / "sampled_band_engine.js"),
     str(app_dir / "js" / "audio" / "stem_track_player.js"),
     str(app_dir / "js" / "audio" / "timing_drift_monitor.js"),
+    str(app_dir / "js" / "engine" / "tempo_assist_monitor.js"),
     str(app_dir / "js" / "vendor" / "spessasynth" / "spessasynth_lib.js"),
     str(app_dir / "js" / "vendor" / "spessasynth" / "spessasynth_core.js"),
     str(app_dir / "js" / "vendor" / "spessasynth" / "spessasynth_processor.min.js"),
@@ -698,8 +785,8 @@ required = [
 for req in required:
     if req not in js_files:
         raise RuntimeError(f"Missing required ES module: {req}")
-if len(js_files) < 76:
-    raise RuntimeError(f"Expected at least 76 ES modules under js/, found {len(js_files)}")
+if len(js_files) < 77:
+    raise RuntimeError(f"Expected at least 77 ES modules under js/, found {len(js_files)}")
 signalsmith_mjs = app_dir / "js" / "vendor" / "signalsmith_stretch" / "SignalsmithStretch.mjs"
 if not signalsmith_mjs.exists():
     raise RuntimeError(f"Missing required vendored worklet: {signalsmith_mjs}")
@@ -1034,6 +1121,11 @@ import {
     TimingDriftMonitor,
     TIMING_DRIFT_DEFAULTS
 } from "${IMPORT_PREFIX}/js/audio/timing_drift_monitor.js";
+import {
+    TempoAssistMonitor,
+    TEMPO_ASSIST_DEFAULTS,
+    TEMPO_ASSIST_STORAGE_KEY
+} from "${IMPORT_PREFIX}/js/engine/tempo_assist_monitor.js";
 import {
     ProgressManager,
     CURRENT_CURRICULUM_VERSION,
@@ -4115,6 +4207,9 @@ for (const [rName, rInst] of [
     ["Guitar", gtrRenderer],
     ["Vocal", vocRenderer]
 ]) {
+    if (typeof rInst.setActiveHands === "function") {
+        rInst.setActiveHands({ left: true, right: true });
+    }
     rInst.hitTexts = [];
     rInst.particles = [];
     rInst.ripples = [];
@@ -5814,6 +5909,245 @@ if (
     throw new Error("Missing SampledBandEngine, StemTrackPlayer, or AcousticGuideSampler exports/presets");
 }
 print(`PASS Demo v2 Famous Beginner Demos: ${DEMO_SONGS_CATALOG.length} lessons (${lyricalDemoCount} Lyrical + ${instrumentalDemoCount} Instrumental), ${totalDemoParts} parts, ${totalDemoNotes} notes (0% bleed, 0 ms sync, Vocal isolated, SF3 + Stem + AcousticGuideSampler verified).`);
+
+// === Single-Lane Hand Gating, TempoAssistMonitor & Live Fretboard Highlight Suppression Suite ===
+{
+    // (a) NoteEvaluator.getSongAvailableHands & GameEngine single-lane hand gating
+    const pnoRhsOnly = {
+        id: "test_pno_rh",
+        title: "Piano RH Only",
+        bpm: 100,
+        notes: [
+            { pitch: 60, time: 0.5, duration: 0.5, hand: "right" },
+            { pitch: 64, time: 1.0, duration: 0.5, hand: "right" }
+        ]
+    };
+    const ukuChordsOnly = {
+        id: "test_uku_chords",
+        title: "Ukulele Chords Only",
+        bpm: 96,
+        notes: [
+            { pitch: 60, time: 0.5, duration: 0.5, hand: "left", lane: "chords", string: 2, fret: 0, playStyle: "strum", chordSymbol: "C", chordGroupId: "cg_1" },
+            { pitch: 64, time: 0.5, duration: 0.5, hand: "left", lane: "chords", string: 1, fret: 0, playStyle: "strum", chordSymbol: "C", chordGroupId: "cg_1" }
+        ]
+    };
+    const gtrCombined = {
+        id: "test_gtr_combined",
+        title: "Guitar Combined",
+        bpm: 92,
+        notes: [
+            { pitch: 40, time: 0.5, duration: 0.5, hand: "left", lane: "chords", string: 5, fret: 0, playStyle: "strum", chordSymbol: "Em", chordGroupId: "g_1" },
+            { pitch: 64, time: 1.5, duration: 0.5, hand: "right", lane: "melody", string: 0, fret: 0, playStyle: "melody" }
+        ]
+    };
+    const vocSong = {
+        id: "test_voc_song",
+        title: "Vocal Bandish",
+        bpm: 80,
+        notes: [
+            { pitch: 61, time: 0.5, duration: 1.0, hand: "right" }
+        ]
+    };
+
+    const availPno = NoteEvaluator.getSongAvailableHands(pnoRhsOnly, "piano");
+    const availUku = NoteEvaluator.getSongAvailableHands(ukuChordsOnly, "ukulele");
+    const availGtr = NoteEvaluator.getSongAvailableHands(gtrCombined, "guitar");
+    const availVoc = NoteEvaluator.getSongAvailableHands(vocSong, "vocal");
+    if (
+        availPno.left !== false || availPno.right !== true || availPno.hasBoth !== false || availPno.canToggle !== false ||
+        availUku.left !== true || availUku.right !== false || availUku.hasBoth !== false || availUku.canToggle !== false ||
+        availGtr.left !== true || availGtr.right !== true || availGtr.hasBoth !== true || availGtr.canToggle !== true ||
+        availVoc.left !== true || availVoc.right !== true || availVoc.hasBoth !== true || availVoc.canToggle !== true
+    ) {
+        throw new Error(`NoteEvaluator.getSongAvailableHands contract mismatch: ${JSON.stringify({ availPno, availUku, availGtr, availVoc })}`);
+    }
+
+    const mockKeyboard = {
+        activeKeys: new Map(),
+        targetCalls: [],
+        clearCount: 0,
+        setTargetNotes(notes) { this.targetCalls.push(Array.isArray(notes) ? notes.slice() : []); },
+        clearTargetHighlights() { this.clearCount += 1; },
+        clearAll() { this.clearCount += 1; },
+        setActiveKey() {},
+        setHitFeedback() {}
+    };
+    const mockRenderer = {
+        lastAvailableHands: null,
+        setAvailableHands(a) { this.lastAvailableHands = { ...a }; },
+        setActiveHands() {},
+        render() {}
+    };
+    const mockSynth = {
+        playNote() {},
+        playChord() {},
+        stopAll() {},
+        releaseAll() {},
+        ensureAudioContext() { return null; }
+    };
+    const ge = new GameEngine(mockRenderer, mockKeyboard, mockSynth);
+
+    // Piano RH-only: forces right=true/left=false, refuses toggling absent left or muting sole right
+    ge.setInstrumentContext({ instrument: "piano", renderer: mockRenderer, keyboard: mockKeyboard, synth: mockSynth });
+    ge.loadSong(pnoRhsOnly);
+    if (ge.activeHands.left !== false || ge.activeHands.right !== true) {
+        throw new Error(`Expected Piano RH-only to force {left:false,right:true}, got ${JSON.stringify(ge.activeHands)}`);
+    }
+    ge.toggleHand("left");
+    ge.toggleHand("right");
+    ge.setHandEnabled("right", false);
+    if (ge.activeHands.left !== false || ge.activeHands.right !== true) {
+        throw new Error(`Single-lane Piano toggle must refuse absent/sole-lane mutations: ${JSON.stringify(ge.activeHands)}`);
+    }
+
+    // Ukulele Chords-only: forces left=true/right=false, refuses toggling absent right or muting sole left
+    ge.setInstrumentContext({ instrument: "ukulele", renderer: mockRenderer, keyboard: mockKeyboard, synth: mockSynth });
+    ge.loadSong(ukuChordsOnly);
+    if (ge.activeHands.left !== true || ge.activeHands.right !== false) {
+        throw new Error(`Expected Ukulele Chords-only to force {left:true,right:false}, got ${JSON.stringify(ge.activeHands)}`);
+    }
+    ge.toggleHand("right");
+    ge.setHandEnabled("left", false);
+    if (ge.activeHands.left !== true || ge.activeHands.right !== false) {
+        throw new Error(`Single-lane Ukulele toggle must refuse absent/sole-lane mutations: ${JSON.stringify(ge.activeHands)}`);
+    }
+
+    // Guitar Combined (2-lane): restores both ON after forced single-lane, allows toggling either, refuses both-OFF
+    ge.setInstrumentContext({ instrument: "guitar", renderer: mockRenderer, keyboard: mockKeyboard, synth: mockSynth });
+    ge.loadSong(gtrCombined);
+    if (ge.activeHands.left !== true || ge.activeHands.right !== true) {
+        throw new Error(`Expected 2-lane Guitar song to restore both hands ON, got ${JSON.stringify(ge.activeHands)}`);
+    }
+    ge.setHandEnabled("right", false);
+    if (ge.activeHands.left !== true || ge.activeHands.right !== false) {
+        throw new Error(`Expected 2-lane Guitar to allow disabling right lane, got ${JSON.stringify(ge.activeHands)}`);
+    }
+    ge.setHandEnabled("left", false);
+    if (ge.activeHands.left !== true || ge.activeHands.right !== false) {
+        throw new Error(`Expected 2-lane Guitar to refuse turning BOTH lanes OFF, got ${JSON.stringify(ge.activeHands)}`);
+    }
+
+    // Vocal Tanpura/Tabla: stays freely toggleable (including both OFF) even though vocal notes are R-only
+    ge.setInstrumentContext({ instrument: "vocal", renderer: mockRenderer, keyboard: mockKeyboard, synth: mockSynth });
+    ge.loadSong(vocSong);
+    ge.setHandEnabled("left", false);
+    ge.setHandEnabled("right", false);
+    if (ge.activeHands.left !== false || ge.activeHands.right !== false) {
+        throw new Error(`Vocal Tanpura/Tabla toggles must stay freely toggleable, got ${JSON.stringify(ge.activeHands)}`);
+    }
+
+    // (b) GameEngine.setLiveKeyboardHighlightsEnabled(false) suppresses live playback highlights while preserving previewChordOnFretboard
+    ge.setInstrumentContext({ instrument: "guitar", renderer: mockRenderer, keyboard: mockKeyboard, synth: mockSynth });
+    ge.loadSong(gtrCombined);
+    mockKeyboard.targetCalls.length = 0;
+    const clearsBefore = mockKeyboard.clearCount;
+    ge.setLiveKeyboardHighlightsEnabled(false);
+    if (ge.liveKeyboardHighlightsEnabled !== false || mockKeyboard.clearCount <= clearsBefore) {
+        throw new Error("setLiveKeyboardHighlightsEnabled(false) must disable live highlights and clear fretboard");
+    }
+    mockKeyboard.targetCalls.length = 0;
+    ge.updateKeyboardTargetHighlights();
+    if (mockKeyboard.targetCalls.length !== 0) {
+        throw new Error(`Live playback highlight updates must be suppressed when disabled, got ${mockKeyboard.targetCalls.length} calls`);
+    }
+    const previewOk = ge.previewChordOnFretboard(gtrCombined.notes.slice(0, 1));
+    if (!previewOk || mockKeyboard.targetCalls.length !== 1 || mockKeyboard.targetCalls[0].length !== 1) {
+        throw new Error(`previewChordOnFretboard must still highlight target notes while live highlights are disabled`);
+    }
+    ge.setLiveKeyboardHighlightsEnabled(true);
+
+    // (c) TempoAssistMonitor: passive guard, chord/strum dedup, >50% majority trigger, -25% + floor guard, keep cooldown & per-song suppression
+    const memMap = new Map();
+    const mockStorage = {
+        getItem: (k) => (memMap.has(k) ? memMap.get(k) : null),
+        setItem: (k, v) => { memMap.set(k, String(v)); }
+    };
+    const alerts = [];
+    const mon = new TempoAssistMonitor({
+        storage: mockStorage,
+        onAlert: (p) => alerts.push(p)
+    });
+
+    // Wait mode is ignored
+    const waitRes = mon.recordMiss({ mode: "wait", songTime: 0.5, baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 1000 });
+    if (!waitRes.ignored || waitRes.reason !== "non_flow_mode") {
+        throw new Error(`TempoAssistMonitor must ignore Wait mode: ${JSON.stringify(waitRes)}`);
+    }
+
+    // Passive listening guard: misses without prior user attempt never accumulate or trigger
+    for (let i = 0; i < 8; i++) {
+        const passiveRes = mon.recordMiss({ mode: "flow", songTime: 1.0 + i, baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 2000 + i * 500 });
+        if (!passiveRes.ignored || passiveRes.reason !== "passive_listening") {
+            throw new Error(`Passive-listening guard failed on miss ${i}: ${JSON.stringify(passiveRes)}`);
+        }
+    }
+    if (mon.getState(6000).eventCount !== 0 || alerts.length !== 0) {
+        throw new Error("Passive listening must not accumulate events or emit alerts");
+    }
+
+    // Active attempt + 6-string strum deduplication (6 misses sharing chordGroupId count as ONE event)
+    mon.recordUserAttempt();
+    for (let s = 0; s < 6; s++) {
+        mon.recordMiss({ mode: "flow", songTime: 10.0 + s * 0.008, chordGroupId: "strum_bar_1", baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 10000 });
+    }
+    if (mon.getState(10000).eventCount !== 1) {
+        throw new Error(`6-string strum must deduplicate to 1 event, got ${mon.getState(10000).eventCount}`);
+    }
+
+    // Build 6 evaluated events: 2 hits + 4 misses (> 50% wrong) -> triggers −25% (100 -> 75 BPM)
+    mon.recordHit({ mode: "flow", songTime: 11.0, baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 11000 });
+    mon.recordHit({ mode: "flow", songTime: 12.0, baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 12000 });
+    mon.recordMiss({ mode: "flow", songTime: 13.0, baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 13000 });
+    mon.recordMiss({ mode: "flow", songTime: 14.0, baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 14000 });
+    const trigRes = mon.recordMiss({ mode: "flow", songTime: 15.0, baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 15000 });
+    if (
+        !trigRes.triggered ||
+        trigRes.payload.currentBpm !== 100 ||
+        trigRes.payload.nextBpm !== 75 ||
+        Math.abs(trigRes.payload.nextMultiplier - 0.75) > 0.001 ||
+        trigRes.payload.wrongCount !== 4 ||
+        trigRes.payload.totalCount !== 6 ||
+        alerts.length !== 1
+    ) {
+        throw new Error(`TempoAssistMonitor majority-wrong −25% trigger mismatch: ${JSON.stringify(trigRes)}`);
+    }
+
+    // Floor guard: baseBpm=40, tempoMultiplier=0.63 (minMult=25/40=0.625, within floorMargin 0.02) must NOT slow down
+    const floorTarget = TempoAssistMonitor.computeSlowDownTarget(40, 0.63);
+    if (floorTarget.canSlowDown !== false) {
+        throw new Error(`TempoAssistMonitor floor guard failed: ${JSON.stringify(floorTarget)}`);
+    }
+
+    // keepTempo cooldown blocks immediate re-trigger
+    mon.keepTempo(15500);
+    if (!mon.isInCooldown(20000)) {
+        throw new Error("keepTempo() must enter cooldown");
+    }
+    for (let i = 0; i < 6; i++) {
+        const cdRes = mon.recordMiss({ mode: "flow", songTime: 20.0 + i, baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 20000 + i * 500 });
+        if (cdRes.triggered) {
+            throw new Error("TempoAssistMonitor must NOT trigger while in keepTempo cooldown");
+        }
+    }
+
+    // suppressForSong persists to localStorage and blocks future alerts for that song only
+    mon.suppressForSong("song_a");
+    if (!mon.isSongSuppressed("song_a") || !memMap.has(TEMPO_ASSIST_STORAGE_KEY)) {
+        throw new Error("suppressForSong must persist songKey to storage");
+    }
+    const monReloaded = new TempoAssistMonitor({ storage: mockStorage });
+    if (!monReloaded.isSongSuppressed("song_a") || monReloaded.isSongSuppressed("song_b")) {
+        throw new Error("Reloaded TempoAssistMonitor failed to restore per-song suppression");
+    }
+    monReloaded.recordUserAttempt();
+    for (let i = 0; i < 7; i++) {
+        const supRes = monReloaded.recordMiss({ mode: "flow", songTime: 1.0 + i, baseBpm: 100, tempoMultiplier: 1.0, songKey: "song_a", nowMs: 1000 + i * 500 });
+        if (supRes.triggered) {
+            throw new Error("Suppressed song must never trigger TempoAssistMonitor");
+        }
+    }
+    print("PASS Single-Lane Hand Gating, TempoAssistMonitor (−25% majority-wrong, passive guard, strum dedup, floor/cooldown/suppression) & Live Fretboard Highlight Suppression.");
+}
 EOF
 run_js_module "$TMP_DIR/regression_suite.mjs"
 
@@ -5895,6 +6229,7 @@ routes = [
     "/js/vocal/swara_board.js",
     "/js/trainer/vocal_curriculum.js",
     "/js/engine/game.js",
+    "/js/engine/tempo_assist_monitor.js",
     "/js/gamification/progress.js",
 ]
 
@@ -6194,16 +6529,24 @@ if 'id="btnOpenAudioSync"' in header_slice or 'id="audioSyncModal"' in header_sl
 app_js_src = (app_dir / "js" / "app.js").read_text(encoding="utf-8")
 if "bindChordHelpEvents" not in app_js_src or 'addEventListener("pointermove"' not in app_js_src:
     errors.append("Missing PointerEvent chord-help popover wiring in js/app.js")
-if "    handleNativeBack() {" not in app_js_src or "closeChordHelpPopover" not in app_js_src.split("    handleNativeBack() {")[1][:1800]:
+if "    handleNativeBack() {" not in app_js_src or "closeChordHelpPopover" not in app_js_src.split("    handleNativeBack() {")[1][:2600]:
     errors.append("Android handleNativeBack() in js/app.js must dismiss #chordHelpPopover")
-if "    handleNativeBack() {" not in app_js_src or "closeChordUnlockModal" not in app_js_src.split("    handleNativeBack() {")[1][:1800]:
+if "    handleNativeBack() {" not in app_js_src or "closeChordUnlockModal" not in app_js_src.split("    handleNativeBack() {")[1][:2600]:
     errors.append("Android handleNativeBack() in js/app.js must dismiss #chordUnlockModal")
-if "    handleNativeBack() {" not in app_js_src or "closeFingerLegendPopover" not in app_js_src.split("    handleNativeBack() {")[1][:1800]:
+if "    handleNativeBack() {" not in app_js_src or "closeFingerLegendPopover" not in app_js_src.split("    handleNativeBack() {")[1][:2600]:
     errors.append("Android handleNativeBack() in js/app.js must dismiss #fingerLegendPopover")
-if "    handleNativeBack() {" not in app_js_src or "closeSessionFeedbackModal" not in app_js_src.split("    handleNativeBack() {")[1][:1800]:
+if "    handleNativeBack() {" not in app_js_src or "closeSessionFeedbackModal" not in app_js_src.split("    handleNativeBack() {")[1][:2600]:
     errors.append("Android handleNativeBack() in js/app.js must dismiss #sessionFeedbackModal")
-if "    handleNativeBack() {" not in app_js_src or "dismissTimingDriftToast" not in app_js_src.split("    handleNativeBack() {")[1][:2200]:
+if "    handleNativeBack() {" not in app_js_src or "dismissTimingDriftToast" not in app_js_src.split("    handleNativeBack() {")[1][:2600]:
     errors.append("Android handleNativeBack() in js/app.js must dismiss #timingDriftToast")
+if "    handleNativeBack() {" not in app_js_src or "dismissTempoAssistToast" not in app_js_src.split("    handleNativeBack() {")[1][:2600]:
+    errors.append("Android handleNativeBack() in js/app.js must dismiss #tempoAssistToast")
+if "    handleNativeBack() {" not in app_js_src or "closeStudioSettingsModal" not in app_js_src.split("    handleNativeBack() {")[1][:2600]:
+    errors.append("Android handleNativeBack() in js/app.js must dismiss #studioSettingsModal")
+if "    handleNativeBack() {" not in app_js_src or "closeFretboardLab" not in app_js_src.split("    handleNativeBack() {")[1][:2600]:
+    errors.append("Android handleNativeBack() in js/app.js must dismiss Interactive Fretboard Lab")
+if "/js/engine/tempo_assist_monitor.js" not in local_srv_test_kt or "/js/audio/timing_drift_monitor.js" not in local_srv_test_kt:
+    errors.append("LocalAppServerTest.kt must test serving /js/engine/tempo_assist_monitor.js and /js/audio/timing_drift_monitor.js")
 if 'id="chordUnlockModal"' not in index_html_src or 'id="chordUnlockModal"' in header_slice:
     errors.append("#chordUnlockModal must exist in index.html outside global .app-header")
 if "bindChordUnlockEvents" not in app_js_src or "closeChordUnlockModal" not in app_js_src:

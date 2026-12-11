@@ -2,7 +2,7 @@
 
 # Architecture, Schemas & API Playbook
 
-Use this playbook when modifying the vanilla ES-module SPA (`76` `.js` modules + `SignalsmithStretch.mjs` = `77` ES modules; `78` scanned web files; `268/268` matched DOM IDs), Song/Curriculum JSON schemas, `GameEngine`, headphone audio/stem playback, Audio Sync / `TimingDriftMonitor`, Conservatory UI/CSS, or `server.py` ↔ `LocalAppServer.kt` REST endpoints.
+Use this playbook when modifying the vanilla ES-module SPA (`77` `.js` modules + `SignalsmithStretch.mjs` = `78` ES modules; `79` scanned web files; `300/300` matched DOM IDs), Song/Curriculum JSON schemas, `GameEngine`, `TempoAssistMonitor`, headphone audio/stem playback, Audio Sync / `TimingDriftMonitor`, Conservatory UI/CSS (`#studioSettingsModal`, `#tempoAssistToast`, Interactive Fretboard Lab), or `server.py` ↔ `LocalAppServer.kt` REST endpoints.
 
 ## Leaf References
 

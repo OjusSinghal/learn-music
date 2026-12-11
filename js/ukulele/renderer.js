@@ -296,6 +296,7 @@ export class UkuleleTabRenderer {
 
         // Lane toggles: right = Melody lane, left = Chords lane (matches NoteEvaluator activeHands)
         this.activeHands = { left: true, right: true };
+        this.availableHands = { left: true, right: true, leftCount: 0, rightCount: 0, hasBoth: true, canToggle: true };
         this.onToggleHand = options.onToggleHand || null;
         this._disabledBadgeRects = [];
 
@@ -435,6 +436,26 @@ export class UkuleleTabRenderer {
         this.ghostMarks = this.ghostMarks.filter(keepLane);
     }
 
+    setAvailableHands(avail = null) {
+        if (!avail || typeof avail !== "object") {
+            this.availableHands = { left: true, right: true, leftCount: 0, rightCount: 0, hasBoth: true, canToggle: true };
+            return { ...this.availableHands };
+        }
+        const left = avail.left !== false;
+        const right = avail.right !== false;
+        const hasBoth = avail.hasBoth !== undefined ? Boolean(avail.hasBoth) : (left && right);
+        const canToggle = avail.canToggle !== undefined ? Boolean(avail.canToggle) : hasBoth;
+        this.availableHands = {
+            left,
+            right,
+            leftCount: Number.isFinite(avail.leftCount) ? avail.leftCount : 0,
+            rightCount: Number.isFinite(avail.rightCount) ? avail.rightCount : 0,
+            hasBoth,
+            canToggle
+        };
+        return { ...this.availableHands };
+    }
+
     setTunerState(tunerData) {
         if (!tunerData) {
             this.tunerState = null;
@@ -531,7 +552,7 @@ export class UkuleleTabRenderer {
         const safeH = Math.max(200, h || 360);
         const topBarHeight = 40;
         const hasLyrics = Boolean(options && options.hasLyrics);
-        const bottomLyricsPadding = hasLyrics ? 34 : 0;
+        const bottomLyricsPadding = hasLyrics ? 12 : 0;
         const stageHeight = Math.max(120, safeH - topBarHeight - bottomLyricsPadding);
 
         const chordRailHeight = _clamp(stageHeight * 0.17, 34, 52);
@@ -541,7 +562,7 @@ export class UkuleleTabRenderer {
         const boardHeight = stringSpacing * 3 + boardPaddingY * 2;
 
         const idealTop = topBarHeight + chordRailHeight + Math.max(12, (stageHeight - chordRailHeight - boardHeight) * 0.44);
-        const bottomClearance = hasLyrics ? 34 : 24;
+        const bottomClearance = hasLyrics ? 24 : 24;
         const boardTop = _clamp(idealTop, topBarHeight + 42, Math.max(topBarHeight + 42, safeH - boardHeight - bottomClearance));
         const boardBottom = boardTop + boardHeight;
         const boardCenterY = (boardTop + boardBottom) * 0.5;
@@ -1170,7 +1191,8 @@ export class UkuleleTabRenderer {
                 waitTargetNote: opts.waitTargetNote || evalObj.currentWaitNote || null,
                 waitTargetChord: opts.waitTargetChord || evalObj.currentWaitChord || [],
                 mode: modeArg || opts.mode || "flow",
-                activeHands: activeHandsArg || opts.activeHands || this.activeHands
+                activeHands: activeHandsArg || opts.activeHands || this.activeHands,
+                availableHands: opts.availableHands || null
             };
         }
 
@@ -1188,7 +1210,8 @@ export class UkuleleTabRenderer {
             isWaiting = false,
             waitTargetNote = null,
             waitTargetChord = [],
-            activeHands
+            activeHands,
+            availableHands
         } = gameState;
 
         if (activeHands) {
@@ -1196,6 +1219,9 @@ export class UkuleleTabRenderer {
                 left: activeHands.left !== false,
                 right: activeHands.right !== false
             };
+        }
+        if (availableHands) {
+            this.setAvailableHands(availableHands);
         }
         this._disabledBadgeRects = [];
         this._visibleStrumBricks = [];
@@ -2775,12 +2801,13 @@ export class UkuleleTabRenderer {
     }
 
     _drawDisabledLaneBadges(ctx, layout) {
+        if (!this.availableHands || !this.availableHands.hasBoth) return;
         const { w, boardTop } = layout;
         const badges = [];
-        if (!this.activeHands.right) {
+        if (!this.activeHands.right && this.availableHands.right !== false) {
             badges.push({ hand: "right", label: "Melody Muted · Press R to enable" });
         }
-        if (!this.activeHands.left) {
+        if (!this.activeHands.left && this.availableHands.left !== false) {
             badges.push({ hand: "left", label: "Chords Muted · Press L to enable" });
         }
         if (badges.length === 0) return;
@@ -2880,8 +2907,8 @@ export class UkuleleTabRenderer {
             ctx.fill();
         }
 
-        // Active Track Indicator Pill when Melody or Chords is toggled OFF
-        if (!this.activeHands.left || !this.activeHands.right) {
+        // Active Track Indicator Pill when Melody or Chords is toggled OFF on a dual-lane song
+        if (this.availableHands && this.availableHands.hasBoth && (!this.activeHands.left || !this.activeHands.right)) {
             const laneText = this.activeHands.right && !this.activeHands.left
                 ? "Melody Only"
                 : (this.activeHands.left && !this.activeHands.right ? "Chords Only" : "Tracks Muted");

@@ -12,6 +12,7 @@
 
 import { NoteEvaluator, FEEDBACK_COLORS } from "./evaluator.js";
 import { PianoFingeringEngine } from "./fingering.js";
+import { TempoAssistMonitor } from "./tempo_assist_monitor.js";
 import { BackingTrackEngine } from "../audio/backing_track.js";
 import { TimingDriftMonitor } from "../audio/timing_drift_monitor.js";
 import { getUkuleleChordGuide } from "../ukulele/chords.js";
@@ -352,6 +353,21 @@ export class GameEngine {
             left: options.activeHands && options.activeHands.left !== undefined ? Boolean(options.activeHands.left) : true,
             right: options.activeHands && options.activeHands.right !== undefined ? Boolean(options.activeHands.right) : true
         };
+        this.availableHands = {
+            left: true,
+            right: true,
+            leftCount: 0,
+            rightCount: 0,
+            hasBoth: true,
+            canToggle: true
+        };
+        this._handsForcedBySingleLane = false;
+        this.liveKeyboardHighlightsEnabled = options.liveKeyboardHighlightsEnabled !== undefined
+            ? Boolean(options.liveKeyboardHighlightsEnabled)
+            : true;
+        if (this.renderer && typeof this.renderer.setAvailableHands === "function") {
+            this.renderer.setAvailableHands(this.availableHands);
+        }
 
         // End-of-song completion & streak tracking
         this._songCompletedFired = false;
@@ -403,6 +419,17 @@ export class GameEngine {
         this.onBackingStateChange = options.onBackingStateChange || null;
         this.onTimingDrift = typeof options.onTimingDrift === "function" ? options.onTimingDrift : null;
         this.onTimingDriftClear = typeof options.onTimingDriftClear === "function" ? options.onTimingDriftClear : null;
+        this.onTempoAssistAlert = typeof options.onTempoAssistAlert === "function" ? options.onTempoAssistAlert : null;
+        this.onTempoAssistClear = typeof options.onTempoAssistClear === "function" ? options.onTempoAssistClear : null;
+
+        // Flow-mode slow-down tempo assist monitor (never pauses playback)
+        this.tempoAssistMonitor = new TempoAssistMonitor(
+            options.tempoAssistOptions && typeof options.tempoAssistOptions === "object"
+                ? options.tempoAssistOptions
+                : {}
+        );
+        this.currentSongAssistKey = null;
+        this._applyingTempoAssist = false;
 
         // Flow-mode systematic early/late drift monitor (never pauses playback)
         this.timingDriftMonitor = new TimingDriftMonitor({
@@ -610,9 +637,22 @@ export class GameEngine {
             this.renderer.resetEffects();
         }
         this._chordPreviewNotes = null;
+        this.currentSongAssistKey = null;
+        const prevInstrument = this.instrument;
+        const wasForcedSingleLane = Boolean(this._handsForcedBySingleLane);
+        this.availableHands = {
+            left: true,
+            right: true,
+            leftCount: 0,
+            rightCount: 0,
+            hasBoth: true,
+            canToggle: true
+        };
+        this._handsForcedBySingleLane = false;
         if (this.timingDriftMonitor) {
             this.timingDriftMonitor.reset({ reason: "instrument_switch", clearCooldown: true });
         }
+        this.resetTempoAssistMonitor({ reason: "instrument_switch", clearCooldown: true });
 
         if (instrument === "piano" || instrument === "ukulele" || instrument === "guitar" || instrument === "vocal") {
             this.instrument = instrument;
@@ -625,6 +665,28 @@ export class GameEngine {
         }
         if (synth !== undefined) {
             this.synth = synth || null;
+        }
+
+        // Restore activeHands on instrument switch or after single-lane forcing so a muted absent lane
+        // (or Vocal Tanpura/Tabla toggle) never leaks into the newly selected instrument's evaluator/renderer.
+        let handsRestored = false;
+        if (this.instrument === "vocal") {
+            const nextLeft = Boolean(this.vocalLayers.tanpura);
+            const nextRight = Boolean(this.vocalLayers.tabla);
+            if (this.activeHands.left !== nextLeft || this.activeHands.right !== nextRight) {
+                handsRestored = true;
+            }
+            this.activeHands.left = nextLeft;
+            this.activeHands.right = nextRight;
+        } else if (wasForcedSingleLane || this.instrument !== prevInstrument) {
+            if (!this.activeHands.left || !this.activeHands.right) {
+                handsRestored = true;
+            }
+            this.activeHands.left = true;
+            this.activeHands.right = true;
+        }
+        if (this.evaluator && typeof this.evaluator.setActiveHands === "function") {
+            this.evaluator.setActiveHands(this.activeHands);
         }
 
         if (this.keyboard) {
@@ -666,6 +728,9 @@ export class GameEngine {
             if (typeof this.renderer.setActiveHands === "function") {
                 this.renderer.setActiveHands(this.activeHands);
             }
+            if (typeof this.renderer.setAvailableHands === "function") {
+                this.renderer.setAvailableHands(this.availableHands);
+            }
             if (this.instrument === "vocal" && typeof this.renderer.setVocalConfig === "function") {
                 this.renderer.setVocalConfig(this.vocalConfig);
             }
@@ -683,12 +748,56 @@ export class GameEngine {
         this._emitBackingStateChange();
         this.renderCurrentFrame();
 
+        if (handsRestored && this.onHandChange) {
+            this.onHandChange(this.getActiveHands());
+        }
+
         return {
             instrument: this.instrument,
             renderer: this.renderer,
             keyboard: this.keyboard,
             synth: this.synth
         };
+    }
+
+    /**
+     * Attaches or replaces the active stage renderer while synchronizing hand & availability state.
+     */
+    setRenderer(renderer) {
+        this.renderer = renderer || null;
+        if (this.renderer) {
+            if (typeof this.renderer.setActiveHands === "function") {
+                this.renderer.setActiveHands(this.activeHands);
+            }
+            if (typeof this.renderer.setAvailableHands === "function") {
+                this.renderer.setAvailableHands(this.availableHands);
+            }
+        }
+        return this.renderer;
+    }
+
+    /**
+     * Enables or disables live song-playback highlights on `this.keyboard` (e.g. disabled during
+     * Ukulele/Guitar song play when the fretboard lives in a separate standalone Studio tool,
+     * while preserving explicit on-demand `previewChordOnFretboard()` calls).
+     */
+    setLiveKeyboardHighlightsEnabled(enabled) {
+        const next = Boolean(enabled);
+        const changed = this.liveKeyboardHighlightsEnabled !== next;
+        this.liveKeyboardHighlightsEnabled = next;
+        if (!next && this.keyboard) {
+            if (typeof this.keyboard.clearAll === "function") {
+                this.keyboard.clearAll();
+            }
+            if (typeof this.keyboard.clearTargetHighlights === "function") {
+                this.keyboard.clearTargetHighlights();
+            } else if (typeof this.keyboard.setTargetNotes === "function") {
+                this.keyboard.setTargetNotes([]);
+            }
+        } else if (next && changed) {
+            this.updateKeyboardTargetHighlights();
+        }
+        return this.liveKeyboardHighlightsEnabled;
     }
 
     /**
@@ -710,6 +819,7 @@ export class GameEngine {
         if (this.timingDriftMonitor) {
             this.timingDriftMonitor.reset({ reason: "mode_change", clearCooldown: false });
         }
+        this.resetTempoAssistMonitor({ reason: "mode_change", clearCooldown: false });
         if (this.isWaiting && mode !== "wait") {
             this.isWaiting = false;
         }
@@ -736,14 +846,30 @@ export class GameEngine {
         if (hand !== "left" && hand !== "right") {
             return this.getActiveHands();
         }
+        const nextVal = Boolean(enabled);
+        if (!this._isVocalMode()) {
+            if (!this.availableHands || !this.availableHands.hasBoth) {
+                return this.getActiveHands();
+            }
+            const candidate = {
+                ...this.activeHands,
+                [hand]: nextVal
+            };
+            if (!candidate.left && !candidate.right) {
+                return this.getActiveHands();
+            }
+        }
         return this.setActiveHands({
             ...this.activeHands,
-            [hand]: Boolean(enabled)
+            [hand]: nextVal
         });
     }
 
     toggleHand(hand) {
         if (hand !== "left" && hand !== "right") {
+            return this.getActiveHands();
+        }
+        if (!this._isVocalMode() && (!this.availableHands || !this.availableHands.hasBoth)) {
             return this.getActiveHands();
         }
         return this.setHandEnabled(hand, !this.activeHands[hand]);
@@ -756,6 +882,7 @@ export class GameEngine {
         if (hands.right !== undefined) {
             this.activeHands.right = Boolean(hands.right);
         }
+        this._handsForcedBySingleLane = false;
 
         // In Vocal mode, left -> Tanpura drone layer & right -> Tabla theka layer (NEVER disables vocal scoring!)
         if (this._isVocalMode()) {
@@ -771,9 +898,15 @@ export class GameEngine {
         }
 
         this.evaluator.setActiveHands(this.activeHands, this.currentTime);
-        if (this.renderer && typeof this.renderer.setActiveHands === "function") {
-            this.renderer.setActiveHands(this.activeHands);
+        if (this.renderer) {
+            if (typeof this.renderer.setActiveHands === "function") {
+                this.renderer.setActiveHands(this.activeHands);
+            }
+            if (typeof this.renderer.setAvailableHands === "function") {
+                this.renderer.setAvailableHands(this.availableHands);
+            }
         }
+        this.resetTempoAssistMonitor({ reason: "hands_change", clearCooldown: false });
 
         // Unfreeze Wait Mode immediately if disabling a hand satisfied the current chord beat (Piano/Ukulele only)
         if (!this._isVocalMode() && this.mode === "wait" && this.isWaiting) {
@@ -797,6 +930,10 @@ export class GameEngine {
 
     getActiveHands() {
         return { ...this.activeHands };
+    }
+
+    getAvailableHands() {
+        return { ...this.availableHands };
     }
 
     _getActiveFirstNoteTime() {
@@ -920,6 +1057,41 @@ export class GameEngine {
                 if (options.activeHands.right !== undefined) this.vocalLayers.tabla = Boolean(options.activeHands.right);
             }
         }
+
+        // Compute available hands/lanes and guarantee single-lane songs always enable their present lane
+        const effectiveInstrument = this._isVocalMode()
+            ? "vocal"
+            : ((this.song && this.song.instrument) || this.instrument || "piano");
+        this.availableHands = NoteEvaluator.getSongAvailableHands(this.song, effectiveInstrument);
+        let handsForced = false;
+        if (!this._isVocalMode()) {
+            if (!this.availableHands.hasBoth) {
+                const hasNoNotes = this.availableHands.leftCount === 0 && this.availableHands.rightCount === 0;
+                const nextLeft = hasNoNotes ? true : Boolean(this.availableHands.left);
+                const nextRight = hasNoNotes ? true : Boolean(this.availableHands.right);
+                if (this.activeHands.left !== nextLeft || this.activeHands.right !== nextRight) {
+                    handsForced = true;
+                }
+                this.activeHands.left = nextLeft;
+                this.activeHands.right = nextRight;
+                this._handsForcedBySingleLane = true;
+            } else {
+                if (!handsUpdated && this._handsForcedBySingleLane) {
+                    if (!this.activeHands.left || !this.activeHands.right) {
+                        handsForced = true;
+                    }
+                    this.activeHands.left = true;
+                    this.activeHands.right = true;
+                }
+                this._handsForcedBySingleLane = false;
+            }
+        } else {
+            this._handsForcedBySingleLane = false;
+        }
+
+        this.currentSongAssistKey = (options && typeof options.songAssistKey === "string" && options.songAssistKey.trim())
+            ? options.songAssistKey.trim()
+            : null;
         this.baseBpm = this.song.bpm || 100;
 
         const leadIn = this.computeLeadIn(this.song);
@@ -942,6 +1114,7 @@ export class GameEngine {
         if (this.timingDriftMonitor) {
             this.timingDriftMonitor.reset({ reason: "song_load", clearCooldown: true });
         }
+        this.resetTempoAssistMonitor({ reason: "song_load", clearCooldown: true });
         if (this.song && this.song.instrument === "vocal") {
             if (typeof this.evaluator.setVocalConfig === "function") {
                 this.evaluator.setVocalConfig(this.vocalConfig);
@@ -967,8 +1140,13 @@ export class GameEngine {
                 this.synth.setVocalConfig(this.vocalConfig);
             }
         }
-        if (this.renderer && typeof this.renderer.setActiveHands === "function") {
-            this.renderer.setActiveHands(this.activeHands);
+        if (this.renderer) {
+            if (typeof this.renderer.setActiveHands === "function") {
+                this.renderer.setActiveHands(this.activeHands);
+            }
+            if (typeof this.renderer.setAvailableHands === "function") {
+                this.renderer.setAvailableHands(this.availableHands);
+            }
         }
 
         if (this.backingTrack) {
@@ -1023,7 +1201,7 @@ export class GameEngine {
         this._updateActiveLyrics(true);
         this._emitBackingStateChange();
 
-        if (handsUpdated && this.onHandChange) {
+        if ((handsUpdated || handsForced) && this.onHandChange) {
             this.onHandChange(this.getActiveHands());
         }
         if (this.onTimeUpdate) {
@@ -1038,6 +1216,9 @@ export class GameEngine {
     setTempoMultiplier(mult) {
         const prevAudioTime = this.song ? this._getClampedAudioScheduleTime().audioScheduleTime : null;
         this.tempoMultiplier = Math.max(0.25, Math.min(2.0, mult));
+        if (!this._applyingTempoAssist) {
+            this.resetTempoAssistMonitor({ reason: "tempo_change", clearCooldown: false });
+        }
         if (this.song && prevAudioTime !== null && this.getEffectiveAudioVisualOffsetSec() > 0) {
             this._resyncAudioSchedulingCursor(prevAudioTime, { releaseVoices: false });
         }
@@ -1078,6 +1259,80 @@ export class GameEngine {
 
     resetTimingDriftMonitor(options = {}) {
         return this.timingDriftMonitor ? this.timingDriftMonitor.reset(options) : false;
+    }
+
+    setCurrentSongAssistKey(key) {
+        this.currentSongAssistKey = (typeof key === "string" && key.trim()) ? key.trim() : null;
+        return this.getCurrentSongAssistKey();
+    }
+
+    getCurrentSongAssistKey() {
+        return this.currentSongAssistKey || (this.song && (this.song.id || this.song.title)) || "default";
+    }
+
+    applyTempoAssistSlowDown() {
+        const baseBpm = (this.song && this.song.bpm) ? this.song.bpm : (this.baseBpm || 100);
+        const target = TempoAssistMonitor.computeSlowDownTarget(baseBpm, this.tempoMultiplier);
+        this._applyingTempoAssist = true;
+        try {
+            this.setTempoMultiplier(target.nextMultiplier);
+        } finally {
+            this._applyingTempoAssist = false;
+        }
+        if (this.tempoAssistMonitor) {
+            this.tempoAssistMonitor.acceptSlowDown();
+        }
+        if (typeof this.onTempoAssistClear === "function") {
+            try { this.onTempoAssistClear({ reason: "applied" }); } catch (_) {}
+        }
+        return {
+            currentBpm: target.currentBpm,
+            nextBpm: target.nextBpm,
+            nextMultiplier: this.tempoMultiplier
+        };
+    }
+
+    keepTempoAssist() {
+        const hadAlert = this.tempoAssistMonitor ? this.tempoAssistMonitor.keepTempo() : false;
+        if (typeof this.onTempoAssistClear === "function") {
+            try { this.onTempoAssistClear({ reason: "keep" }); } catch (_) {}
+        }
+        return hadAlert;
+    }
+
+    suppressTempoAssistForCurrentSong() {
+        const key = this.getCurrentSongAssistKey();
+        const saved = this.tempoAssistMonitor ? this.tempoAssistMonitor.suppressForSong(key) : false;
+        if (typeof this.onTempoAssistClear === "function") {
+            try { this.onTempoAssistClear({ reason: "suppressed" }); } catch (_) {}
+        }
+        return saved;
+    }
+
+    dismissTempoAssistAlert(reason = "dismiss") {
+        const hadAlert = Boolean(this.tempoAssistMonitor && this.tempoAssistMonitor.activeAlert);
+        if (hadAlert) {
+            this.tempoAssistMonitor.keepTempo();
+        }
+        if (typeof this.onTempoAssistClear === "function") {
+            try { this.onTempoAssistClear({ reason: reason || "dismiss" }); } catch (_) {}
+        }
+        return hadAlert;
+    }
+
+    resetTempoAssistMonitor(opts = {}) {
+        const normalizedOpts = typeof opts === "string" ? { reason: opts } : (opts || {});
+        const clearCooldown = normalizedOpts.clearCooldown === true;
+        const reason = (typeof normalizedOpts.reason === "string" && normalizedOpts.reason.trim())
+            ? normalizedOpts.reason.trim()
+            : "reset";
+        const hadAlert = this.tempoAssistMonitor
+            ? this.tempoAssistMonitor.reset({ clearCooldown })
+            : false;
+        if (typeof this.onTempoAssistClear === "function") {
+            try { this.onTempoAssistClear({ reason }); } catch (_) {}
+        }
+        return hadAlert;
     }
 
     /**
@@ -1912,13 +2167,17 @@ export class GameEngine {
 
         this.isWaiting = false;
         this._chordPreviewNotes = null;
+        const isRestart = Boolean(options && options.isRestart);
         if (this.timingDriftMonitor) {
-            const isRestart = Boolean(options && options.isRestart);
             this.timingDriftMonitor.reset({
                 reason: isRestart ? "restart" : "seek",
                 clearCooldown: isRestart
             });
         }
+        this.resetTempoAssistMonitor({
+            reason: isRestart ? "restart" : "seek",
+            clearCooldown: isRestart
+        });
         if (this.renderer && typeof this.renderer.clearWrongHints === "function") {
             this.renderer.clearWrongHints();
         }
@@ -2051,7 +2310,7 @@ export class GameEngine {
         const inPreRoll = this.evaluator.isInLeadIn(evalTime);
         const inPostTail = typeof this.evaluator.isPostSongTail === "function" && this.evaluator.isPostSongTail();
         if (bothHandsDisabled || (!this.isPlaying && !(this.mode === "wait" && !inPreRoll)) || inPreRoll || inPostTail) {
-            if (this.keyboard) {
+            if (this.keyboard && this.liveKeyboardHighlightsEnabled) {
                 midis.forEach((midi) => {
                     const posMeta = this._buildInputPosMeta(midi, inputMetaByMidi);
                     this.keyboard.pressKey(midi, null, "playing", posMeta);
@@ -2077,7 +2336,7 @@ export class GameEngine {
             batchResult.results.forEach((res) => {
                 const midi = res.playedMidi;
                 evaluatedMidis.add(midi);
-                if (!this.keyboard) return;
+                if (!this.keyboard || !this.liveKeyboardHighlightsEnabled) return;
 
                 if (res.isCorrect) {
                     const hitQuality = res.quality || (res.note && res.note.hitQuality) || _normalizeHitQuality(res.status);
@@ -2143,7 +2402,7 @@ export class GameEngine {
             });
 
             // Any ignored notes on a toggled-off hand show a neutral press without accuracy colors
-            if (this.keyboard) {
+            if (this.keyboard && this.liveKeyboardHighlightsEnabled) {
                 midis.forEach((midi) => {
                     if (!evaluatedMidis.has(midi)) {
                         const posMeta = this._buildInputPosMeta(midi, inputMetaByMidi);
@@ -2165,7 +2424,7 @@ export class GameEngine {
                     this._emitBackingStateChange();
                 }
             }
-        } else if (this.keyboard) {
+        } else if (this.keyboard && this.liveKeyboardHighlightsEnabled) {
             midis.forEach((midi) => {
                 const posMeta = this._buildInputPosMeta(midi, inputMetaByMidi);
                 this.keyboard.pressKey(midi, null, "playing", posMeta);
@@ -2264,12 +2523,15 @@ export class GameEngine {
         }
 
         // 3. Evaluate continuous singing against active score swaras (at compensated mic evalTime)
+        if (tunerPayload.isVoiced && this.tempoAssistMonitor && this.mode === "flow") {
+            this.tempoAssistMonitor.recordUserAttempt();
+        }
         const evalRes = this.evaluator.evaluateVocalFrame(frame, evalTime, deltaSec);
         if (evalRes) {
             if (this.evaluator.streak > this.maxStreak) {
                 this.maxStreak = this.evaluator.streak;
             }
-            if (this.keyboard && typeof this.keyboard.flashHit === "function" && Array.isArray(evalRes.results)) {
+            if (this.keyboard && this.liveKeyboardHighlightsEnabled && typeof this.keyboard.flashHit === "function" && Array.isArray(evalRes.results)) {
                 for (let i = 0; i < evalRes.results.length; i++) {
                     const r = evalRes.results[i];
                     if (r && r.isCorrect && Number.isFinite(r.playedMidi)) {
@@ -2333,6 +2595,17 @@ export class GameEngine {
                 swaraOffset: note && Number.isFinite(note.swaraOffset) ? note.swaraOffset : null,
                 swaraName: note ? (note.swaraName || note.sargam || note.swaraCode || null) : null,
                 songTimeSec: this.currentTime
+            });
+        }
+        if (this.tempoAssistMonitor && this.mode === "flow") {
+            this.tempoAssistMonitor.recordUserAttempt();
+            this.tempoAssistMonitor.recordHit({
+                songTime: note && typeof note.time === "number" ? note.time : this.currentTime,
+                chordGroupId: note && note.chordGroupId ? String(note.chordGroupId) : null,
+                baseBpm: (this.song && this.song.bpm) ? this.song.bpm : (this.baseBpm || 100),
+                tempoMultiplier: this.tempoMultiplier,
+                songKey: this.getCurrentSongAssistKey(),
+                mode: this.mode
             });
         }
         if (this.timingDriftMonitor && this.mode === "flow" && typeof delta === "number" && Number.isFinite(delta)) {
@@ -2407,6 +2680,25 @@ export class GameEngine {
                 songTimeSec: this.currentTime
             });
         }
+        if (this.tempoAssistMonitor && this.mode === "flow") {
+            if (note === null) {
+                this.tempoAssistMonitor.recordUserAttempt();
+            } else if (isUnplayedPass) {
+                const assistRes = this.tempoAssistMonitor.recordMiss({
+                    songTime: typeof note.time === "number" ? note.time : this.currentTime,
+                    chordGroupId: note.chordGroupId ? String(note.chordGroupId) : null,
+                    baseBpm: (this.song && this.song.bpm) ? this.song.bpm : (this.baseBpm || 100),
+                    tempoMultiplier: this.tempoMultiplier,
+                    songKey: this.getCurrentSongAssistKey(),
+                    mode: this.mode
+                });
+                if (assistRes && assistRes.triggered && assistRes.alert && typeof this.onTempoAssistAlert === "function") {
+                    try {
+                        this.onTempoAssistAlert(assistRes.alert);
+                    } catch (_) {}
+                }
+            }
+        }
         if (!this.renderer || typeof this.renderer.addHitFeedback !== "function") return;
         const isTreble = this._resolveFeedbackStaff(pitch, note);
         const hand = note ? NoteEvaluator.getNoteHand(note) : (isTreble ? "right" : "left");
@@ -2458,7 +2750,7 @@ export class GameEngine {
     }
 
     _highlightTargetNoteOnKeyboard(note) {
-        if (!this.keyboard || !note || this.keyboard.activeKeys.has(note.pitch)) return;
+        if (!this.keyboard || !this.liveKeyboardHighlightsEnabled || !note || this.keyboard.activeKeys.has(note.pitch)) return;
         const style = this._resolveNoteFingerStyle(note);
         const isStrumChordNote = Boolean(
             note.playStyle === "strum" ||
@@ -2495,6 +2787,10 @@ export class GameEngine {
             this._chordPreviewNotes.length > 0
         ) {
             this.keyboard.setTargetNotes(this._chordPreviewNotes);
+            return;
+        }
+
+        if (!this.liveKeyboardHighlightsEnabled) {
             return;
         }
 
@@ -3006,6 +3302,14 @@ export class GameEngine {
 
     clearChordPreviewOnFretboard() {
         this._chordPreviewNotes = null;
+        if (!this.liveKeyboardHighlightsEnabled && this.keyboard) {
+            if (typeof this.keyboard.clearTargetHighlights === "function") {
+                this.keyboard.clearTargetHighlights();
+            } else if (typeof this.keyboard.setTargetNotes === "function") {
+                this.keyboard.setTargetNotes([]);
+            }
+            return;
+        }
         this.updateKeyboardTargetHighlights();
     }
 
@@ -3297,7 +3601,8 @@ export class GameEngine {
             vocalConfig: { ...this.vocalConfig },
             vocalLayers: { ...this.vocalLayers },
             mode: this.mode,
-            activeHands: { ...this.activeHands }
+            activeHands: { ...this.activeHands },
+            availableHands: { ...this.availableHands }
         });
     }
 }

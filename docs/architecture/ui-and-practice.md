@@ -78,7 +78,7 @@ To prevent accidental chord-name leakage during single-note practice (while keep
 - **`L` / `R`**: Toggle `Left`/`Right` Hands (Piano), `Chords`/`Melody` lanes (Ukulele & Guitar), or `Tanpura`/`Tabla` accompaniment stems (Vocal). On single-lane Piano, Ukulele, and Guitar parts (`NoteEvaluator.getSongAvailableHands`), absent/sole-lane controls, disabled-lane canvas banners, and `L`/`R` hotkeys are automatically gated so learners cannot mute the only active lane (2-lane parts remain toggleable while refusing both-OFF; Vocal `Tanpura`/`Tabla` always remain freely toggleable).
 - **`Shift+T`** *(Ukulele or Guitar)*: Opens active **Ukulele Tuner** (`1–4` pegs) or **Acoustic Guitar Tuner** (`1–6` pegs, `P` play ref, `A` Auto, `C` Chromatic, `Esc` close).
 - **`Settings` (`#btnOpenStudioSettings`)**: Pauses playback cleanly and opens `#studioSettingsModal` containing Vocal Controls (`#vocalControlWrap`: `M`/`F`, Tonic `Sa`, `JI`/`12-TET`), **Interactive Fretboard Lab (`#btnOpenFretboardLab`)**, **Data Trainer (`#btnOpenTrainer`)**, **Backing (`#btnBackingToggle`, default `65%`)**, **Audio Sync (`#btnOpenAudioSync`)**, **Feedback (`#btnOpenFeedback`)**, **Metronome**, **Import**, and **Finger Legend**.
-- **`Play-Along ON/OFF` (`#btnPlayAlongToggle`)**: Stays in the single-row `.dock-main-row` and mutes/plays only guide notes while **`Backing`** stays active in headphones.
+- **`Play-Along ON/OFF` (`#btnPlayAlongToggle`)**: Stays visibly labeled `Play-Along` at the right edge of the single-row `.dock-main-row` (including compact mobile portrait spacing `<= 520px`) and mutes/plays only guide notes while **`Backing`** stays active in headphones.
 
 ---
 

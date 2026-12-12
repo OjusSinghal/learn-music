@@ -515,6 +515,8 @@ for main_dock_id in (
     anc_ids_dock, anc_cls_dock = layout_parser.id_ancestors.get(main_dock_id, (set(), set()))
     if "dock-main-row" not in anc_cls_dock or "app-header" in anc_cls_dock or "studio-toolbar" in anc_cls_dock:
         raise RuntimeError(f"Expected #{main_dock_id} inside .dock-main-row and outside .app-header/.studio-toolbar")
+if not re.search(r'<span\s+class="play-along-label">\s*Play-Along\s*</span>', html_text):
+    raise RuntimeError("Expected #btnPlayAlongToggle visible label to be 'Play-Along' inside .play-along-label")
 
 for sync_modal_id in (
     "audioSyncModal",

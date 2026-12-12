@@ -12271,7 +12271,7 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
 
 @media (max-width: 520px) {
     #viewStudio .dock-main-row {
-        gap: 6px;
+        gap: 5px;
         padding-right: 4px;
         -webkit-mask-image: none;
         mask-image: none;
@@ -12304,18 +12304,23 @@ body[data-instrument="vocal"] #studioSpeakerSafePill {
     }
 
     #viewStudio .dock-center .tempo-control-group {
+        padding: 2px 5px;
         gap: 3px;
     }
 
     #viewStudio .dock-center .tempo-readout {
-        min-width: 50px;
+        min-width: 48px;
         font-size: 11px;
     }
 
     #viewStudio .dock-right .btn-play-along {
-        padding: 4px 8px;
+        padding: 4px 7px;
         font-size: 10.5px;
         gap: 4px;
+    }
+
+    #viewStudio .dock-right .btn-play-along .play-along-label {
+        font-size: 10.5px;
     }
 }
 
